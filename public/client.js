@@ -3750,7 +3750,8 @@ nameInput.addEventListener('keydown', e => { if (e.key === 'Enter') startGame();
 
 // =====================================================================
 // Home: a theatre map of Europe. Pick a battle, then the menu above picks a name and a side.
-// A battle is live when its map (shared/maps/<map>.js) is the one this server is running; the rest show as planned.
+// Only battles with a map are shown; the planned ones without one stay listed here for later.
+// A battle is live when its map (shared/maps/<map>.js) is the one this server is running.
 // =====================================================================
 const BATTLES = [
   { id: 'kursk', name: 'Kursk', kind: 'Operation Citadel', place: 'Prokhorovka · southern face of the salient', date: 'July 1943',
@@ -3775,7 +3776,7 @@ const BATTLES = [
   { id: 'berlin', name: 'Berlin', kind: 'Seelow Heights', place: 'The Oder front, east of the city', date: 'April 1945',
     lon: 14.4, lat: 52.55, sides: [['de'], ['su']], roles: ['Defender', 'Attacker'],
     desc: 'The final assault. Soviet armour attacks dug-in tank destroyers on the heights in front of Berlin.' },
-];
+].filter(b => b.map);
 // a map with no entry above (one made in the editor) gets one from its own definition
 if (!BATTLES.some(b => b.map === MAP_ID)) {
   const th = MAP.theatre || {};
@@ -3794,7 +3795,7 @@ const svgEl = (tag, attrs, parent) => {
   if (parent) parent.appendChild(e);
   return e;
 };
-let homeSel = (BATTLES.find(b => b.live) || BATTLES[0]).id, homeLive = null, homeTimer = 0;
+let homeSel = (BATTLES.find(b => b.live) || BATTLES[0]).id;
 const homeOpen = () => !homeEl.classList.contains('hidden');
 // labels and markers live in screen pixels: each sits in a group counter-scaled by the map's zoom
 const pinned = [];
@@ -3836,7 +3837,7 @@ function buildHomeMap() {
 const hv = { s: 1, vx: 0, vy: 0, focus: null, anim: 0 };
 function homeFrame() {
   const W = innerWidth, H = innerHeight, narrow = W <= 820, top = 64;
-  const side = narrow ? 0 : 400, bottom = narrow ? Math.min(H * 0.52, briefEl.offsetHeight || H * 0.45) : 0;
+  const side = narrow ? 0 : 440, bottom = narrow ? Math.min(H * 0.52, briefEl.offsetHeight || H * 0.45) : 0;
   const aw = W - side, ah = Math.max(160, H - top - bottom);
   return { W, H, aw, ah, cx: aw / 2, cy: top + ah / 2 };
 }
@@ -3875,41 +3876,41 @@ euSvg.addEventListener('click', e => { if (!e.target.closest('.bt')) homeOvervie
 function renderBrief() {
   const b = BATTLES.find(q => q.id === homeSel);
   euSvg.querySelectorAll('.bt').forEach(g => g.classList.toggle('sel', g.dataset.id === b.id));
-  const side = (teams, role) => `<div class="bside"><div class="marks">${teams.map(t => `<canvas width="80" height="80" data-t="${t}"></canvas>`).join('')}</div>
-    <b>${teams.map(t => escapeHtml(TEAMS[t].name)).join(' &amp; ')}</b><small>${role}</small></div>`;
-  const L = b.live && homeLive && homeLive[b.map];
-  const facts = b.live
-    ? `<div><label>Status</label><span class="live">${L && L.phase === 'end' ? 'Between battles' : 'In progress'}</span></div>
-       <div><label>Commanders</label><span>${L ? L.humans : '–'} <small style="color:#8d8668">+ bots</small></span></div>`
-    : `<div><label>Status</label><span>Planned</span></div><div><label>Nations</label><span>${b.sides.flat().every(t => Z.FACTIONS[t].playable) ? 'Ready' : 'In preparation'}</span></div>`;
+  const i = BATTLES.indexOf(b), pad = n => String(n).padStart(2, '0');
+  const side = (teams, role) => `<div class="bside">
+      <span class="bmarks">${teams.map(t => `<canvas width="64" height="64" data-t="${t}"></canvas>`).join('')}</span>
+      <span class="bsname">${teams.map(t => escapeHtml(TEAMS[t].name)).join(' &amp; ')}<small>${role}</small></span></div>`;
   briefEl.innerHTML = `
-    <div class="bkind">${escapeHtml(b.kind)} &middot; ${escapeHtml(b.date)}</div>
+    <div class="btop">
+      <span class="bstat ${b.live ? 'live' : ''}">${b.live ? 'Live' : 'Not running'}</span>
+      ${BATTLES.length > 1 ? `<span class="bnav"><button data-d="-1" aria-label="Previous battle">&lsaquo;</button><span>${pad(i + 1)} / ${pad(BATTLES.length)}</span><button data-d="1" aria-label="Next battle">&rsaquo;</button></span>` : ''}
+    </div>
     <h2>${escapeHtml(b.name)}</h2>
-    <div class="bplace">${escapeHtml(b.place)}</div>
-    <div class="bsides">${side(b.sides[0], b.roles[0])}<span class="bvs">VS</span>${side(b.sides[1], b.roles[1])}</div>
+    <div class="bkind">${escapeHtml(b.kind)}${b.date ? ' &middot; ' + escapeHtml(b.date) : ''}</div>
+    <div class="bvs">${side(b.sides[0], b.roles[0])}<span class="bvsx">vs</span>${side(b.sides[1], b.roles[1])}</div>
     <p class="bdesc">${escapeHtml(b.desc)}</p>
-    <div class="bfacts">${facts}</div>
-    <button class="btn enter" id="enterbtn">${b.live ? 'Enter battle' : 'Not yet available'}</button>
-    <div class="bnote" id="bnote"></div>
-    <div class="blist"><div class="bhead">Battles</div>${BATTLES.map(q =>
-      `<button data-id="${q.id}" class="${q.id === b.id ? 'sel' : ''}"><span>${escapeHtml(q.name)}</span><small class="${q.live ? 'live' : ''}">${q.live ? 'Live' : q.date}</small></button>`).join('')}</div>`;
+    <button class="btn enter" id="enterbtn">Enter battle <span aria-hidden="true">&rsaquo;</span></button>
+    <div class="bnote" id="bnote"></div>`;
   briefEl.querySelectorAll('canvas[data-t]').forEach(cv => {
     const c = cv.getContext('2d');
     c.save(); c.translate(cv.width / 2, cv.height / 2); drawFactionMark(c, cv.dataset.t, cv.width * 0.34); c.restore();
   });
-  briefEl.querySelectorAll('.blist button').forEach(el => {
-    el.addEventListener('click', () => selectBattle(el.dataset.id));
-    el.addEventListener('mouseenter', () => Sound.click([0], 3600, 0.12));
-  });
+  briefEl.querySelectorAll('.bnav button').forEach(el => el.addEventListener('click', () => stepBattle(+el.dataset.d)));
   document.getElementById('enterbtn').addEventListener('click', () => enterBattle(b.id));
   renderHomeEnter();
+}
+// cycle through the battles (the arrows in the panel, or ← / → on the map)
+function stepBattle(d) {
+  const i = BATTLES.findIndex(q => q.id === homeSel), n = BATTLES.length;
+  Sound.click([0], 3600, 0.12);
+  selectBattle(BATTLES[(i + d + n) % n].id);
 }
 function renderHomeEnter() {
   const btn = document.getElementById('enterbtn');
   if (!btn) return;
   const b = BATTLES.find(q => q.id === homeSel);
   btn.disabled = !b.live || !!lastStatus;
-  document.getElementById('bnote').textContent = b.live ? lastStatus : 'This battle is planned for a later version.';
+  document.getElementById('bnote').textContent = b.live ? lastStatus : 'This server is running a different map.';
 }
 function selectBattle(id) {
   const b = BATTLES.find(q => q.id === id);
@@ -3917,26 +3918,17 @@ function selectBattle(id) {
   renderBrief();
   focusBattle(b);
 }
-function pollBattles() {
-  fetch('/battles.json').then(r => r.json()).then(j => { homeLive = j; if (homeOpen()) renderBrief(); }).catch(() => {});
-}
-function startHomePolling() {
-  clearInterval(homeTimer);
-  pollBattles();
-  homeTimer = setInterval(() => { if (homeOpen()) pollBattles(); }, 5000);
-}
 function showHome() {
   state = 'menu';
   ui.menu.classList.add('hidden');
   homeEl.classList.remove('hidden');
-  renderBrief(); fitHomeMap(); startHomePolling();
+  renderBrief(); fitHomeMap();
 }
 function enterBattle(id) {
   const b = BATTLES.find(q => q.id === id);
   if (!b || !b.live || lastStatus) return;
   Sound.init();
   document.getElementById('menusub').textContent = b.sub;
-  clearInterval(homeTimer);
   homeEl.classList.add('hidden');
   ui.menu.classList.remove('hidden');
   nameInput.focus();
@@ -3944,7 +3936,6 @@ function enterBattle(id) {
 buildHomeMap();
 renderBrief();
 fitHomeMap();
-startHomePolling();
 addEventListener('resize', () => { if (homeOpen()) fitHomeMap(); });
 document.getElementById('tohome').addEventListener('click', showHome);
 document.getElementById('homeinfo').addEventListener('click', openInfo);
@@ -3953,6 +3944,7 @@ addEventListener('keydown', e => {
   if (infoOpen() || progOpen()) return;
   if (homeOpen() && e.key === 'Enter') enterBattle(homeSel);
   else if (homeOpen() && e.key === 'Escape') homeOverview();
+  else if (homeOpen() && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) stepBattle(e.key === 'ArrowLeft' ? -1 : 1);
   else if (e.key === 'Escape' && state === 'menu' && !ui.menu.classList.contains('hidden')) showHome();
 });
 document.getElementById('tohq').addEventListener('click', switchSides);

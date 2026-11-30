@@ -16,7 +16,8 @@ const ROOT = path.join(__dirname, '..');
 
 // Only these files are served — no directory traversal possible.
 const FILES = {
-  '/':           ['public/landing.html', 'text/html; charset=utf-8'],
+  // the landing page (public/landing.html) is hidden for now; '/' goes straight to the game
+  '/':           ['public/index.html', 'text/html; charset=utf-8'],
   '/play':       ['public/index.html', 'text/html; charset=utf-8'],
   '/index.html': ['public/index.html', 'text/html; charset=utf-8'],
   '/style.css':  ['public/style.css', 'text/css; charset=utf-8'],
