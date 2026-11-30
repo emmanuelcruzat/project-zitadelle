@@ -68,35 +68,64 @@ kbd {
   border-bottom-width: 2px; background: #15150f; color: #d6cca3;
 }
 
-/* knocked out card (top-left, over the battle map) */
+/* knocked out card (left, over the battle map): who got you and with what, what you lost, your battle so far.
+   It sits below the top-left corner (connection status, logistics load), level with the deploy panel on the right. */
 .deathcard {
-  position: fixed; top: 36px; left: 16px; z-index: 11; width: 300px; max-width: calc(100vw - 32px);
-  background: rgba(28,27,20,0.9); border: 2px solid #5d5639; padding: 12px 14px; text-align: center;
-  box-shadow: 0 0 0 3px rgba(0,0,0,.3), 0 10px 30px rgba(0,0,0,.5);
+  position: fixed; top: 96px; left: 16px; z-index: 11; width: 330px; max-width: calc(100vw - 32px);
+  background: linear-gradient(180deg, rgba(34,26,22,0.95), rgba(22,21,16,0.95)); border: 1px solid #4a3a2c;
+  border-left: 4px solid #c8432f; padding: 12px 14px 10px; text-align: left;
+  box-shadow: 0 0 0 3px rgba(0,0,0,.3), 0 12px 34px rgba(0,0,0,.55);
+  text-shadow: 0 1px 2px rgba(0,0,0,.8);
+  animation: dcin .3s ease-out;
 }
-.dtitle { font-family: 'Black Ops One', Impact, sans-serif; font-size: 28px; color: #d9573f; letter-spacing: 3px; line-height: 1.1; }
-#dkiller { color: #c9bf98; margin: 4px 0 10px; font-size: 14px; }
-.dstats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
-.dstats div { background: #15150f; border: 1px solid #3e3a28; padding: 4px 2px; }
+@keyframes dcin { from { opacity: 0; transform: translateX(-20px); } to { opacity: 1; transform: none; } }
+.dhead { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid rgba(200,67,47,.35); padding-bottom: 6px; }
+.dtitle { font-family: 'Black Ops One', Impact, sans-serif; font-size: 24px; color: #e0573f; letter-spacing: 2px; text-transform: uppercase; line-height: 1.1; }
+.dsurv { font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: #8d8668; }
+.dsurv b { font-weight: 600; font-size: 15px; color: #e8e0c0; letter-spacing: 1px; margin-left: 4px; }
+.dkill { display: flex; align-items: center; gap: 10px; margin: 10px 0 6px; }
+.dkill canvas#dkcv { width: 120px; height: 75px; flex: none; background: radial-gradient(ellipse at 50% 55%, rgba(200,67,47,.16), rgba(0,0,0,0) 70%); }
+.dkinfo { min-width: 0; }
+.dklabel { font-size: 10px; letter-spacing: 2.5px; text-transform: uppercase; color: #a87a66; }
+.dkwho { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
+.dkwho canvas { width: 36px; height: 18px; flex: none; }
+#dkname { font-size: 19px; color: #f6ecd0; font-weight: 600; letter-spacing: .5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dkveh { font-size: 13px; color: #c9bf98; letter-spacing: .5px; }
+.dreason { margin: 12px 0 8px; font-size: 17px; color: #f0d8b0; letter-spacing: 1px; }
+.dlost { font-size: 12px; letter-spacing: 1px; color: #8d8668; text-transform: uppercase; margin-bottom: 8px; }
+.dlost b { color: #d9cf9f; font-weight: 600; text-transform: none; letter-spacing: .5px; font-size: 13px; }
+.dstats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+.dstats div { background: rgba(10,10,7,.5); border: 1px solid #3e3a28; padding: 4px 2px; text-align: center; }
 .dstats span { display: block; font-size: 18px; color: #f0e8c8; line-height: 1.2; }
 .dstats label { font-size: 9px; letter-spacing: 1.5px; text-transform: uppercase; color: #8d8668; }
+.dhint { margin-top: 8px; font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: #8d8668; text-align: center; }
 .row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 
 /* battle map: buttons along the bottom */
 .mapbar { position: fixed; left: 0; right: 0; bottom: 18px; z-index: 11; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; padding: 0 16px; }
 
-/* vehicle choice, after zooming in on a point: panel on the right */
+/* vehicle choice, after zooming in on a point: panel on the right. Fixed in place and in size (below the
+   battle status strip, above the bottom buttons) so it doesn't jump about as its contents change: switching
+   nation tabs, a different point, the detail line. A long list scrolls inside it. */
 .deploypanel {
-  position: fixed; right: 16px; top: 50%; transform: translateY(-50%); z-index: 11;
-  width: min(440px, 42vw); max-height: calc(100vh - 120px); overflow-y: auto;
+  position: fixed; right: 16px; top: 96px; bottom: 72px; z-index: 11;
+  width: min(440px, 42vw); overflow-y: auto; scrollbar-gutter: stable;
   text-align: left; padding: 14px 16px 12px;
   background: rgba(28,27,20,0.9); border: 2px solid #5d5639;
   box-shadow: 0 0 0 3px rgba(0,0,0,.3), 0 14px 40px rgba(0,0,0,.5);
   text-shadow: 0 1px 2px rgba(0,0,0,.9), 0 0 6px rgba(0,0,0,.6);
   animation: dpin .25s ease-out;
 }
-@keyframes dpin { from { opacity: 0; transform: translate(24px, -50%); } to { opacity: 1; transform: translate(0, -50%); } }
+@keyframes dpin { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: none; } }
 .dphead { margin-bottom: 8px; }
+/* nation tabs: when more than one nation fights at the chosen point */
+.vtabs { display: flex; gap: 4px; margin-bottom: 10px; border-bottom: 1px solid #3e3a28; }
+.vtab { font: inherit; display: flex; align-items: center; gap: 6px; padding: 5px 10px 6px; cursor: pointer;
+  background: rgba(21,21,15,0.6); border: 1px solid #3e3a28; border-bottom: 0; color: #a99f78;
+  font-size: 13px; letter-spacing: 1.5px; text-transform: uppercase; margin-bottom: -1px; }
+.vtab canvas { width: 20px; height: 20px; }
+.vtab:hover { color: #e7dcb1; }
+.vtab.sel { background: rgba(43,42,32,0.95); color: #f0e8c8; border-color: #7a7250; border-bottom: 1px solid rgba(43,42,32,0.95); }
 #dpname { font-size: 24px; letter-spacing: 2px; color: #f0e8c8; text-transform: uppercase; }
 .deploypanel .picker { margin-bottom: 0; }
 .vgroup { margin-bottom: 10px; }
@@ -325,6 +354,14 @@ body.end-open .deathcard, body.end-open .deploypanel, body.end-open .mapbar { vi
 .aslot.loading .abadge::before { opacity: 1; }
 .aslot.sel .abadge { border-color: #f6e27a; box-shadow: 0 0 8px rgba(246,226,122,0.4); }
 .aslot.queued .abadge { border-style: dashed; border-color: #d9b46b; }
+/* repair kit: a wrench; the sweep fills as it cools down; it lights up green when it's ready and something's broken */
+.aslot.kit .abadge svg { width: 26px; height: 26px; color: #d6cca3; }
+.aslot.kit.cooling .abadge svg { color: #6f6950; }
+.aslot.kit.cooling .abadge::before { opacity: 1; background: conic-gradient(rgba(159,224,160,0.28) calc(var(--p, 0) * 360deg), transparent 0); }
+.aslot.kit.ready .abadge { border-color: #9fe0a0; box-shadow: 0 0 10px rgba(159,224,160,0.5); animation: kitpulse 1.4s ease-in-out infinite; }
+.aslot.kit.ready .abadge svg, .aslot.kit.ready .aname { color: #9fe0a0; }
+@keyframes kitpulse { 50% { box-shadow: 0 0 3px rgba(159,224,160,0.2); } }
+.aslot.kit .apen { color: #9fe0a0; font-size: 12px; }
 .abadge .shell { position: relative; width: 12px; height: 32px; }
 .abadge .aname { position: absolute; right: -10px; top: -7px; font-size: 9px; font-weight: 600; letter-spacing: 1px; color: #8d8668; }
 .aslot.sel .aname { color: #f6e27a; }

@@ -108,7 +108,12 @@ const OPEN_LINES = MAP.openLines || [LINES.length, LINES.length];
 const O_IDX = GOALS[0];            // the first goal, for code that only needs one
 const CAP_TIME = 12;               // seconds for one tank to take a point from neutral
 const ROUND_END = 30;              // seconds between battles (the only time you can switch sides)
-const BATTLE_TIME = 20 * 60;       // battle length in seconds; if the clock runs out, the defenders win
+// The battle clock. It starts at BATTLE_TIME and the first time the attacker takes each point (not the ones it
+// starts with), CAP_BONUS seconds go on it. When it runs out, the defenders win, unless the attacker holds a key
+// objective: then it's sudden death, with no clock, until the attacker holds none (the defenders win) or wins.
+// Taking a point it hasn't had before puts time back on the clock. A map can set its own: battleTime, capBonus.
+const BATTLE_TIME = MAP.battleTime || 12 * 60;
+const CAP_BONUS = MAP.capBonus != null ? MAP.capBonus : 90;
 
 // ---------- reserves ----------
 // Every deployment uses one vehicle of its category from the side's reserve pool for the battle.
@@ -126,7 +131,7 @@ const RESERVES = {
 
 // ---------- realism tuning ----------
 const RELOAD_MULT = { shell: 6, mg: 1.4, rocket: 2.2 };   // relative to the old arcade timings (main guns doubled: 75mm 3 s, 88mm ~4 s)
-const DMG_MULT = { shell: 3.15, mg: 1, rocket: 1.6 };   // main guns x1.5 to go with their doubled reload (time to kill)
+const DMG_MULT = { shell: 2.1, mg: 1, rocket: 1.6 };
 const TRAVERSE_MULT = 0.6;         // turret / casemate traverse speed
 const CASEMATE_ARC = 0.2;          // casemate gun traverse either side of the hull (rad, ~11°)
 
@@ -623,7 +628,7 @@ const Z = {
   BUILDINGS, HAMLETS, bldCollide, bldHit, bldLine, bldRay,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES,
   MAP, MAP_ID, MAP_BUILT, GOALS, NPT, STREETS, PARKS, RIVER, WATER, OPEN_LINES, FORESTS, WOODS, MAP_SIG,
-  ATTACKER, DEFENDER, CAP_R, CAP_POINTS, O_IDX, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CATS, RESERVES,
+  ATTACKER, DEFENDER, CAP_R, CAP_POINTS, O_IDX, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, CATS, RESERVES,
   RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, CASEMATE_ARC, STEER_INFO, mgSummary, ROLES, RANKS, RANK_SCORE, rankForScore, FACTIONS,
   SIDES, sideOf, SIDE_NATIONS, LINE_NATIONS, nationsAt, sideName, leadNation, classOk, startClass,
 };

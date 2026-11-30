@@ -84,6 +84,8 @@ const myNation = side => (you && you.team === side && clsByIdx(you.c) ? clsByIdx
 // =====================================================================
 // intro songs (set false to switch them off; the files and code stay in)
 const INTRO_ENABLED = true;
+// all music (intro and victory songs) off for now; set true to bring it back (the files and code stay in)
+const MUSIC_ENABLED = false;
 // Songs fade in when they start and fade out before they end. A new song crossfades with the old one.
 const Music = (() => {
   const VOL = { victory: 0.7, intro: 0.35 }, FADE_IN = 2, FADE_END = 3;   // intro sits under the battle sounds
@@ -102,7 +104,7 @@ const Music = (() => {
   return {
     // kind = 'victory' | 'intro'; picks one of that side's songs at random
     play(kind, side) {
-      if (kind === 'intro' && !INTRO_ENABLED) return false;
+      if (!MUSIC_ENABLED || (kind === 'intro' && !INTRO_ENABLED)) return false;
       if (isSide(side)) side = myNation(side);
       const list = [].concat(files[`${kind}-${side}`] || []);
       if (!list.length) return false;
@@ -194,6 +196,7 @@ addEventListener('keydown', e => {
   if (k === 'm' && !e.repeat) { Sound.toggle(); bigMessage(Sound.muted ? 'Sound OFF' : 'Sound ON', 1.2); }
   if (SIGHT_ENABLED && k === 'shift' && !e.repeat) setSight(!view2.sight);
   if (k === 't' && !e.repeat) switchSides();
+  if (k === 'r' && !e.repeat && you && you.alive && window.ZARMOR && ZARMOR.REPAIR_KIT.enabled) send({ t: 'kit' });
   if (k === '1' && !e.repeat) setAmmo('ap');
   if (k === '2' && !e.repeat) setAmmo('apcr');
   // minimap size: + / - (main keyboard or numpad)
@@ -635,6 +638,31 @@ const Sound = (() => {
     src.start(ac.currentTime + Math.max(0, inSecs - (lead - from)), from);
   };
   api.loadLead = loadLead;
+  // the repair kit: a wrench ratcheting a few quick turns, a couple of solid knocks, and a heavy clank as the
+  // last part goes home (the same dead, heavy metal as the loading sounds)
+  let kitBuf = null;
+  api.kit = () => {
+    if (!ac || api.muted) return;
+    if (!kitBuf) {
+      const sr = ac.sampleRate, len = Math.ceil(sr * 1.0), d = new Float32Array(len), rnd = lcg(909);
+      const burst = (at, amp, fLo, fHi, atk, dec) => {
+        const i0 = Math.floor(at * sr), n = Math.min(len - i0, Math.ceil((atk + dec * 6) * sr)), kh = pole(fHi, sr), kl = pole(fLo, sr);
+        let h1 = 0, h2 = 0, l1 = 0, l2 = 0;
+        for (let i = 0; i < n; i++) { const t = i / sr, w = rnd() * 2 - 1; h1 += (w - h1) * kh; h2 += (h1 - h2) * kh; l1 += (w - l1) * kl; l2 += (l1 - l2) * kl; d[i0 + i] += (h2 - l2) * amp * Math.min(1, t / atk) * Math.exp(-Math.max(0, t - atk) / dec); }
+      };
+      const edge = (at, amp, f0, dec) => { const i0 = Math.floor(at * sr); for (const [r, a] of [[1, 1], [1.41, 0.7], [2.03, 0.45]]) { const fr = f0 * r, ph = rnd() * 6.28; for (let i = 0; i0 + i < len; i++) { const t = i / sr, e = Math.exp(-t / dec); if (e < 0.003) break; d[i0 + i] += amp * a * e * Math.sin(ph + 6.2832 * fr * t); } } };
+      const hit = (at, amp, body, click, eF, eD) => { burst(at, amp * 2.6, 20, body, 0.003, 0.04); burst(at, amp * 1.8, 15, 75, 0.004, 0.06); burst(at, amp * 0.5, click * 0.25, click * 0.5, 0.0005, 0.006); edge(at, amp * 0.4, eF, eD); };
+      for (let k = 0; k < 7; k++) burst(0.02 + k * 0.045 + rnd() * 0.008, 0.35, 900, 3200, 0.0004, 0.004);   // ratchet
+      hit(0.38, 0.45, 160, 2400, 420, 0.03);
+      hit(0.5, 0.35, 180, 2600, 470, 0.025);
+      hit(0.66, 1.0, 120, 2200, 330, 0.05);                                                                   // home
+      const out = Float32Array.from(d);
+      for (const [ms, g] of [[2.7, 0.3], [6.1, 0.15]]) { const o = Math.floor(ms / 1000 * sr); for (let i = o; i < len; i++) out[i] += d[i - o] * g; }
+      let pk = 0; for (const x of out) pk = Math.max(pk, Math.abs(x));
+      kitBuf = ac.createBuffer(1, len, sr); kitBuf.getChannelData(0).set(out.map(x => Math.tanh(1.2 * x / (pk || 1)) * 0.75));
+    }
+    const src = ac.createBufferSource(), g = ac.createGain(); src.buffer = kitBuf; g.gain.value = 0.42; src.connect(g); g.connect(master); src.start();
+  };
 
   // p: { mm, v, brake, mg }; vol at the source; dn 0..1 distance; x = { pan, flyby (0..1 how close the shell
   // passes, or 0), own }
@@ -842,7 +870,8 @@ let you = null, sp = null;
 // (owner 1 = axis, 2 = allies; prog +1 = axis). Until the first snapshot: attackers hold the line starts, defenders the goals.
 const ownCode = t => (t === 'axis' ? 1 : 2), ownProg = t => (t === 'axis' ? 1 : -1);
 let cps = CAP_POINTS.map(p => (p.line && p.k === 0 ? [ownProg(ATTACKER), ownCode(ATTACKER), 0, 0, 0, 0, 0, 0] : !p.line ? [ownProg(DEFENDER), ownCode(DEFENDER), 0, 0, 0, 0, 0, 0] : [0, 0, 0, 0, 0, 0, 0, 0]));
-let lineDead = [0, 0], rsv = [RESERVES.axis.slice(), RESERVES.allies.slice()], phase = 0, battleLeft = 0;
+let lineDead = [0, 0], rsv = [RESERVES.axis.slice(), RESERVES.allies.slice()], phase = 0, battleLeft = 0, suddenDeath = false;
+let clockBonus = null;   // { s: seconds added, t: when } for the "+1:30" by the clock
 let rsvDrops = [];   // recent reserve reductions, for the "-1" animation
 let rsvLines = LINES.map(() => RESERVES[ATTACKER].map(n => Math.floor(n / LINES.length)));   // attacker's pool per line
 // the reserve pool a deployment at spawn code sp would draw from (attacker: its line's pool)
@@ -968,6 +997,7 @@ function onMessage(m) {
   if (m.ph !== undefined) phase = m.ph;
   if (m.rl) rsvLines = m.rl;
   if (m.bt !== undefined) battleLeft = m.bt;
+  suddenDeath = !!m.sd;
   if (m.lg !== undefined) { logi = m.lg; logiAt = performance.now() / 1000; }
 }
 setInterval(() => send({ t: 'ping', c: performance.now() }), 2000);
@@ -1211,7 +1241,8 @@ function drawEndScreen(myTeam) {
   // how it was won, and your battle
   const by = cy + fs * 1.08 + 28;
   ctx.globalAlpha = ease((a - 1.2) / 0.5);
-  hudText(phase[2] === 1 ? `Time runs out — ${TEAMS[wt].name} holds the line`
+  hudText(phase[2] === 2 ? `Sudden death — ${TEAMS[wt].name} retakes the last objective`
+    : phase[2] === 1 ? `Time runs out — ${TEAMS[wt].name} holds the line`
     : wt === ATTACKER ? `${TEAMS[wt].name} ${MAP.attackerWins || 'takes every objective'}` : `${TEAMS[wt].name} holds the line`,
     cx, by, 17, '#d9cf9f', 'center', 400);
   if (you) {
@@ -1511,6 +1542,17 @@ function handleEvent(e) {
       setTimeout(() => { if (you) bigMessage(`${g.name} is lost to ${TEAMS[DEFENDER].name} — cut off at ${ids} · now neutral`, 4); }, 3000);
       break;
     }
+    // time added for a first capture
+    case 'tb':
+      clockBonus = { s: e.s, t: now };
+      break;
+    // sudden death starts (on: 1) or ends because new ground was taken (on: 0)
+    case 'sd':
+      if (e.on) {
+        bigMessage(`Sudden death — ${TEAMS[ATTACKER].name} must hold an objective`, 4);
+        if (you) Sound.tone(you.team === ATTACKER ? [523, 392, 523] : [392, 523, 659], 0.14, 0.07);
+      } else bigMessage('New ground taken — back on the clock', 3);
+      break;
     case 'ld':
       bigMessage(`Line ${e.l} defeated — ${TEAMS[DEFENDER].name} retook ${e.l}5 · its reserves are lost`, 4);
       if (you) Sound.tone(you.team === DEFENDER ? [392, 523, 659] : [440, 349, 262], 0.16, 0.08);
@@ -1518,6 +1560,7 @@ function handleEvent(e) {
       if (feed.length > 6) feed.shift();
       break;
     case 'rd': loadDone(); break;
+    case 'kit': Sound.kit(); break;
     case 'd': {
       const type = OB_TYPES[e.o], col = OB_COLORS[type];
       for (let i = 0; i < 8 + e.r / 4; i++) {
@@ -2815,13 +2858,28 @@ function drawHUD() {
     });
     // battle clock just right of the last goal (red and pulsing in the last two minutes), then ATTACK / DEFEND
     let tx = ox + 34;
-    if (!phase && battleLeft > 0) {
+    if (!phase && suddenDeath) {
+      // no clock: the attacker is hanging on to an objective
+      ctx.globalAlpha = 0.7 + 0.3 * Math.sin(now * 6);
+      hudText('SUDDEN DEATH', tx, midY + 1, 24, '#ff6a4a', 'left', 600);
+      ctx.globalAlpha = 1;
+      ctx.font = '600 24px Oswald, Impact, sans-serif';
+      tx += ctx.measureText('SUDDEN DEATH').width + 22;
+    } else if (!phase && battleLeft > 0) {
       const mm = Math.floor(battleLeft / 60), ss = String(battleLeft % 60).padStart(2, '0'), late = battleLeft <= 120;
       const txt = `${mm}:${ss}`, fs = late ? 30 : 27;
       ctx.globalAlpha = late ? 0.75 + 0.25 * Math.sin(now * 6) : 1;
       hudText(txt, tx, midY + 1, fs, late ? '#ff6a4a' : '#e8e0c0', 'left', 600);
       ctx.globalAlpha = 1;
       ctx.font = `600 ${fs}px Oswald, Impact, sans-serif`;
+      // time just added: "+1:30" rising off the clock
+      if (clockBonus && now - clockBonus.t < 2.5) {
+        const a = (now - clockBonus.t) / 2.5;
+        ctx.globalAlpha = clamp((1 - a) * 2, 0, 1);
+        hudText(`+${mmss(clockBonus.s)}`, tx + ctx.measureText(txt).width / 2, midY + 26 + a * 10, 15, '#9fe0a0', 'center', 600);
+        ctx.globalAlpha = 1;
+        ctx.font = `600 ${fs}px Oswald, Impact, sans-serif`;
+      }
       tx += ctx.measureText('00:00').width + 22;              // fixed width so ATTACK/DEFEND doesn't jiggle as digits change
     }
     if (myTeam) hudText(myTeam === ATTACKER ? 'ATTACK' : 'DEFEND', tx, midY, 20, myTeam === ATTACKER ? '#f6e27a' : '#d9e3ea', 'left');
@@ -3131,8 +3189,22 @@ function onPlayerDeath(e) {
   state = 'dead';
   document.body.classList.remove('playing');
   mouse.down = false;
-  document.getElementById('dkiller').innerHTML =
-    `Knocked out by <b style="color:${e.kt ? TEAMS[e.kt].mini : '#d9b46b'}">${escapeHtml(e.kn)}</b>${e.kc ? ' &middot; ' + escapeHtml(e.kc) : ''}`;
+  // who got you: their vehicle, their nation's emblem and rank, their name and vehicle (or, if it wasn't a
+  // tank, just what happened)
+  const killer = e.ki >= 0 && clsByIdx(e.ki), lost = e.vi != null && clsByIdx(e.vi);
+  document.getElementById('dkill').classList.toggle('hidden', !killer);
+  document.getElementById('dreason').classList.toggle('hidden', !!killer);
+  if (killer) {
+    drawPreview(document.getElementById('dkcv'), killer.id, e.kt || killer.faction, 0);
+    const bc = document.getElementById('dkbadge'), c = bc.getContext('2d');
+    c.clearRect(0, 0, bc.width, bc.height);
+    c.save(); c.translate(bc.height / 2, bc.height / 2); drawFactionMark(c, killer.faction, bc.height * 0.34); c.restore();
+    if (e.kr >= 0) drawInsignia(c, killer.faction, e.kr, bc.height * 1.55, bc.height / 2, bc.height * 0.8);
+    const nm = document.getElementById('dkname');
+    nm.textContent = e.kn; nm.style.color = e.kt ? TEAMS[e.kt].mini : '#f6ecd0';
+    document.getElementById('dkveh').textContent = killer.name;
+  } else document.getElementById('dreason').textContent = e.kn;
+  document.getElementById('dlost').textContent = lost ? lost.name : '—';
   document.getElementById('dscore').textContent = fmt(e.score);
   document.getElementById('ddeaths').textContent = e.deaths;
   document.getElementById('dkills').textContent = e.kills;
@@ -3760,12 +3832,36 @@ function showArmorTip(tile, id) {
 function buildPicker(el, team, sp = null) {
   if (!el) return;
   armorTipHide();
-  el.dataset.nations = nationsAt(team, sp).join();
+  const nations = nationsAt(team, sp);
+  el.dataset.nations = nations.join();
   selCls[team] = pickFor(team, sp);
-  el.innerHTML = '<div class="vgroups"></div><div class="vdetail"></div>';
+  // more than one nation here (Elbe's line A: the US and Britain): a tab for each, opening on your pick's
+  const tabs = nations.length > 1;
+  el.innerHTML = (tabs ? '<div class="vtabs">' + nations.map(n => `<button class="vtab" data-n="${n}"><canvas width="40" height="40"></canvas>${escapeHtml(Z.FACTIONS[n].name)}</button>`).join('') + '</div>' : '')
+    + '<div class="vgroups"></div><div class="vdetail"></div>';
   el.dataset.hover = '';
+  if (tabs) {
+    el.querySelectorAll('.vtab').forEach(b => {
+      const cv = b.querySelector('canvas'), c = cv.getContext('2d');
+      c.save(); c.translate(cv.width / 2, cv.height / 2); drawFactionMark(c, b.dataset.n, cv.width * 0.36); c.restore();
+      b.addEventListener('click', () => { Sound.click([0], 3600, 0.12); fillPicker(el, team, sp, b.dataset.n); });
+    });
+  }
+  fillPicker(el, team, sp, tabs ? (CLASSES[selCls[team]] && nations.includes(CLASSES[selCls[team]].faction) ? CLASSES[selCls[team]].faction : nations[0]) : null);
+}
+// the vehicle list for one nation (nat), or for everyone who fights there (null)
+function fillPicker(el, team, sp, nat) {
+  armorTipHide();
+  el.dataset.nat = nat || '';
+  el.querySelectorAll('.vtab').forEach(b => b.classList.toggle('sel', b.dataset.n === nat));
+  // on a nation's tab, your pick is one of its vehicles: the last one you chose of it, else its first
+  if (nat && (!CLASSES[selCls[team]] || CLASSES[selCls[team]].faction !== nat)) {
+    const mem = selCls['n:' + nat];
+    selCls[team] = classOk(mem, team, sp) ? mem : sideClasses(team, sp).find(id => CLASSES[id].faction === nat) || selCls[team];
+  }
   const groups = el.querySelector('.vgroups'), grids = {};
-  for (const id of sideClasses(team, sp)) {
+  groups.innerHTML = '';
+  for (const id of sideClasses(team, sp).filter(id => !nat || CLASSES[id].faction === nat)) {
     const cat = CLASSES[id].cat;
     if (!grids[cat]) {
       const sec = document.createElement('div');
@@ -3815,7 +3911,7 @@ function refreshPicker(el) {
   el.querySelectorAll('.vgrouphead').forEach(h => { h.querySelector('span').textContent = `${r[+h.dataset.cat]} in reserve`; });
   const cur = CLASSES[selCls[team]];
   if (cur && r[cur.cat] <= 0) {
-    const alt = sideClasses(team, dmap.sel).find(id => r[CLASSES[id].cat] > 0);
+    const alt = sideClasses(team, dmap.sel).filter(id => !el.dataset.nat || CLASSES[id].faction === el.dataset.nat).find(id => r[CLASSES[id].cat] > 0);
     if (alt) { selCls[team] = alt; el.querySelectorAll('.veh').forEach(v => v.classList.toggle('sel', v.dataset.id === alt)); }
   }
   pickerDetail(el, el.dataset.hover || selCls[team]);
@@ -3926,6 +4022,28 @@ function updateMgRack(cls) {
     el.classList.toggle('on', !!((you.mb >> i) & 1));
   });
 }
+// ---- repair kit, between the components and the ammo ----
+const kitSlot = (() => {
+  const el = document.createElement('div');
+  el.className = 'aslot kit';
+  el.innerHTML = '<div class="abadge"><span class="aname">KIT</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.2 5.2L3.8 17.2a1.6 1.6 0 0 0 2.3 2.3l5.7-5.7a4 4 0 0 0 5.2-5.2l-2.5 2.5-2.1-.6-.6-2.1z" fill="currentColor"/></svg></div><span class="apen"></span><span class="akey">R</span>';
+  ammoBar.insertBefore(el, partsRack.nextSibling);
+  if (!(window.ZARMOR && ZARMOR.REPAIR_KIT && ZARMOR.REPAIR_KIT.enabled)) el.style.display = 'none';   // switched off in armor.js
+  return el;
+})();
+let kitSig = '';
+function updateKitSlot() {
+  const A = window.ZARMOR, total = (A && A.REPAIR_KIT && A.REPAIR_KIT.cooldown) || 75, cd = you.kc || 0;
+  const broken = Array.isArray(you.pt) && (you.pt.some(v => v > 0) || (Array.isArray(you.ph) && you.ph.some(v => v < 0.999)));
+  const sig = cd + '|' + broken;
+  if (sig === kitSig) return;
+  kitSig = sig;
+  kitSlot.classList.toggle('cooling', cd > 0);
+  kitSlot.classList.toggle('ready', !cd && broken);
+  kitSlot.style.setProperty('--p', cd > 0 ? 1 - cd / total : 0);
+  kitSlot.querySelector('.apen').textContent = cd > 0 ? mmss(cd) : '';
+  kitSlot.title = cd > 0 ? `Repair kit: ready in ${cd} s` : 'Repair kit (R): fix every component at once';
+}
 let partsSig = '';
 function updatePartsRack() {
   const A = window.ZARMOR;
@@ -3955,8 +4073,9 @@ function updateAmmoBar() {
   const cls = you ? clsByIdx(you.c) : null;
   const show = state === 'play' && you && you.alive && cls && cls.guns[0].kind === 'shell' && you.ap !== undefined;
   ammoBar.classList.toggle('hidden', !show);
-  if (!show) { ammoSig = ''; partsSig = ''; mgSig = ''; return; }
+  if (!show) { ammoSig = ''; partsSig = ''; mgSig = ''; kitSig = ''; return; }
   updatePartsRack();
+  updateKitSlot();
   updateMgRack(cls);
   // reload progress of the round going in (magazine guns: only while changing magazines)
   const prog = you.rl > 0 ? Math.round((1 - you.rl) * 50) / 50 : 0;

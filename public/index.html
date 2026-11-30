@@ -46,14 +46,23 @@
 
 <!-- knocked out: a card in the corner while you pick where to redeploy on the battle map -->
 <div id="death" class="deathcard hidden">
-  <div class="dtitle">KNOCKED OUT</div>
-  <div id="dkiller"></div>
+  <div class="dhead"><span class="dtitle">Knocked out</span><span class="dsurv">Survived <b id="dtime">0:00</b></span></div>
+  <div id="dkill" class="dkill">
+    <canvas id="dkcv" width="240" height="150"></canvas>
+    <div class="dkinfo">
+      <div class="dklabel">Destroyed by</div>
+      <div class="dkwho"><canvas id="dkbadge" width="72" height="36"></canvas><span id="dkname"></span></div>
+      <div id="dkveh" class="dkveh"></div>
+    </div>
+  </div>
+  <div id="dreason" class="dreason hidden"></div>
+  <div class="dlost">Lost: <b id="dlost"></b></div>
   <div class="dstats">
     <div><span id="dscore">0</span><label>Score</label></div>
     <div><span id="dkills">0</span><label>Kills</label></div>
     <div><span id="ddeaths">0</span><label>Deaths</label></div>
-    <div><span id="dtime">0:00</span><label>Survived</label></div>
   </div>
+  <div class="dhint">Choose a point on the map to redeploy</div>
 </div>
 
 <!-- battle map controls (choosing a point) -->
