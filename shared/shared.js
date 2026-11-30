@@ -125,8 +125,8 @@ const RESERVES = {
 };
 
 // ---------- realism tuning ----------
-const RELOAD_MULT = { shell: 3, mg: 1.4, rocket: 2.2 };   // relative to the old arcade timings
-const DMG_MULT = { shell: 2.1, mg: 1, rocket: 1.6 };
+const RELOAD_MULT = { shell: 6, mg: 1.4, rocket: 2.2 };   // relative to the old arcade timings (main guns doubled: 75mm 3 s, 88mm ~4 s)
+const DMG_MULT = { shell: 3.15, mg: 1, rocket: 1.6 };   // main guns x1.5 to go with their doubled reload (time to kill)
 const TRAVERSE_MULT = 0.6;         // turret / casemate traverse speed
 const CASEMATE_ARC = 0.2;          // casemate gun traverse either side of the hull (rad, ~11°)
 

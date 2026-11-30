@@ -383,22 +383,35 @@ const Sound = (() => {
   const shotCache = new Map();
   function lcg(seed) { let r = (seed * 2654435761) >>> 0 || 1; return () => ((r = (Math.imul(r, 1664525) + 1013904223) >>> 0) / 4294967296); }
   const pole = (fc, sr) => 1 - Math.exp(-2 * Math.PI * Math.min(fc, sr * 0.45) / sr);
-  // p = { mm, v (muzzle velocity, ~0.6 howitzer .. 1.8 long AT gun), brake, mg }; band 0 near, 1 mid, 2 far
+  // Machine guns, each with its own voice (keyed by the MG type in armor.js MGS). The calibre comes from the gun;
+  // on top: gas = how long the blast breathes, bright = how bright it is, body = two resonances [Hz] that colour
+  // it (barrel, jacket, mount), mix = how strongly.
+  const MG_TONE = {
+    mg34:    { gas: 0.75, bright: 1.25, body: [520, 2300], mix: 0.35 },   // fast, crisp crack
+    besa:    { gas: 0.8,  bright: 0.95, body: [520, 1700], mix: 0.75 },    // heavy air-cooled barrel: boxy, duller
+    dt:      { gas: 1.35, bright: 0.78, body: [250, 900],  mix: 0.55 },    // 7.62x54R: deeper, thuddier
+    m1919:   { gas: 1.0,  bright: 1.0,  body: [450, 1900], mix: 0.55 },   // .30-06: mid-weight with a slight ring
+    breda38: { gas: 0.85, bright: 1.35, body: [640, 2700], mix: 0.4 },    // thin and bright
+    dshk:    { gas: 1.35, bright: 0.8,  body: [190, 820],  mix: 0.6 },    // 12.7mm: deep heavy thump
+    m2hb:    { gas: 1.55, bright: 0.9,  body: [240, 1050], mix: 0.5 },    // .50 cal: heavy, longer boom
+  };
+  // p = { mm, v (muzzle velocity, ~0.6 howitzer .. 1.8 long AT gun), brake, mg, type (MG type) }; band 0 near, 1 mid, 2 far
   function synthShot(p, band, variant) {
     // the far bands have nothing much above 1.5 kHz / 500 Hz left in them, so they're baked at a lower rate
     const sr = [ac.sampleRate, 24000, 12000][band], rnd = lcg(Math.round(p.mm * 131 + p.v * 977 + (p.brake ? 7 : 0) + band * 50021 + variant * 7919));
     // every gun model has its own slight signature on top of its calibre (stays the same between its shots)
-    const sig = lcg(Math.round(p.mm * 31 + p.v * 1013 + (p.brake ? 3 : 0)));
+    const sig = lcg(Math.round(p.mm * 31 + p.v * 1013 + (p.brake ? 3 : 0) + (p.type ? p.type.length * 101 + p.type.charCodeAt(0) * 13 : 0)));
     const sigF = 0.85 + 0.3 * sig(), sigT = 0.85 + 0.3 * sig();
     const mm = p.mm, hv = p.v >= 1.4, lv = p.v < 0.95, xv = p.v >= 1.6;              // xv: the very long, very fast guns
     // How much the big-gun traits below come through: none for small guns, fully from about 120mm
     const heavy = clamp((mm - 60) / 60, 0, 1);
     const smear = [1, 2.6, 5.5][band];
     const td = (0.00022 + mm * 0.000046) * smear * (lv ? 1.35 : 1);               // blast positive phase (s)
-    const tauGas = (0.022 + mm * 0.00105) * (lv ? 1.6 + 0.9 * heavy : xv ? 0.65 : hv ? 0.85 : 1) * (p.brake ? 0.8 : 1) * sigT;
+    const mgT = p.mg ? MG_TONE[p.type] || { gas: 1, bright: 1, body: [420, 1800], mix: 0.45 } : null;
+    const tauGas = (0.022 + mm * 0.00105) * (lv ? 1.6 + 0.9 * heavy : xv ? 0.65 : hv ? 0.85 : 1) * (p.brake ? 0.8 : 1) * sigT * (mgT ? mgT.gas : 1);
     const tauLow = (0.035 + mm * 0.0013) * (lv ? 1.4 : 1) * [1, 1.3, 1.7][band];
-    const gasHi = Math.min([16000, 2600, 900][band], (p.brake ? 9500 : 6500) - mm * 14) * sigF;
-    const gasLo = clamp(2600 - mm * 16, 160, 2400) * sigF * [1, 0.6, 0.4][band];
+    const gasHi = Math.min([16000, 2600, 900][band], ((p.brake ? 9500 : 6500) - mm * 14) * (mgT ? mgT.bright : 1)) * sigF;
+    const gasLo = clamp(2600 - mm * 16, 160, 2400) * sigF * [1, 0.6, 0.4][band] * (mgT ? mgT.bright : 1);
     const lowFc = clamp(55 + 1400 / Math.sqrt(mm), 70, 520) * [1, 0.8, 0.7][band];
     const echoes = band === 0 ? [] : Array.from({ length: band === 1 ? 3 : 6 }, (_, k) => 0.12 + (k + rnd()) * (band === 1 ? 0.28 : 0.3)).sort((a, b) => a - b);
     const len = Math.ceil(sr * (Math.min(1.6, 0.18 + 6 * Math.max(tauGas, tauLow)) + (echoes.length ? echoes[echoes.length - 1] + 0.6 : 0)));
@@ -449,9 +462,10 @@ const Sound = (() => {
     }
     // Each gun's body: two resonances, at frequencies of its own (lower on bigger guns), colour the blast and
     // gas. This is most of what tells one big gun from another of the same calibre.
-    if (band < 2 && heavy > 0) {
-      const sc = Math.pow(75 / mm, 0.4), mix = (0.35 + 0.65 * heavy) * (band ? 0.6 : 1);
-      const res = [[(140 + 300 * sig()) * sc, 4 + 3 * sig()], [(650 + 1300 * sig()) * sc, 5 + 4 * sig()]].map(([fr, q]) => {
+    if (band < 2 && (heavy > 0 || mgT)) {
+      const sc = Math.pow(75 / mm, 0.4), mix = (mgT ? mgT.mix : 0.35 + 0.65 * heavy) * (band ? 0.6 : 1);
+      const freqs = mgT ? [[mgT.body[0], 4], [mgT.body[1], 5]] : [[(140 + 300 * sig()) * sc, 4 + 3 * sig()], [(650 + 1300 * sig()) * sc, 5 + 4 * sig()]];
+      const res = freqs.map(([fr, q]) => {
         const w0 = 2 * Math.PI * Math.min(fr, sr * 0.4) / sr, al = Math.sin(w0) / (2 * q), a0 = 1 + al;
         return { b0: al / a0, b2: -al / a0, a1: -2 * Math.cos(w0) / a0, a2: (1 - al) / a0, x1: 0, x2: 0, y1: 0, y2: 0 };
       });
@@ -479,7 +493,7 @@ const Sound = (() => {
   }
   const VARIANTS = [4, 3, 3];   // per band: a few takes of each gun, so repeats differ
   function shotBuffer(p, band, i = Math.floor(Math.random() * VARIANTS[band])) {
-    const key = `${p.mm}|${p.v.toFixed(2)}|${p.brake ? 1 : 0}|${band}`;
+    const key = `${p.mm}|${p.v.toFixed(2)}|${p.brake ? 1 : 0}|${p.type || ''}|${band}`;
     let list = shotCache.get(key);
     if (!list) { list = []; shotCache.set(key, list); }
     return list[i] || (list[i] = synthShot(p, band, i));
@@ -488,26 +502,30 @@ const Sound = (() => {
   // one take at a time, rather than on the frame the first shot is heard.
   const warmQ = [], warmSeen = new Set();
   api.prewarm = p => {
-    const id = `${p.mm}|${p.v.toFixed(2)}|${p.brake ? 1 : 0}`;
+    const id = `${p.mm}|${p.v.toFixed(2)}|${p.brake ? 1 : 0}|${p.type || ''}`;
     if (warmSeen.has(id)) return;
     warmSeen.add(id);
     for (let band = 0; band < 3; band++) for (let i = 0; i < VARIANTS[band]; i++) warmQ.push([p, band, i]);
   };
   setInterval(() => { if (ac && warmQ.length) { const [p, band, i] = warmQ.shift(); shotBuffer(p, band, i); } }, 60);
-  // the snap of a supersonic shell going past close by, and the tearing rush of air behind it
-  let crackBuf = null;
-  function crackBuffer() {
-    if (crackBuf) return crackBuf;
-    const sr = ac.sampleRate, len = Math.ceil(sr * 0.35), d = new Float32Array(len), rnd = lcg(4242);
-    const n = Math.ceil(0.0004 * sr); for (let i = 0; i < n; i++) d[i] = 1 - 2 * i / n;
-    let a = 0, b = 0;
-    for (let i = 0; i < len; i++) {
-      const t = i / sr, fc = 1100 + 4500 * Math.exp(-t / 0.05), k = pole(fc, sr), w = rnd() * 2 - 1;
-      a += (w - a) * k; b += (a - b) * k;
-      d[i] += (w - b) * 0.25 * Math.exp(-t / 0.06) + b * 0.35 * Math.exp(-t / 0.12);   // bright rip, then the rush
-    }
-    crackBuf = ac.createBuffer(1, len, sr); crackBuf.getChannelData(0).set(d.map(x => Math.tanh(1.6 * x) * 0.8));
-    return crackBuf;
+  // A supersonic shell passing close: its shock wave is an N-wave, a sharp dry CRACK (a jump up, a straight fall,
+  // a jump back), longer for a bigger shell. No hiss after it; only a faint, low rush of displaced air. (An earlier
+  // version had a long hissing tail, which with the gun's boom behind it came across as a sneeze.)
+  const crackCache = new Map();
+  function crackBuffer(big) {
+    const key = big ? 1 : 0;
+    if (crackCache.has(key)) return crackCache.get(key);
+    const sr = ac.sampleRate, len = Math.ceil(sr * 0.12), d = new Float32Array(len), rnd = lcg(4242 + key);
+    const nw = Math.ceil((big ? 0.0012 : 0.0004) * sr);                       // N-wave length: bigger shell, longer
+    for (let i = 0; i < nw; i++) d[i] = 1 - 2 * i / nw;
+    // a couple of milliseconds of bright edge as the shock passes (high-passed, gone almost at once)
+    let lp = 0;
+    for (let i = 0; i < Math.ceil(0.004 * sr); i++) { const w = rnd() * 2 - 1; lp += (w - lp) * 0.2; d[i] += (w - lp) * 0.35 * Math.exp(-i / (0.0008 * sr)); }
+    // the air shoved aside by a big shell: low and soft
+    if (big) { let a = 0, b = 0; const k = pole(220, sr); for (let i = 0; i < len; i++) { const w = rnd() * 2 - 1; a += (w - a) * k; b += (a - b) * k; d[i] += b * 1.2 * Math.min(1, i / (0.004 * sr)) * Math.exp(-i / (0.025 * sr)); } }
+    const buf = ac.createBuffer(1, len, sr); buf.getChannelData(0).set(d.map(x => Math.tanh(1.3 * x) * 0.85));
+    crackCache.set(key, buf);
+    return buf;
   }
   // own gun: the breech slamming back and the spent case ringing on the turret floor (struck metal: decaying
   // inharmonic partials, no sweeps)
@@ -634,8 +652,8 @@ const Sound = (() => {
     if (own && !p.mg) { const b = ac.createBufferSource(), g = ac.createGain(); b.buffer = breechBuffer(); g.gain.value = 0.55; b.connect(g); g.connect(master); b.start(t); }
     // a shell passing close: its snap arrives well before the gun's report
     if (x.flyby > 0) {
-      const c = ac.createBufferSource(), g = ac.createGain(); c.buffer = crackBuffer();
-      g.gain.value = 0.55 * x.flyby * (p.mg ? 0.5 : 1); c.playbackRate.value = p.mg ? 1.3 : 0.9 + Math.random() * 0.15;
+      const c = ac.createBufferSource(), g = ac.createGain(); c.buffer = crackBuffer(!p.mg && p.mm >= 60);
+      g.gain.value = 0.42 * x.flyby * (p.mg ? 0.45 : 1); c.playbackRate.value = 0.95 + Math.random() * 0.1;
       c.connect(g); g.connect(node); c.start(ac.currentTime + 0.005 + dn * 0.6 * 0.3);
     }
   }
@@ -701,8 +719,8 @@ const Sound = (() => {
     if (v < 0.015) return;
     budget += COST[kind] || 1;
     if (kind === 'cannon' || kind === 'mg') {
-      const x = x1 || {}, mm = kind === 'mg' ? 8 : x.mm || Math.round(75 * Math.pow(S, 1 / 0.55));
-      playGun({ mm, v: kind === 'mg' ? 1.6 : x.v || 1.2, brake: !!x.brake, mg: kind === 'mg' }, v, dn, { pan: x.pan, flyby: x.flyby, own });
+      const x = x1 || {}, mm = kind === 'mg' ? Math.round(x.cal || 8) : x.mm || Math.round(75 * Math.pow(S, 1 / 0.55));
+      playGun({ mm, v: kind === 'mg' ? 1.6 : x.v || 1.2, brake: !!x.brake, mg: kind === 'mg', type: kind === 'mg' ? x.mgt || '' : '' }, v, dn, { pan: x.pan, flyby: x.flyby, own });
       return;
     }
     const o = voice(v, dn, dn * 0.6);           // sound travels: far shots arrive late
@@ -781,13 +799,14 @@ let warmT = 0;
 function warmGunSounds(dt) {
   if ((warmT -= dt) > 0) return;
   warmT = 2;
-  Sound.prewarm({ mm: 8, v: 1.6, brake: false, mg: true });
   for (const t of vTanks) {
     const g = t.cls && t.cls.guns.find(q => q.kind === 'shell');
     if (g && g.mm) Sound.prewarm({ mm: g.mm, v: g.spd, brake: !!g.brake });
+    for (const m of (t.cls && t.cls.mgs) || []) Sound.prewarm({ mm: Math.round(m.cal || 8), v: 1.6, brake: false, mg: true, type: m.t });
   }
 }
-const HEAR = { ricochet: 2200, bounce: 400, cannon: 3800, boom: 3800, rocket: 3000, mg: 2000, hit: 1500, clank: 1500, reload: 400 };
+// how far each sound carries (world units); guns carry 1.5x as far as they used to
+const HEAR = { ricochet: 2200, bounce: 400, cannon: 5700, boom: 3800, rocket: 3000, mg: 3000, hit: 1500, clank: 1500, reload: 400 };
 // everyone else's guns (main guns, MGs, rockets) play at this fraction of their volume, so your own stand out
 const GUN_SOUNDS = { cannon: 1, mg: 1, rocket: 1 }, OTHER_GUN_VOL = 0.65;
 function soundAt(kind, x, y, vol = 1, S = 1, own = false, x1) {
@@ -1412,7 +1431,8 @@ function handleEvent(e) {
       const near = clamp(1 - Math.hypot(e.x - cam.x, e.y - cam.y) / 1500, 0, 1);
       if (kind === 'mg') {
         addP(e.x, e.y, Math.cos(e.a) * 60, Math.sin(e.a) * 60, 0.06, r * 0.25, '#ffe9a8', 'flash');
-        soundAt('mg', e.x, e.y, mine ? 0.8 : 0.6, 1, mine, { a: e.a });
+        const mgBy = vTanks.find(q => q.id === e.id), mount = mgBy && mgBy.cls && mgBy.cls.mgs && mgBy.cls.mgs[-1 - e.g];
+        soundAt('mg', e.x, e.y, mine ? 0.8 : 0.6, 1, mine, { a: e.a, mgt: mount ? mount.t : '', cal: mount ? mount.cal : 7.9 });
       } else if (kind === 'rocket') {
         for (let k = 0; k < 4; k++) addP(e.x, e.y, -Math.cos(e.a) * rand(40, 120) + rand(-30, 30), -Math.sin(e.a) * rand(40, 120) + rand(-30, 30), rand(0.5, 1), r * 0.3, '#cfcabd', 'smoke');
         soundAt('rocket', e.x, e.y, mine ? 0.8 : 0.65, 1, mine);
@@ -2712,9 +2732,17 @@ function drawHUD() {
   // ---- battle status: one group per goal with its attack lines converging on it, and both sides' reserves ----
   const myTeam = you ? you.team : null;
   {
-    const step = 40, rowY = [24, 62], midY = 43, gap = 26;
-    const groups = GOALS.map(gi => ({ gi, lines: CAP_POINTS[gi].prev.map(j => CAP_POINTS[j].line) }));
-    const gw = NPT * step + 20 + (GOALS.length > 1 ? 40 : 0);   // one group: its lines' points, the elbow, the goal (and room to clear it)
+    const step = 40, rowY = [24, 62], midY = 43, gap = 26, chainStep = 56;
+    // a group per objective that attack lines lead into; an objective behind it (Elbe: O2 behind O1) follows
+    // in the same group, joined to it
+    const groups = GOALS.filter(gi => CAP_POINTS[gi].prev.some(j => CAP_POINTS[j].line)).map(gi => {
+      const chain = [];
+      for (let j = CAP_POINTS[gi].next; j >= 0 && !CAP_POINTS[j].line && !chain.includes(j); j = CAP_POINTS[j].next) chain.push(j);
+      return { gi, chain, lines: CAP_POINTS[gi].prev.filter(j => CAP_POINTS[j].line).map(j => CAP_POINTS[j].line) };
+    });
+    const longest = Math.max(0, ...groups.map(g => g.chain.length));
+    // one group: its lines' points, the elbow, the goal and what's behind it (and room to clear it)
+    const gw = NPT * step + 20 + longest * chainStep + (groups.length > 1 ? 40 : 0);
     const x0 = cx - (groups.length * gw + (groups.length - 1) * gap) / 2;
     let ox = 0;                            // the last goal's x: the clock goes just right of it
     groups.forEach((g, n) => {
@@ -2738,7 +2766,17 @@ function drawHUD() {
         }
       });
       if (goalClosed) ctx.globalAlpha = 0.3;
+      // the objectives behind this one, each joined to the one before it
+      let px = ox;
+      for (const j of g.chain) {
+        const nx = px + chainStep;
+        ctx.strokeStyle = 'rgba(230,220,190,0.4)'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(px, midY); ctx.lineTo(nx, midY); ctx.stroke();
+        drawPointIcon(j, nx, midY, 17);
+        px = nx;
+      }
       drawPointIcon(g.gi, ox, midY, 17);
+      ox = px;                              // the clock goes past the last one
       ctx.globalAlpha = 1;
     });
     // reserves, one row per side, right-aligned against the objective panel: the side's emblem, then a
