@@ -28,7 +28,7 @@ const lines = [
 ].map(([id, ang, dist, goal, bow, bowAmp, names]) => ({ id, goal, bow, bowAmp, names, from: at(ang, dist) }));
 
 const MAP = {
-  id: 'town', name: 'Town', terrain: 'town', seed: 1942, world: WORLD,
+  id: 'town', name: 'Town', front: 'east', terrain: 'town', seed: 1942, world: WORLD,
   attacker: 'de', defender: 'su',
   lineT: [0, 0.34, 0.63], bow: 380, goals, lines,
   openLines: [2, 4],

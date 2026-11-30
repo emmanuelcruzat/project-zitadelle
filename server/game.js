@@ -7,6 +7,7 @@ const {
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, TEAM_IDS, KINDS,
   RANKS, rankForScore, ATTACKER, DEFENDER, CAP_R, CAP_POINTS, GOALS, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CATS, RESERVES,
   RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, CASEMATE_ARC, WATER, OPEN_LINES, WOODS,
+  SIDE_NATIONS, LINE_NATIONS, nationsAt, sideName, classOk, startClass,
 } = Z;
 // armour / penetration data lives in its own file, keyed by vehicle id
 const ARMOR = require('../shared/armor.js');
@@ -25,11 +26,16 @@ const APCR_DMG = 0.75;
   if (missing.length) console.warn('armor.js has no entry for playable vehicles:', missing.join(', '));
 }
 
+// bot names, per nation; the prefix is a rank from RANKS (shown as an insignia)
 const BOT_NAMES = {
   de: ['Lt. Brandt', 'Fw. Kraus', 'Uffz. Vogel', 'Hptm. Lange', 'Ogfr. Becker', 'Lt. Hartmann', 'Fw. Seidel',
        'Uffz. Roth', 'Oblt. Keller', 'Gfr. Winter', 'Fw. Engel', 'Lt. Kuhn', 'Uffz. Busch', 'Fw. Albrecht'],
   su: ['Lt. Petrov', 'Sgt. Ivanova', 'Kpt. Sokolov', 'Lt. Orlov', 'Sgt. Morozov', 'Lt. Volkova', 'Sgt. Pavlov',
        'Kpt. Belov', 'Sgt. Kuznetsov', 'Lt. Lebedev', 'Sgt. Popova', 'Kpt. Egorov', 'Lt. Fedorov', 'Sgt. Gromov'],
+  us: ['Sgt. Miller', 'Cpl. Walsh', '2nd Lt. Hayes', 'S/Sgt. Kowalski', 'Sgt. Ramirez', '1st Lt. Porter', 'Cpl. Dunn',
+       'Capt. Whitaker', 'Sgt. Brennan', 'Pfc. Novak', 'S/Sgt. Jensen', 'Cpl. Russo', 'Sgt. Becker', '2nd Lt. Grady'],
+  gb: ['Sgt. Hollis', 'Cpl. Pryce', 'Lt. Ashworth', 'S/Sgt. MacLeod', 'Sgt. Dawson', 'Capt. Fairfax', 'L/Cpl. Bain',
+       'Cpl. Thornton', '2nd Lt. Ellery', 'Sgt. Pickering', 'Cpl. Rhodes', 'Lt. Carver', 'Sgt. Whitlock', 'L/Cpl. Venn'],
 };
 // The old diep-style pickups (crates, fuel drums, supply depots, pillbox) are switched off: the villages are the only cover.
 const OB_CAP = { crate: 0, drum: 0, depot: 0, bunker: 0 };
@@ -38,7 +44,8 @@ const r1 = v => Math.round(v * 10) / 10;
 const r2 = v => Math.round(v * 100) / 100;
 const r3 = v => Math.round(v * 1000) / 1000;
 // a requested vehicle is only valid for its own side
-const validClass = (id, team) => (CLASSES[id] && CLASSES[id].faction === team && CLASSES[id].enabled ? id : START_CLASS[team]);
+// a requested vehicle must be one its side can field where it deploys (sp: spawn code, null: anywhere)
+const validClass = (id, team, sp) => (classOk(id, team, sp) ? id : startClass(team, sp));
 // score awards
 // kill: Armor Destroyed; assist: Armor Destroyed Assist (dealt >= ASSIST_SHARE of the tank's health in the
 // last ASSIST_WINDOW s); damage: Armor Damaged, paid in DAMAGE_STEP chunks, worth this much per whole tank's health
@@ -57,10 +64,10 @@ function createGame(opts = {}) {
   const obCount = { crate: 0, drum: 0, depot: 0, bunker: 0 };
 
   // attack-line state
-  // prog runs from -1 (Soviet Union) to +1 (Germany); owner flips at ±1 and is lost when prog crosses 0.
+  // prog runs from -1 (Allies) to +1 (Axis); owner flips at ±1 and is lost when prog crosses 0.
   const points = CAP_POINTS.map((p, i) => ({ i, id: p.id, name: p.name, x: p.x, y: p.y, r: p.r, capScale: p.capScale, line: p.line, k: p.k,
     prev: p.prev, next: p.next, prog: 0, owner: null, contested: false, active: false, canAtt: false, canDef: false, nd: 0, ns: 0 }));
-  const sgn = team => (team === 'de' ? 1 : -1);
+  const sgn = team => (team === 'axis' ? 1 : -1);
   const lineDead = Object.fromEntries(LINES.map(L => [L, false]));
   // Each battle only some lines may be open (the map's OPEN_LINES, [min, max]). A closed line is out of the
   // battle: its points are neutral and locked, its rear is unavailable, and it counts as defeated. A goal
@@ -78,7 +85,7 @@ function createGame(opts = {}) {
   let reserves = null;
   function resetReserves() {
     reserves = {};
-    for (const team of ['de', 'su']) {
+    for (const team of ['axis', 'allies']) {
       reserves[team] = team === ATTACKER
         ? Object.fromEntries(LINES.map(L => [L, RESERVES[team].map(n => (lineClosed[L] ? 0 : Math.floor(n / LINES.filter(l => !lineClosed[l]).length)))]))
         : { all: RESERVES[team].slice() };
@@ -98,6 +105,9 @@ function createGame(opts = {}) {
   }
   const poolFor = (team, sp) => { const L = poolLine(team, sp); return L ? reserves[team][L] : null; };
   let phase = 'play', phaseEnd = 0, winner = null, winWhy = 0, battleEnd = BATTLE_TIME;   // winWhy 1 = time ran out
+  // the next battle's map, { id, name }: chosen when a battle ends (opts.pickNext), so the break can announce it.
+  // If it's another map, the server rebuilds the game on it when the break is over (opts.onSwitch).
+  let nextMap = null, switching = false;
   // Who may fight for each point: the attacker next to a point it holds (working up from X5), the defender
   // next to one it holds (working down from O1). Each side can always retake its own starting points.
   function updateAccess() {
@@ -132,7 +142,7 @@ function createGame(opts = {}) {
   // Spotting: light tanks scout, marking enemies they see. Human teammates get the marker; allied bots can
   // engage a marked enemy out to SPOT_REACH times their own sight for SPOT_TIME seconds.
   const SPOT_TIME = 8, SPOT_REACH = 1.3, SCOUT_MARK_EVERY = 2.5;
-  const spotted = { de: new Map(), su: new Map() };          // enemy tank -> time the mark runs out
+  const spotted = { axis: new Map(), allies: new Map() };          // enemy tank -> time the mark runs out
   const isSpotted = (team, e) => (spotted[team].get(e) || 0) > time;
   const isScout = c => !!CATS[c.cat] && CATS[c.cat].key === 'lt';
   resetPoints();
@@ -153,12 +163,12 @@ function createGame(opts = {}) {
       this.team = team; this.name = name;
       this.client = client || null; this.isBot = !client;
       this.input = { th: 0, rot: 0, ax: 0, ay: 0, fire: false, mg: false };
-      this.clsId = START_CLASS[team];
+      this.clsId = startClass(team, null);
       this.score = 0; this.kills = 0; this.deaths = 0;
       this.reset();
     }
     reset(spawn) {
-      this.clsId = validClass(this.clsId, this.team);
+      this.clsId = validClass(this.clsId, this.team, spawn);
       this.cls = CLASSES[this.clsId];
       this.alive = true;
       this.spawnTime = time; this.hp = undefined; this.maxHp = 0;
@@ -175,7 +185,11 @@ function createGame(opts = {}) {
     placeAt(spawn) {
       const p = spawn != null && spawn >= 0 ? points[spawn] : null;
       let rk = spawn != null && spawn < 0 ? -1 - spawn : -1;
-      if (!p && !rearOk(rk, this.team)) { const ok = rearsOf(this.team); rk = ok.length ? pick(ok) : REARS.findIndex(r => r.team === this.team); }
+      if (!p && !rearOk(rk, this.team)) {
+        // no rear given: one of the side's live rears where this vehicle's nation fights (Elbe: its own line's)
+        const ok = rearsOf(this.team), mine = this.cls ? ok.filter(k => nationsAt(this.team, -1 - k).includes(this.cls.faction)) : ok;
+        rk = mine.length ? pick(mine) : ok.length ? pick(ok) : REARS.findIndex(r => r.team === this.team);
+      }
       const c = p || REARS[rk], spread = p ? p.r * 0.6 : 320;
       for (let i = 0; i < 30; i++) {
         const a = rand(0, TAU), d = Math.sqrt(Math.random()) * spread;
@@ -525,7 +539,7 @@ function createGame(opts = {}) {
     for (const p of points) {
       // each vehicle counts its capture weight (light tanks 2, see armor.js), not just 1
       let nd = 0, ns = 0;
-      for (const t of tanks) if (t.alive && inZone(t, p)) { if (t.team === 'de') nd += t.cls.capture; else ns += t.cls.capture; }
+      for (const t of tanks) if (t.alive && inZone(t, p)) { if (t.team === 'axis') nd += t.cls.capture; else ns += t.cls.capture; }
       p.nd = nd; p.ns = ns;
       if (!p.active) {
         // locked: nobody can fight for it until a neighbouring point changes hands
@@ -538,7 +552,7 @@ function createGame(opts = {}) {
       p.contested = nd > 0 && ns > 0 && nd === ns;
       if (p.contested || phase !== 'play') continue;
       // the bigger side pushes, but only if it's allowed to fight for this point (or is defending its own)
-      const big = nd > ns ? 'de' : nd < ns ? 'su' : null;
+      const big = nd > ns ? 'axis' : nd < ns ? 'allies' : null;
       const may = big && (big === p.owner || (big === ATTACKER ? p.canAtt : p.canDef));
       if (may) {
         p.prog = clamp(p.prog + sgn(big) * capRate(Math.abs(nd - ns), p) * dt, -1, 1);
@@ -552,10 +566,11 @@ function createGame(opts = {}) {
         p.owner = null;
         ev({ e: 'cp', i: p.i, t: by, n: 1 });
         rewardZone(p, by, SCORE.neutral, 'Point Neutralized');
+        if (!p.line && by === ATTACKER) cutOff(p);
         updateAccess();
       }
       if (!p.owner && Math.abs(p.prog) >= 1) {
-        p.owner = p.prog > 0 ? 'de' : 'su';
+        p.owner = p.prog > 0 ? 'axis' : 'allies';
         ev({ e: 'cp', i: p.i, t: p.owner, n: 0 });
         rewardZone(p, p.owner, SCORE.capture, 'Point Captured');
         // the defender reaching an attack line's start point defeats that line
@@ -563,9 +578,27 @@ function createGame(opts = {}) {
           lineDead[p.line] = true;
           ev({ e: 'ld', l: p.line });
         }
+        if (!p.line && p.owner === ATTACKER) cutOff(p);
         updateAccess();
       }
     }
+  }
+
+  // The attacker neutralizing an objective (or capturing it) cuts off whatever the defender still holds on the
+  // lines leading into it: those points go neutral (lines already defeated stay as they are). A line leads into a goal if its last
+  // point's next goal is that one, or a goal in front of it (O2 is behind O1, so taking O2 also counts O1's lines).
+  function leadsInto(L, gi) {
+    const last = points.filter(q => q.line === L).reduce((a, q) => (q.k > a.k ? q : a));
+    for (let j = last.next; j >= 0; j = points[j].next) if (j === gi) return true;
+    return false;
+  }
+  function cutOff(g) {
+    const cut = [];
+    for (const L of LINES) {
+      if (lineDead[L] || !leadsInto(L, g.i)) continue;
+      for (const q of points) if (q.line === L && q.owner === DEFENDER) { q.owner = null; q.prog = 0; q.contested = false; cut.push(q.i); }
+    }
+    if (cut.length) ev({ e: 'cut', g: g.i, p: cut });
   }
 
   function updateBattle(dt) {
@@ -580,7 +613,11 @@ function createGame(opts = {}) {
       if (w) forceWin(w);
       else if (time >= battleEnd) forceWin(DEFENDER, 1);       // the clock ran out: the defenders held
     } else if (time >= phaseEnd) {
-      phase = 'play'; winner = null; winWhy = 0;
+      if (nextMap && nextMap.id !== Z.MAP_ID && opts.onSwitch) {
+        if (!switching) { switching = true; opts.onSwitch(nextMap.id); }
+        return;
+      }
+      phase = 'play'; winner = null; winWhy = 0; nextMap = null;
       battleEnd = time + BATTLE_TIME;
       resetPoints();
       bullets.length = 0;
@@ -599,7 +636,8 @@ function createGame(opts = {}) {
   function forceWin(w, why = 0) {
     winner = w; winWhy = why;
     phase = 'end'; phaseEnd = time + ROUND_END;
-    ev({ e: 're', w: winner, why });
+    nextMap = opts.pickNext ? opts.pickNext() : null;
+    ev({ e: 're', w: winner, why, nx: nextMap ? nextMap.name : '' });
   }
 
   // The chosen point is under attack: walk back along the line toward your own side (attackers toward
@@ -647,7 +685,7 @@ function createGame(opts = {}) {
     // attackers with no spawn given go to the rear of the line they draw from, so the two match
     if (sp == null && t.team === ATTACKER) { const L = poolLine(t.team, null), k = REARS.findIndex(q => q.line === L); if (k >= 0) sp = -1 - k; }
     r = r || [0, 0, 0, 0, 0];
-    const inStock = id => CLASSES[id] && CLASSES[id].faction === t.team && CLASSES[id].enabled && r[CLASSES[id].cat] > 0;
+    const inStock = id => classOk(id, t.team, sp) && r[CLASSES[id].cat] > 0;
     const ok = id => inStock(id) && logiWait(t, id) <= 0;
     let id = ok(want) ? want : null;
     if (!id) {
@@ -661,9 +699,10 @@ function createGame(opts = {}) {
         if (t.client) pev(t, { e: 'die', kn: loaded ? 'Logistics overloaded' : 'No reserves left', kt: null, kc: '', score: t.score, kills: t.kills, deaths: t.deaths, secs: 0 });
         return false;
       }
-      id = ok(START_CLASS[t.team]) ? START_CLASS[t.team] : pick(alt);
+      const st = startClass(t.team, sp);
+      id = ok(st) ? st : pick(alt);
       if (t.client && inStock(want)) pev(t, { e: 'm', text: `Logistics load too high for the ${CLASSES[want].name} (${Math.ceil(logiWait(t, want))} s) — deploying a ${CLASSES[id].name}`, d: 3.5 });
-      else if (t.client && CLASSES[want] && CLASSES[want].faction === t.team && CLASSES[want].enabled) pev(t, { e: 'm', text: `No ${CATS[CLASSES[want].cat].name.toLowerCase()} left in reserve — deploying a ${CLASSES[id].name}`, d: 3.5 });
+      else if (t.client && classOk(want, t.team, sp)) pev(t, { e: 'm', text: `No ${CATS[CLASSES[want].cat].name.toLowerCase()} left in reserve — deploying a ${CLASSES[id].name}`, d: 3.5 });
     }
     r[CLASSES[id].cat]--;
     const lo = logiHolder(t);
@@ -775,11 +814,16 @@ function createGame(opts = {}) {
     return points.filter(p => (att ? p.canAtt : p.canDef) || (p.owner === team && (att ? p.canDef : p.canAtt)));
   }
   // bots spawn as close as safely possible to somewhere their side needs them
-  function botSpawn(team) {
-    const opts = points.filter(p => spawnOk(p.i, team)).map(p => ({ c: p.i, x: p.x, y: p.y }))
+  function botSpawn(t) {
+    const team = t.team;
+    let opts = points.filter(p => spawnOk(p.i, team)).map(p => ({ c: p.i, x: p.x, y: p.y }))
       .concat(rearsOf(team).map(k => ({ c: -1 - k, x: REARS[k].x, y: REARS[k].y })))
       .filter(o => { const r = poolFor(team, o.c); return r && poolSum(r) > 0; });     // only where there's stock
     if (!opts.length) return null;
+    // only where the bot's nation fights; if that's nowhere now (its line closed or lost), it changes nation
+    const mine = opts.filter(o => nationsAt(team, o.c).includes(t.nation));
+    if (mine.length) opts = mine;
+    else { const o = pick(opts); botIdentity(t, pick(nationsAt(team, o.c))); return o.c; }
     const want = wantedPoints(team);
     if (!want.length || Math.random() < 0.2) return pick(opts).c;
     const g = pick(want);
@@ -817,7 +861,7 @@ function createGame(opts = {}) {
   function botClass(t, sp) {
     const team = t.team, r = poolFor(team, sp);
     if (!r) return null;
-    const ids = CLASS_IDS.filter(id => CLASSES[id].faction === team && CLASSES[id].enabled && r[CLASSES[id].cat] > 0 && logiWait(t, id) <= 0);
+    const ids = CLASS_IDS.filter(id => classOk(id, team, sp) && CLASSES[id].faction === t.nation && r[CLASSES[id].cat] > 0 && logiWait(t, id) <= 0);
     if (!ids.length) return null;
     let tot = 0; for (const id of ids) tot += r[CLASSES[id].cat] / ids.filter(j => CLASSES[j].cat === CLASSES[id].cat).length;
     let x = Math.random() * tot;
@@ -825,26 +869,41 @@ function createGame(opts = {}) {
     return ids[ids.length - 1];
   }
   function respawnBot(t) {
-    const sp = botSpawn(t.team), id = botClass(t, sp);
+    const sp = botSpawn(t), id = botClass(t, sp);
     if (!id || !deploy(t, id, sp)) { t.alive = false; t.respawnAt = time + 5; return; }
     t.ai = newAi();
     t.ai.scout = isScout(t.cls); t.ai.markT = 0;      // light tanks scout and mark enemies
   }
-  function spawnBot(team) {
-    const used = new Set(tanks.map(t => t.fullName));
-    const full = BOT_NAMES[team].find(n => !used.has(n)) || pick(BOT_NAMES[team]);
-    // "Lt. Brandt" -> name "Brandt", rank Leutnant (shown as an insignia instead of text)
+  // A bot belongs to one nation (its name, rank and vehicles). New bots go to whichever group of nations has
+  // the fewest: on Elbe the Allied bots split between the Anglo-American line and the Soviet one.
+  function botNation(team) {
+    const groups = [];
+    const add = ns => { if (ns && ns.length && !groups.some(g => g.join() === ns.join())) groups.push(ns); };
+    if (team === ATTACKER) for (const L of LINES) if (!lineDead[L]) add(LINE_NATIONS[L]);
+    if (!groups.length) add(SIDE_NATIONS[team]);
+    const count = n => tanks.filter(o => o.team === team && o.isBot && o.nation === n).length;
+    const g = groups.map(ns => ({ ns, n: ns.reduce((a, x) => a + count(x), 0) })).sort((a, b) => a.n - b.n)[0];
+    return g.ns.slice().sort((a, b) => count(a) - count(b))[0];
+  }
+  // "Lt. Brandt" -> name "Brandt", rank Leutnant (shown as an insignia instead of text)
+  function botIdentity(t, nation) {
+    const pool = BOT_NAMES[nation] || BOT_NAMES.de, used = new Set(tanks.map(o => o.fullName));
+    const full = pool.find(n => !used.has(n)) || pick(pool);
     const m = full.match(/^(.*\.)\s+(\S+)$/);
-    const ri = m ? RANKS[team].findIndex(r => r[0] === m[1]) : -1;
-    const t = new Tank(team, m && ri >= 0 ? m[2] : full, null);
+    const ri = m && RANKS[nation] ? RANKS[nation].findIndex(r => r[0] === m[1]) : -1;
+    t.nation = nation; t.name = m && ri >= 0 ? m[2] : full;
     t.fullName = full; t.botRank = ri >= 0 ? ri : 2;
+  }
+  function spawnBot(team) {
+    const t = new Tank(team, '', null);
+    botIdentity(t, botNation(team));
     respawnBot(t);
     tanks.push(t);
     return t;
   }
   // keep each side at TEAM_SIZE vehicles by adding/removing bots around the humans
   function balanceBots() {
-    for (const team of ['de', 'su']) {
+    for (const team of ['axis', 'allies']) {
       const humans = tanks.filter(t => !t.isBot && t.team === team).length;
       const bots = tanks.filter(t => t.isBot && t.team === team);
       const want = Math.max(0, TEAM_SIZE - humans);
@@ -1426,7 +1485,7 @@ function createGame(opts = {}) {
     switch (m.t) {
       case 'join': {
         removeTank(client);
-        let team = m.team === 'su' ? 'su' : 'de';
+        let team = m.team === 'allies' ? 'allies' : 'axis';
         const locked = phase === 'play' && client.lockTeam && team !== client.lockTeam;
         if (locked) team = client.lockTeam;
         client.lockTeam = team;
@@ -1442,7 +1501,7 @@ function createGame(opts = {}) {
       }
       case 'respawn':
         if (t && !t.alive) {
-          let team = m.team === 'su' ? 'su' : 'de';
+          let team = m.team === 'allies' ? 'allies' : 'axis';
           if (team !== t.team && phase === 'play') {
             team = t.team;
             pev(t, { e: 'm', text: 'You can only switch sides between battles', d: 3 });
@@ -1465,9 +1524,9 @@ function createGame(opts = {}) {
         if (phase === 'play') { pev(t, { e: 'm', text: 'You can only switch sides between battles', d: 3 }); break; }
         t.team = enemyOf(t.team); client.lockTeam = t.team;
         t.score = t.kills = t.deaths = 0;
-        if (t.alive) { t.clsId = validClass(m.c, t.team); t.reset(null); }
+        if (t.alive) { t.clsId = validClass(m.c, t.team, null); t.reset(null); }
         balanceBots();
-        pev(t, { e: 'm', text: `Now fighting for ${t.team === 'de' ? 'Germany' : 'the Soviet Union'}`, d: 3 });
+        pev(t, { e: 'm', text: `Now fighting for ${SIDE_NATIONS[t.team].length > 1 ? 'the ' + sideName(t.team) : sideName(t.team)}`, d: 3 });
         break;
       case 'in':
         if (t && t.alive) {
@@ -1510,7 +1569,7 @@ function createGame(opts = {}) {
         break;
       // dev only: end the battle now with the given side winning (for testing the end-of-battle flow and music)
       case 'dev_end':
-        if (opts.dev && phase === 'play') forceWin(m.w === 'su' ? 'su' : 'de');
+        if (opts.dev && phase === 'play') forceWin(m.w === 'allies' ? 'allies' : 'axis');
         break;
       case 'view':
         client.viewW = num(m.w, 320, 4000, 1600); client.viewH = num(m.h, 240, 3000, 900);
@@ -1559,19 +1618,19 @@ function createGame(opts = {}) {
 
     const snap = { t: 's', tm: r3(time), T, B, O, E };
     // conquest state is tiny, so it goes out every snapshot
-    snap.cp = points.map(p => [r2(p.prog), p.owner === 'de' ? 1 : p.owner === 'su' ? 2 : 0, p.contested ? 1 : 0, p.active ? 1 : 0, p.nd, p.ns, p.canAtt ? 1 : 0, p.canDef ? 1 : 0]);
+    snap.cp = points.map(p => [r2(p.prog), p.owner === 'axis' ? 1 : p.owner === 'allies' ? 2 : 0, p.contested ? 1 : 0, p.active ? 1 : 0, p.nd, p.ns, p.canAtt ? 1 : 0, p.canDef ? 1 : 0]);
     snap.ln = LINES.map(L => (lineClosed[L] ? 2 : lineDead[L] ? 1 : 0));   // 2 = closed this battle, 1 = defeated
-    snap.rs = [reserveTotal('de'), reserveTotal('su')];
+    snap.rs = [reserveTotal('axis'), reserveTotal('allies')];
     snap.rl = LINES.map(L => (lineDead[L] ? null : reserves[ATTACKER][L]));
-    snap.ph = phase === 'play' ? 0 : [winner === 'de' ? 1 : 2, Math.ceil(phaseEnd - time), winWhy];
+    snap.ph = phase === 'play' ? 0 : [winner === 'axis' ? 1 : 2, Math.max(0, Math.ceil(phaseEnd - time)), winWhy, nextMap ? nextMap.name : ''];
     if (phase === 'play') snap.bt = Math.max(0, Math.ceil(battleEnd - time));   // battle clock
     snap.lg = r1(Math.max(0, (client.logiEnd || 0) - time));                     // your logistics load (s)
-    // leaderboard: [id, team, name, score, kills, deaths, rank, alive, logistics load (allies only, else -1)]
+    // leaderboard: [id, team, name, score, kills, deaths, rank, alive, logistics load (allies only, else -1), nation]
     if (includeBoard) snap.on = clients.size;   // people connected (playing or on the menu)
     // last field: logistics load in seconds, only for your own side's rows (-1 for the enemy's, so it never leaves the server)
     const myTeam = t ? t.team : client.lockTeam;
     if (includeBoard) snap.lb = tanks.map(k => [k.id, TEAM_IDS.indexOf(k.team), k.name, k.score, k.kills, k.deaths, k.rank, k.alive ? 1 : 0,
-      k.team === myTeam ? Math.round(logiLoad(k)) : -1]);
+      k.team === myTeam ? Math.round(logiLoad(k)) : -1, k.cls ? k.cls.faction : k.nation || '']);
     if (t) {
       // per component (armor.js COMPONENT_IDS order): pt seconds until repaired (0 = working), ph health 0..1
       snap.you = { pt: ARMOR.COMPONENT_IDS.map(k => Math.ceil(t.parts[k].down)), ph: ARMOR.COMPONENT_IDS.map(k => r2(t.parts[k].hp / t.parts[k].max)), id: t.id, alive: t.alive ? 1 : 0, score: t.score, rank: t.rank, deaths: t.deaths, c: t.cls.idx, kills: t.kills, fov: r3(t.fov), team: t.team,

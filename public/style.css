@@ -48,8 +48,8 @@ input#name:focus { border-color: #9b8f5c; }
 .faction canvas { width: 120px; height: 90px; }
 .faction .fname { font-size: 20px; letter-spacing: 2px; text-transform: uppercase; }
 .faction small { color: #999; font-size: 13px; }
-.faction.sel.de { border-color: #a9bac5; background: #22292d; }
-.faction.sel.su { border-color: #c0503f; background: #2c221a; }
+.faction.sel.axis { border-color: #a9bac5; background: #22292d; }
+.faction.sel.allies { border-color: #c0503f; background: #2c221a; }
 
 .btn {
   font: inherit; font-size: 24px; letter-spacing: 4px; text-transform: uppercase;
@@ -483,6 +483,12 @@ body.board-open .ammobar, body.end-open .ammobar { visibility: hidden; }
 .bsname small { display: block; font-size: 10px; letter-spacing: 2.5px; color: #8d8668; margin-top: 2px; }
 .bvsx { font-family: 'Black Ops One', Impact, sans-serif; font-size: 14px; color: #5d5639; text-transform: uppercase; }
 .brief p.bdesc { color: #c9bf98; font-size: 15px; line-height: 1.55; letter-spacing: .3px; margin: 14px 0 18px; }
+.brot { margin: 0 0 18px; }
+.brothead { font-size: 11px; letter-spacing: 3px; text-transform: uppercase; color: #8d8668; margin-bottom: 4px; }
+.brot div:not(.brothead) { display: flex; justify-content: space-between; align-items: baseline; padding: 5px 10px; border-left: 2px solid #3e3a28;
+  color: #a99f78; letter-spacing: 1.5px; text-transform: uppercase; font-size: 14px; }
+.brot div.now { border-left-color: #9cc05a; color: #e7dcb1; background: rgba(156,192,90,.06); }
+.brot small { font-size: 10px; letter-spacing: 2.5px; color: #9cc05a; }
 .brief .btn.enter { width: 100%; padding: 10px 0; font-size: 22px; }
 .brief .btn.enter span { display: inline-block; margin-left: 6px; transition: transform .15s; }
 .brief .btn.enter:not(:disabled):hover span { transform: translateX(4px); }

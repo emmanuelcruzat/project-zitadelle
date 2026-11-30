@@ -31,12 +31,12 @@
   <div class="panel wide">
     <button id="tohome" class="tohome">&larr; Theatre map</button>
     <h1>ZITADELLE</h1>
-    <div class="sub" id="menusub">Kursk Salient &middot; July 1943</div>
+    <div class="sub" id="menusub"></div>
     <input id="name" maxlength="16" placeholder="Commander name" autocomplete="off" spellcheck="false">
-    <div class="menulbl">Choose a Faction</div>
+    <div class="menulbl">Choose a Side</div>
     <div class="factions">
-      <button class="faction de" data-team="de"><canvas width="240" height="180"></canvas><span class="fname">Germany</span></button>
-      <button class="faction su" data-team="su"><canvas width="240" height="180"></canvas><span class="fname">Soviet Union</span></button>
+      <button class="faction axis" data-team="axis"><canvas width="240" height="180"></canvas><span class="fname">Axis</span></button>
+      <button class="faction allies" data-team="allies"><canvas width="240" height="180"></canvas><span class="fname">Allies</span></button>
     </div>
     <button id="deploy" class="btn">Deploy</button>
     <div><button id="infobtn" class="btn secondary menuinfo">Nation info</button> <button id="progbtn" class="btn secondary menuinfo">Progression</button></div>
@@ -143,6 +143,7 @@
 <script src="water.js"></script>
 <script src="forest.js"></script>
 <script src="shared.js"></script>
+<script src="fronts.js"></script>
 <script src="europe.js"></script>
 <script src="client.js"></script>
 </body>

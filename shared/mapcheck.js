@@ -21,7 +21,11 @@ function checkMap(def, built) {
   if (!def.goals || !def.goals.length) err('The map needs at least one objective.');
   if (!def.lines || !def.lines.length) err('The map needs at least one attack line.');
   if (NPT < 1) err('Lines need at least one point (lineT).');
-  for (const g of def.goals || []) if (!(def.lines || []).some(l => l.goal === g.id)) err(`${g.id} has no attack line leading to it.`, g.x, g.y);
+  // every objective needs a line leading to it, or to be behind one (after) that has
+  for (const g of def.goals || []) {
+    if (g.after && !(def.goals || []).some(q => q.id === g.after)) err(`${g.id} is behind ${g.after}, which doesn't exist.`, g.x, g.y);
+    else if (!g.after && !(def.lines || []).some(l => l.goal === g.id)) err(`${g.id} has no attack line leading to it.`, g.x, g.y);
+  }
   for (const l of def.lines || []) {
     if (!(def.goals || []).some(g => g.id === l.goal)) err(`Line ${l.id} leads to ${l.goal}, which doesn't exist.`, l.from.x, l.from.y);
     if ((l.names || []).length !== NPT) warn(`Line ${l.id} has ${(l.names || []).length} names for ${NPT} points.`, l.from.x, l.from.y);

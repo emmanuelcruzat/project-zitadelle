@@ -4,11 +4,10 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { WebSocketServer, WebSocket } = require('ws');
-const { TICK_RATE, SNAP_RATE, CLASS_IDS, MAP, MAP_ID, MAP_SIG, MAP_BUILT } = require('../shared/shared.js');
-const MAPS = require('../shared/maps');
+// vehicle lists and timing don't depend on the map, so these come from the first load and never change
+const { TICK_RATE, SNAP_RATE, CLASS_IDS } = require('../shared/shared.js');
 const { checkMap } = require('../shared/mapcheck.js');
 const { COMPONENT_IDS } = require('../shared/armor.js');
-const { createGame } = require('./game.js');
 
 const PORT = Number(process.env.PORT) || 3000;
 const DEV = process.env.ZITADELLE_DEV === '1';
@@ -32,19 +31,59 @@ const FILES = {
   '/mapgen.js':  ['shared/mapgen.js', 'application/javascript; charset=utf-8'],
   '/mapcheck.js': ['shared/mapcheck.js', 'application/javascript; charset=utf-8'],
   '/forest.js':  ['shared/forest.js', 'application/javascript; charset=utf-8'],
+  '/fronts.js':  ['shared/fronts.js', 'application/javascript; charset=utf-8'],
 };
 
-// /map.js, built once: the map definition file as written, plus the finished layout. Coordinates are rounded
-// to a hundredth for size; the page only draws them, the server keeps full precision for collisions.
-const MAP_SCRIPT = (() => {
+// ---------- map rotation ----------
+// shared.js builds the map into constants when it loads (and game.js reads them), so changing map means loading
+// both again: drop them, and every map file, from Node's module cache, set ZITADELLE_MAP and require them afresh.
+// The battle in progress runs to its end on the old map; the new one starts when the break between battles ends.
+let MAPS, MAP, MAP_ID, MAP_SIG, MAP_BUILT, MAP_SCRIPT, game;
+const SHARED_DIR = path.join(ROOT, 'shared') + path.sep, GAME_FILE = path.join(__dirname, 'game.js');
+function loadMap(id) {
+  for (const k of Object.keys(require.cache)) if (k.startsWith(SHARED_DIR) || k === GAME_FILE) delete require.cache[k];
+  if (id) process.env.ZITADELLE_MAP = id;
+  MAPS = require('../shared/maps');                       // re-read too, so a map added since startup joins the rotation
+  ({ MAP, MAP_ID, MAP_SIG, MAP_BUILT } = require('../shared/shared.js'));
+  // /map.js: the map definition file as written, plus the finished layout. Coordinates are rounded to a
+  // hundredth for size; the page only draws them, the server keeps full precision for collisions.
   const src = fs.readFileSync(path.join(ROOT, 'shared/maps', MAPS[MAP_ID].file), 'utf8');
   const built = JSON.stringify(MAP_BUILT, (k, v) => (typeof v === 'number' && !Number.isInteger(v) ? Math.round(v * 100) / 100 : v));
-  return `${src}
+  MAP_SCRIPT = `${src}
 self.ZITADELLE_MAP = ${JSON.stringify(MAP_ID)};
 self.ZMAP_SIG = ${JSON.stringify(MAP_SIG)};
 self.ZMAP_BUILT = ${built};
+self.ZFRONT = ${JSON.stringify(MAP.front || null)};
+self.ZROTATION = ${JSON.stringify(rotation().map(id => ({ id, name: MAPS[id].name || id })))};
+self.ZFRONT_MAPS = ${JSON.stringify(Object.values(MAPS).reduce((o, m) => { if (m.front) (o[m.front] = o[m.front] || []).push(m.name || m.id); return o; }, {}))};
 `;
-})();
+  game = require('./game.js').createGame({ dev: DEV, pickNext: pickNextMap, onSwitch: id => { pendingMap = id; } });
+  // anything wrong with the map's layout (the editor at /editor shows the same checks while you design)
+  for (const it of checkMap(MAP, MAP_BUILT)) console.log(`  map ${it.level}: ${it.msg}`);
+}
+// The server runs one front (shared/fronts.js): the one the map it started on belongs to. Its rotation is every
+// map in shared/maps/ with that front. A map with no front (one still being made in the editor, say) can be
+// started with ZITADELLE_MAP and just plays again and again.
+const rotation = () => (MAP.front ? Object.keys(MAPS).filter(id => MAPS[id].front === MAP.front) : [MAP_ID]);
+// the next battle's map: another map of the front at random; with nothing else to pick, the same map again
+function pickNextMap() {
+  const ids = rotation().filter(id => id !== MAP_ID);
+  const id = ids.length ? ids[Math.floor(Math.random() * ids.length)] : MAP_ID;
+  return { id, name: MAPS[id].name || id };
+}
+// Switch between ticks, never inside one. Every connected page is told and reloads to fetch the new map
+// (its map is fixed when it loads too); players in the battle rejoin straight onto the deploy map.
+let pendingMap = null;
+function switchMap(id) {
+  const next = MAPS[id] ? MAPS[id].name : id;
+  console.log(`Next battle: ${next}`);
+  for (const ws of wss.clients) {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: 'map', id, name: next }));
+    ws.close(4000, 'map change');
+  }
+  loadMap(id);
+}
+loadMap();
 
 // Music in public/music/. Each slot lists one or more file names there (the client picks one at random);
 // only these files are ever served.
@@ -82,7 +121,6 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify(musicList()));
     return;
   }
-  // live state of each battle for the theatre map (only Kursk runs for now)
   // the map in play, for browsers: its definition, which map it is, and the layout this server built from it
   // (shared.js reads ZITADELLE_MAP, ZMAPS, ZMAP_BUILT and ZMAP_SIG)
   if (url === '/map.js' && req.method === 'GET') {
@@ -112,12 +150,11 @@ const server = http.createServer((req, res) => {
   });
 });
 
-const game = createGame({ dev: DEV });
 const wss = new WebSocketServer({ server, maxPayload: 4 * 1024 });
 const clientOf = new WeakMap(); // ws -> client record
 
 wss.on('connection', ws => {
-  const client = { ws, msgs: 0 };
+  const client = { ws, msgs: 0, game };   // the game it joined: after a map change that one is gone
   clientOf.set(ws, client);
   game.addClient(client);
   // roster: vehicles and components go over the wire by index, so the client checks it has the same lists in
@@ -129,9 +166,9 @@ wss.on('connection', ws => {
     let m;
     try { m = JSON.parse(data); } catch { return; }
     if (m && m.t === 'ping') { ws.send(JSON.stringify({ t: 'pong', c: m.c })); return; }
-    game.handle(client, m);
+    if (client.game === game) game.handle(client, m);
   });
-  ws.on('close', () => game.removeClient(client));
+  ws.on('close', () => client.game.removeClient(client));
   ws.on('error', () => {});
 });
 
@@ -149,6 +186,7 @@ setInterval(() => {
   while (acc >= DT) {
     game.step(DT);
     acc -= DT;
+    if (pendingMap) { const id = pendingMap; pendingMap = null; switchMap(id); continue; }
     if (++tick % TICKS_PER_SNAP === 0) broadcast();
   }
 }, 4);
@@ -158,7 +196,7 @@ function broadcast() {
   for (const ws of wss.clients) {
     if (ws.readyState !== WebSocket.OPEN) continue;
     const client = clientOf.get(ws);
-    if (!client) continue;
+    if (!client || client.game !== game) continue;
     if (ws.bufferedAmount > 512 * 1024) continue; // slow connection: skip a frame rather than queue forever
     ws.send(JSON.stringify(game.snapshotFor(client, board)));
   }
@@ -169,6 +207,4 @@ setInterval(() => { for (const ws of wss.clients) { const c = clientOf.get(ws); 
 
 server.listen(PORT, () => {
   console.log(`Zitadelle server running — open http://localhost:${PORT}  (map: ${MAP.name}${DEV ? ', dev mode' : ''})`);
-  // anything wrong with the map's layout (the editor at /editor shows the same checks while you design)
-  for (const it of checkMap(MAP, MAP_BUILT)) console.log(`  map ${it.level}: ${it.msg}`);
 });

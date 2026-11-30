@@ -3,7 +3,7 @@
 (function (root) {
 'use strict';
 const MAP = {
-  id: 'kursk', name: 'Kursk', terrain: 'steppe', seed: 1943,
+  id: 'kursk', name: 'Kursk', front: 'east', terrain: 'steppe', seed: 1943,
   attacker: 'de', defender: 'su',
   lineT: [0, 0.2, 0.4, 0.6, 0.78], bow: 650,
   goals: [{ id: 'O1', name: 'Prokhorovka', x: 6300, y: 1700, r: 600, capScale: 2, church: true }],

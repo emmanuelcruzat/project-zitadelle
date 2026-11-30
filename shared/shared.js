@@ -19,6 +19,21 @@ function turnToward(cur, target, step) {
 }
 const lerpAngle = (a, b, t) => a + angDiff(b, a) * t;
 
+// ---------- sides and nations ----------
+// The two sides of every battle are the coalitions, 'axis' and 'allies'. A vehicle's nation is its class's
+// faction; a map says which nations fight for each side, and can give each attack line its own (Elbe: the
+// Americans and British on one line, the Soviets on the other). Only playable nations field vehicles.
+const FACTIONS = {
+  de: { name: 'Germany', coalition: 'Axis', playable: true },
+  su: { name: 'Soviet Union', coalition: 'Allies', playable: true },
+  it: { name: 'Italy', coalition: 'Axis', playable: false },
+  us: { name: 'United States', coalition: 'Allies', playable: true },
+  gb: { name: 'United Kingdom', coalition: 'Allies', playable: true },
+};
+const SIDES = { axis: 'Axis', allies: 'Allies' };
+// a side id, or a nation id standing for its side (older maps name the attacker and defender by nation)
+const sideOf = x => (SIDES[x] ? x : FACTIONS[x] ? FACTIONS[x].coalition.toLowerCase() : x);
+
 // ---------- map ----------
 // The battlefield comes from a map definition in shared/maps/ (data only), built by shared/mapgen.js on the
 // server. Which map runs is ZITADELLE_MAP. Browsers don't rebuild it: the server sends the definition and the
@@ -43,12 +58,12 @@ const TICK_RATE = 60;         // simulation steps per second
 const SNAP_RATE = 30;         // snapshots per second
 const VIEW_W = 1750;          // world units visible across a 16:9 screen at fov 1
 
-const TEAM_IDS = ['de', 'su', 'x'];   // 'x' = neutral (pillbox)
+const TEAM_IDS = ['axis', 'allies', 'x'];   // 'x' = neutral (pillbox); the index goes over the wire
 const KINDS = ['shell', 'mg', 'rocket'];
-const enemyOf = t => (t === 'de' ? 'su' : 'de');
+const enemyOf = t => (t === 'axis' ? 'allies' : 'axis');
 
 const CAP_R = 400;                 // default capture zone radius (each point's own is p.r)
-const MAP_BUILT = IS_NODE ? require('./mapgen.js').buildMap(MAP, { WORLD, CAP_R }) : root.ZMAP_BUILT;
+const MAP_BUILT = IS_NODE ? require('./mapgen.js').buildMap(MAP, { WORLD, CAP_R, sideOf }) : root.ZMAP_BUILT;
 const { ATTACKER, DEFENDER, LINES, NPT, CAP_POINTS, GOALS, REARS, BUILDINGS, HAMLETS, STREETS, PARKS, RIVER, FORESTS } = MAP_BUILT;
 // rivers: vehicles stay out of the water except on bridges, and bots route over the bridges (no-op without a river)
 const WATER = (IS_NODE ? require('./water.js') : root.ZWATER).makeWater(RIVER);
@@ -66,6 +81,28 @@ const MAP_SIG = !IS_NODE && root.ZMAP_SIG ? root.ZMAP_SIG : (() => {
   for (let i = 0; i < parts.length; i++) { h ^= parts.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
   return MAP_ID + ':' + h.toString(36) + ':' + BUILDINGS.length;
 })();
+// Which nations fight on each side in this map (MAP.nations, or the nation the map names as attacker /
+// defender, or else every playable nation of the coalition), and which of the attacker's fight on each line
+// (line.nations, default: all of them). Where you deploy decides which vehicles you can pick:
+// an attacker at a line's points or rear gets that line's nations; everywhere else, the side's.
+const SIDE_NATIONS = {};
+for (const [side, named] of [[ATTACKER, MAP.attacker], [DEFENDER, MAP.defender]]) {
+  const list = (MAP.nations && MAP.nations[side]) || (FACTIONS[named] ? [named] : Object.keys(FACTIONS).filter(n => sideOf(n) === side));
+  SIDE_NATIONS[side] = list.filter(n => FACTIONS[n] && FACTIONS[n].playable);
+}
+const LINE_NATIONS = Object.fromEntries((MAP.lines || []).map(l => [l.id, (l.nations || SIDE_NATIONS[ATTACKER]).filter(n => SIDE_NATIONS[ATTACKER].includes(n))]));
+// the nations you can deploy as for team at spawn code sp (>= 0 a capture point, < 0 rear -1 - k, null: anywhere)
+function nationsAt(team, sp) {
+  if (team === ATTACKER && sp != null) {
+    const L = sp >= 0 ? CAP_POINTS[sp] && CAP_POINTS[sp].line : REARS[-1 - sp] && REARS[-1 - sp].line;
+    if (L && LINE_NATIONS[L] && LINE_NATIONS[L].length) return LINE_NATIONS[L];
+  }
+  return SIDE_NATIONS[team] || [];
+}
+// a side's name in this map: its nation if it fields one ('Germany'), else the coalition ('Allies')
+const sideName = side => (SIDE_NATIONS[side] && SIDE_NATIONS[side].length === 1 ? FACTIONS[SIDE_NATIONS[side][0]].name : SIDES[side] || side);
+// the nation that stands for a side when one has to (emblems, music, the end-screen language)
+const leadNation = side => (SIDE_NATIONS[side] && SIDE_NATIONS[side][0]) || (side === 'axis' ? 'de' : 'su');
 // how many attack lines are open each battle, [min, max]; the server picks which (default: all of them)
 const OPEN_LINES = MAP.openLines || [LINES.length, LINES.length];
 const O_IDX = GOALS[0];            // the first goal, for code that only needs one
@@ -83,8 +120,8 @@ const CATS = [
   { key: 'htd', name: 'Heavy tank destroyers', short: 'HTD' },
 ];
 const RESERVES = {
-  de: [60, 60, 40, 30, 20],      // the attacker's reserves are split evenly between its two attack lines
-  su: [60, 60, 40, 30, 20],
+  axis: [60, 60, 40, 30, 20],      // the attacker's reserves are split evenly between its attack lines
+  allies: [60, 60, 40, 30, 20],
 };
 
 // ---------- realism tuning ----------
@@ -124,15 +161,6 @@ function twin(spacing, o) {
   return [G(Object.assign({}, o, { off: -spacing })), G(Object.assign({}, o, { off: spacing, delay: 0.5 }))];
 }
 
-// ---------- nations ----------
-// Only playable nations field vehicles in battle; the rest are defined ahead of time and stay switched off.
-const FACTIONS = {
-  de: { name: 'Germany', coalition: 'Axis', playable: true },
-  su: { name: 'Soviet Union', coalition: 'Allies', playable: true },
-  it: { name: 'Italy', coalition: 'Axis', playable: false },
-  us: { name: 'United States', coalition: 'Allies', playable: false },
-  gb: { name: 'United Kingdom', coalition: 'Allies', playable: false },
-};
 
 const CLASSES = {};
 let FACTION = 'de';
@@ -356,7 +384,7 @@ def('archer', { name: 'Archer', style: 'casemate', hull: [1.95, 1.45], caseX: -0
   desc: "Low 17-pounder tank destroyer on the Valentine chassis." });
 def('tortoise', { name: 'Tortoise', style: 'casemate', hull: [2.95, 2.0], size: 1.25, caseX: -0.05, caseW: 1.7, guns: [G({ len: 2.4, w: 0.34, brake: true })],
   desc: "Super-heavy assault tank with the 32-pounder." });
-const START_CLASS = { de: 'pz3', su: 't34' };
+const START_CLASS = { de: 'pz3', su: 't34', us: 'm4sherman', gb: 'cromwell', it: 'm1340' };
 const CLASS_IDS = Object.keys(CLASSES);
 CLASS_IDS.forEach((id, i) => { CLASSES[id].idx = i; });
 
@@ -571,6 +599,13 @@ for (const id of CLASS_IDS) {
   const c = CLASSES[id];
   c.enabled = FACTIONS[c.faction].playable && (!GUNS_ONLY || c.guns.some(g => g.kind === 'shell')) && c.cat >= 0;
 }
+// may team field vehicle id when deploying at sp? And the one to fall back on there.
+const classOk = (id, team, sp) => !!CLASSES[id] && CLASSES[id].enabled && nationsAt(team, sp).includes(CLASSES[id].faction);
+function startClass(team, sp) {
+  const ns = nationsAt(team, sp);
+  for (const n of ns) if (CLASSES[START_CLASS[n]] && CLASSES[START_CLASS[n]].enabled) return START_CLASS[n];
+  return CLASS_IDS.find(id => CLASSES[id].enabled && ns.includes(CLASSES[id].faction)) || START_CLASS.de;
+}
 
 // ---------- obstacles ----------
 const OB = {
@@ -590,6 +625,7 @@ const Z = {
   MAP, MAP_ID, MAP_BUILT, GOALS, NPT, STREETS, PARKS, RIVER, WATER, OPEN_LINES, FORESTS, WOODS, MAP_SIG,
   ATTACKER, DEFENDER, CAP_R, CAP_POINTS, O_IDX, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CATS, RESERVES,
   RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, CASEMATE_ARC, STEER_INFO, mgSummary, ROLES, RANKS, RANK_SCORE, rankForScore, FACTIONS,
+  SIDES, sideOf, SIDE_NATIONS, LINE_NATIONS, nationsAt, sideName, leadNation, classOk, startClass,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = Z;
 else root.Z = Z;

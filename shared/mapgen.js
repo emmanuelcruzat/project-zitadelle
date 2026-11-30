@@ -4,18 +4,23 @@
 
    A map definition:
      world                    side of the square battlefield (default 8000)
-     attacker, defender       side ids ('de', 'su')
+     attacker, defender       the sides: 'axis' / 'allies' (or a nation id, 'de', 'su', ..., for its side)
+     nations?: { axis: [...], allies: [...] }   which nations fight for each side (see SIDE_NATIONS in shared.js)
      lineT                    where each line's points sit, as fractions of the way from its start to its goal
      bow                      how far lines bow out sideways (world units, at mid-line)
-     goals: [{ id, name, x, y, r, capScale, church?, landmark? }]   the defender's objectives (O1, O2, ...)
-     lines: [{ id, from: {x, y}, goal, bow: ±1, bowAmp?, names: [...] }]   attack lines, first point = attacker's start;
-                              bow is which side it bends to, bowAmp how far (default: the map's bow)
+     goals: [{ id, name, x, y, r, capScale, church?, landmark?, after? }]   the defender's objectives (O1, O2, ...);
+                              after: another goal's id puts this one behind it: the attacker takes that one first,
+                              then this (and has to hold both to win)
+     lines: [{ id, from: {x, y}, goal, bow: ±1, bowAmp?, names: [...], nations? }]   attack lines, first point =
+                              attacker's start; bow is which side it bends to, bowAmp how far (default: the map's
+                              bow); nations: which of the attacker's nations fight on this line (default: all)
      openLines?: [min, max]   how many lines are open each battle (default: all); the game picks which
      defRears: [{ x, y }]     the defender's rear assembly areas
      seed                     for the buildings
      farmsteads               how many small farms to scatter along the lines
      river?: { pts: [[x, y], ...], width }   a river's course (smoothed), bridged wherever a route or main street crosses
-     forests?: { count, size: [min, max] }   woods scattered over the countryside (radius range), clear of the town,
+     forests?: { count, size: [min, max], gap? }   woods scattered over the countryside (radius range; gap: space
+                              between neighbouring woods, default 250, small or negative runs them together), clear of the town,
                               the river, points, rears and villages
      city?: { x, y, r, core }  a town: winding avenues along the attack routes, ring roads and side streets, built up
                               solid in the core and thinning to houses with gardens toward r
@@ -87,8 +92,8 @@ function grid(cell) {
   };
 }
 
-function buildMap(def, { WORLD, CAP_R }) {
-  const ATTACKER = def.attacker, DEFENDER = def.defender;
+function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
+  const ATTACKER = sideOf(def.attacker), DEFENDER = sideOf(def.defender);
   const LINES = def.lines.map(l => l.id);
   const NPT = def.lineT.length;                       // points per line
   const lineOf = L => def.lines.find(l => l.id === L);
@@ -109,10 +114,16 @@ function buildMap(def, { WORLD, CAP_R }) {
   }
   for (const g of def.goals) CAP_POINTS.push({ id: g.id, name: g.name, line: null, k: NPT, x: g.x, y: g.y, r: g.r || CAP_R, capScale: g.capScale || 1 });
   const GOALS = CAP_POINTS.map((p, i) => (p.line ? -1 : i)).filter(i => i >= 0);
-  // neighbours: prev = toward the attacker's start, next = toward the goal
+  // neighbours: prev = toward the attacker's start, next = toward the goal (a goal's next: the goal behind it)
+  const goalIdx = id => CAP_POINTS.findIndex(q => !q.line && q.id === id);
   CAP_POINTS.forEach((p, i) => {
-    if (p.line) { p.prev = p.k > 0 ? [i - 1] : []; p.next = p.k < NPT - 1 ? i + 1 : CAP_POINTS.findIndex(q => q.id === lineOf(p.line).goal); }
-    else { p.prev = CAP_POINTS.map((q, j) => (q.line && q.k === NPT - 1 && lineOf(q.line).goal === p.id ? j : -1)).filter(j => j >= 0); p.next = -1; }
+    if (p.line) { p.prev = p.k > 0 ? [i - 1] : []; p.next = p.k < NPT - 1 ? i + 1 : goalIdx(lineOf(p.line).goal); }
+    else {
+      const g = def.goals.find(q => q.id === p.id), behind = def.goals.find(q => q.after === p.id);
+      p.prev = CAP_POINTS.map((q, j) => (q.line && q.k === NPT - 1 && lineOf(q.line).goal === p.id ? j : -1)).filter(j => j >= 0);
+      if (g.after && goalIdx(g.after) >= 0) p.prev.push(goalIdx(g.after));
+      p.next = behind ? goalIdx(behind.id) : -1;
+    }
   });
 
   // ---------- rear assembly areas: one behind each line's start, and the defender's own ----------
@@ -129,7 +140,9 @@ function buildMap(def, { WORLD, CAP_R }) {
     .concat(def.goals.map(g => {
       const r = defRears.reduce((a, b) => (Math.hypot(b.x - g.x, b.y - g.y) < Math.hypot(a.x - g.x, a.y - g.y) ? b : a));
       return [[g.x, g.y], [r.x, r.y]];
-    }));
+    }))
+    // a goal behind another: the road between them
+    .concat(def.goals.filter(g => g.after && goalIdx(g.after) >= 0).map(g => { const a = CAP_POINTS[goalIdx(g.after)]; return [[a.x, a.y], [g.x, g.y]]; }));
 
   // ---------- river ----------
   const RIVER = def.river ? { pts: smooth(def.river.pts, 70), hw: def.river.width / 2, bridges: [] } : null;
@@ -405,14 +418,14 @@ function buildMap(def, { WORLD, CAP_R }) {
   // ---------- forests: irregular woods out in the country, kept off the town, river, points, rears and villages ----------
   const FORESTS = [];
   if (def.forests) {
-    const [r0, r1] = def.forests.size;
+    const [r0, r1] = def.forests.size, gap = def.forests.gap != null ? def.forests.gap : 250;
     for (let tries = 0; FORESTS.length < def.forests.count && tries < 4000; tries++) {
       const r = rnd(r0, r1), x = rnd(r + 300, WORLD - r - 300), y = rnd(r + 300, WORLD - r - 300);
       if (inCity(x, y, r + 400) || !dry(x, y, r + 120)) continue;
       if (CAP_POINTS.some(p => Math.hypot(p.x - x, p.y - y) < p.r + r + 200)) continue;
       if (REARS.some(q => Math.hypot(q.x - x, q.y - y) < 380 + r + 150)) continue;
       if (HAMLETS.some(h => Math.hypot(h.x - x, h.y - y) < h.len * 0.6 + r + 150)) continue;
-      if (FORESTS.some(f => Math.hypot(f.x - x, f.y - y) < f.r + r + 250)) continue;
+      if (FORESTS.some(f => Math.hypot(f.x - x, f.y - y) < f.r + r + gap)) continue;
       if (BUILDINGS.some(b => Math.hypot(b.x - x, b.y - y) < r * 1.2 + b.br)) continue;
       // a blob: radius wobbling with two harmonics
       const p1 = rnd(0, TAU), p2 = rnd(0, TAU), a1 = rnd(0.12, 0.22), a2 = rnd(0.06, 0.12), n = 22, pts = [];

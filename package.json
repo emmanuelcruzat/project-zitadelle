@@ -7,9 +7,12 @@
   "scripts": {
     "start": "node server/server.js",
     "dev": "node -e \"process.env.ZITADELLE_DEV='1';require('./server/server.js')\"",
-    "town": "node -e \"process.env.ZITADELLE_MAP='town';require('./server/server.js')\""
+    "town": "node -e \"process.env.ZITADELLE_MAP='town';require('./server/server.js')\"",
+    "elbe": "node -e \"process.env.ZITADELLE_MAP='elbe';require('./server/server.js')\""
   },
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "dependencies": {
     "ws": "^8.18.0"
   }

@@ -7,6 +7,7 @@ const {
   MAP, MAP_ID, GOALS, NPT, STREETS, PARKS, RIVER, WATER, FORESTS, WOODS, MAP_SIG,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, TEAM_IDS, KINDS, VIEW_W,
   CAP_POINTS, CAP_R, ATTACKER, DEFENDER, RANKS, RANK_SCORE,
+  SIDES, SIDE_NATIONS, nationsAt, sideName, leadNation, classOk, startClass,
 } = Z;
 
 const INTERP_DELAY = 0.1;   // seconds behind the newest snapshot we render
@@ -70,6 +71,13 @@ const TEAMS = {
   x: { id: 'x', bullet: '#e3e1d9', dark: '#555555' },
   wreck: { id: 'wreck', body: '#3d3832', dark: '#211e1a', barrel: '#2f2b27', top: '#46403a' },
 };
+// The two sides: Axis in the German colours, Allies in the Soviet ones on every map, named for this map
+// ('Germany', or 'Allies' when several nations fight together). Nation entries above are for vehicles and emblems.
+TEAMS.axis = Object.assign({}, TEAMS.de, { id: 'axis', name: sideName('axis'), label: sideName('axis').toUpperCase() });
+TEAMS.allies = Object.assign({}, TEAMS.su, { id: 'allies', name: sideName('allies'), label: sideName('allies').toUpperCase() });
+const isSide = t => t === 'axis' || t === 'allies';
+// the nation that stands for a side for you: your own vehicle's if you're on it, else the side's lead nation
+const myNation = side => (you && you.team === side && clsByIdx(you.c) ? clsByIdx(you.c).faction : leadNation(side));
 
 // =====================================================================
 // Music: public/music/victory-{de,su}.mp3 and intro-{de,su}.mp3 (or .ogg/.wav/.m4a), if present
@@ -95,6 +103,7 @@ const Music = (() => {
     // kind = 'victory' | 'intro'; picks one of that side's songs at random
     play(kind, side) {
       if (kind === 'intro' && !INTRO_ENABLED) return false;
+      if (isSide(side)) side = myNation(side);
       const list = [].concat(files[`${kind}-${side}`] || []);
       if (!list.length) return false;
       if (cur) fade(cur, 0, 1.2, true);                   // crossfade out whatever was playing
@@ -137,6 +146,24 @@ let autofire = false;
 let state = 'menu'; // menu | play | dead (on the battle map choosing where to deploy: knocked out, or just joined)
 let devMode = false;
 let rosterMismatch = false;   // server and page disagree on the vehicle list (see the welcome message)
+// Map rotation: the map is fixed when the page loads, so when the server moves to another map the page reloads.
+// If you were in the battle, rejoin is set across the reload and you go straight back to the deploy map.
+let rejoin = false, reloading = false;
+try { rejoin = sessionStorage.getItem('zitadelle.rejoin') === '1'; sessionStorage.removeItem('zitadelle.rejoin'); } catch (e) { /* ignore */ }
+function reloadForMap() {
+  if (reloading) return;
+  reloading = true;
+  try {
+    if (state !== 'menu') sessionStorage.setItem('zitadelle.rejoin', '1');
+    sessionStorage.setItem('zitadelle.mapReload', String(Date.now()));
+  } catch (e) { /* ignore */ }
+  setStatus('Moving to the next battle…');
+  location.reload();
+}
+// reloaded for a new map moments ago and it still doesn't match: something else is wrong, don't loop
+function reloadedRecently() {
+  try { return Date.now() - Number(sessionStorage.getItem('zitadelle.mapReload') || 0) < 15000; } catch (e) { return true; }
+}
 // Zoom: the scroll wheel zooms in (never out past the normal view). Shift toggles the gunner's sight: a
 // magnified view centred on where you were aiming, which pans when the cursor is pushed to the edge.
 const view2 = { zoom: 1, sight: false, sightZoom: 2.5, offX: 0, offY: 0 };
@@ -339,60 +366,282 @@ const Sound = (() => {
     s.start(t); s.stop(t + atk + dec + 0.05);
   }
 
+  // ---- gunfire ----
+  // Built the way real shots sound, not from tones: no pitch sweeps anywhere. Each shot is baked once into a
+  // small buffer (a few variants per gun, so repeats differ) and played back through a gain, a pan and the reverb.
+  //   blast    the muzzle pressure wave: a Friedlander pulse (sharp rise, decay, then a negative phase) whose
+  //            length grows with calibre, which is what makes a 152mm a deep WHUMP and a 20mm a dry crack
+  //   gas      the propellant gas venting: noise that starts bright and darkens as it decays
+  //   thump    low pressure you feel: noise filtered to the bottom octaves, longer on bigger guns
+  //   crack    a high-velocity gun's supersonic bow shock: a sub-millisecond N-wave on top of the blast
+  //   brake    a muzzle brake throws the blast sideways: harsher, louder, a second sharp report
+  //   ground   the blast reflected off the ground a few milliseconds later
+  // Far away the air eats the highs and the shock front spreads out, so a distant shot is a dull, rounded
+  // thud, and the terrain sends it back as a train of rolling echoes. Three distance bands are baked:
+  // near (sharp, full), mid (rounded, a few echoes) and far (a low boom rolling round the countryside).
+  // Separately, a supersonic shell passing near you snaps overhead before its gun's report arrives.
+  const shotCache = new Map();
+  function lcg(seed) { let r = (seed * 2654435761) >>> 0 || 1; return () => ((r = (Math.imul(r, 1664525) + 1013904223) >>> 0) / 4294967296); }
+  const pole = (fc, sr) => 1 - Math.exp(-2 * Math.PI * Math.min(fc, sr * 0.45) / sr);
+  // p = { mm, v (muzzle velocity, ~0.6 howitzer .. 1.8 long AT gun), brake, mg }; band 0 near, 1 mid, 2 far
+  function synthShot(p, band, variant) {
+    // the far bands have nothing much above 1.5 kHz / 500 Hz left in them, so they're baked at a lower rate
+    const sr = [ac.sampleRate, 24000, 12000][band], rnd = lcg(Math.round(p.mm * 131 + p.v * 977 + (p.brake ? 7 : 0) + band * 50021 + variant * 7919));
+    // every gun model has its own slight signature on top of its calibre (stays the same between its shots)
+    const sig = lcg(Math.round(p.mm * 31 + p.v * 1013 + (p.brake ? 3 : 0)));
+    const sigF = 0.85 + 0.3 * sig(), sigT = 0.85 + 0.3 * sig();
+    const mm = p.mm, hv = p.v >= 1.4, lv = p.v < 0.95, xv = p.v >= 1.6;              // xv: the very long, very fast guns
+    // How much the big-gun traits below come through: none for small guns, fully from about 120mm
+    const heavy = clamp((mm - 60) / 60, 0, 1);
+    const smear = [1, 2.6, 5.5][band];
+    const td = (0.00022 + mm * 0.000046) * smear * (lv ? 1.35 : 1);               // blast positive phase (s)
+    const tauGas = (0.022 + mm * 0.00105) * (lv ? 1.6 + 0.9 * heavy : xv ? 0.65 : hv ? 0.85 : 1) * (p.brake ? 0.8 : 1) * sigT;
+    const tauLow = (0.035 + mm * 0.0013) * (lv ? 1.4 : 1) * [1, 1.3, 1.7][band];
+    const gasHi = Math.min([16000, 2600, 900][band], (p.brake ? 9500 : 6500) - mm * 14) * sigF;
+    const gasLo = clamp(2600 - mm * 16, 160, 2400) * sigF * [1, 0.6, 0.4][band];
+    const lowFc = clamp(55 + 1400 / Math.sqrt(mm), 70, 520) * [1, 0.8, 0.7][band];
+    const echoes = band === 0 ? [] : Array.from({ length: band === 1 ? 3 : 6 }, (_, k) => 0.12 + (k + rnd()) * (band === 1 ? 0.28 : 0.3)).sort((a, b) => a - b);
+    const len = Math.ceil(sr * (Math.min(1.6, 0.18 + 6 * Math.max(tauGas, tauLow)) + (echoes.length ? echoes[echoes.length - 1] + 0.6 : 0)));
+    const dry = new Float32Array(len);
+    const big = Math.pow(mm / 75, 0.35);
+    // blast (with a ground reflection), and the brake's second report
+    const pulse = (at, amp, tdx) => {
+      const i0 = Math.floor(at * sr), n = Math.min(len - i0, Math.ceil(tdx * 7 * sr));
+      for (let i = 0; i < n; i++) { const t = i / sr, rise = Math.min(1, t / (tdx * riseK + 0.00003)); dry[i0 + i] += amp * rise * (1 - t / tdx) * Math.exp(-1.7 * t / tdx); }
+    };
+    // a howitzer's slow propellant pushes the front up softly: a WHOOMP rather than a BANG
+    const riseK = lv ? 0.04 + 0.25 * heavy : 0.04;
+    pulse(0, 1.0 * big * (p.brake ? 1.3 : 1), td * (p.brake ? 0.85 : 1));
+    if (band === 0) pulse(0.003 + rnd() * 0.007, 0.45 * big, td * 1.6);                      // off the ground
+    // supersonic crack: an N-wave riding on the front (only close by; it doesn't carry)
+    if (hv && band === 0) { const n = Math.ceil(0.00035 * sr); for (let i = 0; i < n; i++) dry[i] += (xv ? 1.5 : 0.9) * (1 - 2 * i / n); }
+    // Secondary flash: on big guns the unburnt propellant leaving the muzzle ignites in the air a few tens of
+    // milliseconds later, a second boom on the first: "ba-BOOM". Its delay and weight belong to the gun model.
+    if (mm >= 100 || (mm >= 85 && hv)) {
+      const delay = 0.016 + 0.04 * sig(), w = (0.45 + 0.35 * sig()) * (0.6 + 0.4 * heavy);
+      pulse(delay, w * big, td * (1.3 + 0.6 * sig()));
+    }
+    // A muzzle brake throws the blast out sideways, toward you: the report is harder and brighter. That's a
+    // short bright crack fused onto the front of the one blast (noise, so it can't comb against the pulse the
+    // way a second, sub-millisecond copy of it would).
+    if (p.brake && band < 2) {
+      const n = Math.ceil(0.012 * sr), amp = (band ? 0.2 : 0.45) * big;
+      let lp = 0;
+      for (let i = 0; i < n && i < len; i++) { const w = rnd() * 2 - 1; lp += (w - lp) * 0.12; dry[i] += (w - lp) * amp * Math.exp(-i / (0.0025 * sr)); }
+    }
+    // gas and thump: shaped noise through time-varying low-passes (two poles each)
+    let a1 = 0, a2 = 0, b1 = 0, b2 = 0;
+    const nGas = Math.min(len, Math.ceil(sr * tauGas * 7)), nLow = Math.min(len, Math.ceil(sr * tauLow * 7));
+    // envelopes and the gas filter's sweep step every 16 samples (a third of a millisecond): far cheaper than
+    // per sample, and inaudible
+    const kLow = pole(lowFc, sr), STEP = 16, gasAmp = 1.6 * (band ? 0.7 : 1), lowAmp = 5.5 * big;
+    let k = 0, eGas = 0, eLow = 0;
+    for (let i = 0, n = Math.max(nGas, nLow); i < n; i++) {
+      if (i % STEP === 0) {
+        const t = i / sr;
+        k = pole(gasLo + (gasHi - gasLo) * Math.exp(-t / (tauGas * 0.35)), sr);
+        eGas = i < nGas ? gasAmp * (1 - Math.exp(-t / 0.0006)) * Math.exp(-t / tauGas) : 0;
+        eLow = i < nLow ? lowAmp * (1 - Math.exp(-t / (0.002 * smear))) * Math.exp(-t / tauLow) : 0;
+      }
+      const w = rnd() * 2 - 1;
+      a1 += (w - a1) * k; a2 += (a1 - a2) * k; b1 += (w - b1) * kLow; b2 += (b1 - b2) * kLow;
+      dry[i] += a2 * eGas + b2 * eLow;
+    }
+    // Each gun's body: two resonances, at frequencies of its own (lower on bigger guns), colour the blast and
+    // gas. This is most of what tells one big gun from another of the same calibre.
+    if (band < 2 && heavy > 0) {
+      const sc = Math.pow(75 / mm, 0.4), mix = (0.35 + 0.65 * heavy) * (band ? 0.6 : 1);
+      const res = [[(140 + 300 * sig()) * sc, 4 + 3 * sig()], [(650 + 1300 * sig()) * sc, 5 + 4 * sig()]].map(([fr, q]) => {
+        const w0 = 2 * Math.PI * Math.min(fr, sr * 0.4) / sr, al = Math.sin(w0) / (2 * q), a0 = 1 + al;
+        return { b0: al / a0, b2: -al / a0, a1: -2 * Math.cos(w0) / a0, a2: (1 - al) / a0, x1: 0, x2: 0, y1: 0, y2: 0 };
+      });
+      for (let i = 0; i < len; i++) {
+        const x = dry[i]; let add = 0;
+        for (const r of res) { const y = r.b0 * x + r.b2 * r.x2 - r.a1 * r.y1 - r.a2 * r.y2; r.x2 = r.x1; r.x1 = x; r.y2 = r.y1; r.y1 = y; add += y; }
+        dry[i] = x + add * mix * 2.2;
+      }
+    }
+    // the air: far away the highs are gone and the front is rounded
+    if (band) { const k = pole([0, 1500, 520][band], sr); let c1 = 0, c2 = 0; for (let i = 0; i < len; i++) { c1 += (dry[i] - c1) * k; c2 += (c1 - c2) * k; dry[i] = c2 * 1.4; } }
+    // rolling echoes off tree lines, villages and ridges: duller and more spread out each time
+    const out = Float32Array.from(dry);
+    echoes.forEach((d, k) => {
+      const at = Math.floor(d * sr), g = (band === 1 ? 0.42 : 0.55) * Math.pow(0.78, k) * (0.7 + 0.6 * rnd()), kk = pole(380 + 500 * rnd(), sr);
+      let c1 = 0, c2 = 0;
+      for (let i = 0; at + i < len; i++) { c1 += (dry[i] - c1) * kk; c2 += (c1 - c2) * kk; out[at + i] += c2 * g * 1.6; }
+    });
+    // ears and microphones clip on a gunshot: a soft saturation gives it weight, then normalise
+    let peak = 0; for (let i = 0; i < len; i++) peak = Math.max(peak, Math.abs(out[i]));
+    const drive = [2.2, 1.5, 1.2][band] * (p.brake ? 1.1 : 1), norm = 1 / Math.tanh(drive);
+    const buf = ac.createBuffer(1, len, sr), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.tanh(drive * out[i] / (peak || 1)) * norm * 0.92;
+    return buf;
+  }
+  const VARIANTS = [4, 3, 3];   // per band: a few takes of each gun, so repeats differ
+  function shotBuffer(p, band, i = Math.floor(Math.random() * VARIANTS[band])) {
+    const key = `${p.mm}|${p.v.toFixed(2)}|${p.brake ? 1 : 0}|${band}`;
+    let list = shotCache.get(key);
+    if (!list) { list = []; shotCache.set(key, list); }
+    return list[i] || (list[i] = synthShot(p, band, i));
+  }
+  // Baking a take costs a few tens of milliseconds, so the guns in the battle are baked ahead in the background,
+  // one take at a time, rather than on the frame the first shot is heard.
+  const warmQ = [], warmSeen = new Set();
+  api.prewarm = p => {
+    const id = `${p.mm}|${p.v.toFixed(2)}|${p.brake ? 1 : 0}`;
+    if (warmSeen.has(id)) return;
+    warmSeen.add(id);
+    for (let band = 0; band < 3; band++) for (let i = 0; i < VARIANTS[band]; i++) warmQ.push([p, band, i]);
+  };
+  setInterval(() => { if (ac && warmQ.length) { const [p, band, i] = warmQ.shift(); shotBuffer(p, band, i); } }, 60);
+  // the snap of a supersonic shell going past close by, and the tearing rush of air behind it
+  let crackBuf = null;
+  function crackBuffer() {
+    if (crackBuf) return crackBuf;
+    const sr = ac.sampleRate, len = Math.ceil(sr * 0.35), d = new Float32Array(len), rnd = lcg(4242);
+    const n = Math.ceil(0.0004 * sr); for (let i = 0; i < n; i++) d[i] = 1 - 2 * i / n;
+    let a = 0, b = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr, fc = 1100 + 4500 * Math.exp(-t / 0.05), k = pole(fc, sr), w = rnd() * 2 - 1;
+      a += (w - a) * k; b += (a - b) * k;
+      d[i] += (w - b) * 0.25 * Math.exp(-t / 0.06) + b * 0.35 * Math.exp(-t / 0.12);   // bright rip, then the rush
+    }
+    crackBuf = ac.createBuffer(1, len, sr); crackBuf.getChannelData(0).set(d.map(x => Math.tanh(1.6 * x) * 0.8));
+    return crackBuf;
+  }
+  // own gun: the breech slamming back and the spent case ringing on the turret floor (struck metal: decaying
+  // inharmonic partials, no sweeps)
+  let breechBuf = null;
+  function breechBuffer() {
+    if (breechBuf) return breechBuf;
+    const sr = ac.sampleRate, len = Math.ceil(sr * 1.0), d = new Float32Array(len), rnd = lcg(77);
+    const strike = (at, amp, modes, decay, noiseAmt) => {
+      const i0 = Math.floor(at * sr);
+      for (const [fr, a] of modes) { const ph = rnd() * 6.28; for (let i = 0; i0 + i < len; i++) { const t = i / sr, e = Math.exp(-t / decay); if (e < 0.001) break; d[i0 + i] += amp * a * e * Math.sin(ph + 6.2832 * fr * t); } }
+      let c = 0; for (let i = 0; i < 0.012 * sr && i0 + i < len; i++) { c += ((rnd() * 2 - 1) - c) * 0.35; d[i0 + i] += c * noiseAmt * Math.exp(-i / (0.003 * sr)); }
+    };
+    strike(0.10, 0.5, [[180, 1], [413, 0.5], [731, 0.3]], 0.07, 0.9);                      // breech block back
+    strike(0.42, 0.22, [[1380, 1], [2970, 0.6], [4630, 0.35]], 0.11, 0.4);                 // case hits the floor
+    strike(0.55, 0.12, [[1420, 1], [3050, 0.5]], 0.08, 0.25);                              // and bounces
+    breechBuf = ac.createBuffer(1, len, sr); breechBuf.getChannelData(0).set(d);
+    return breechBuf;
+  }
+  // ---- loading the main gun (your own; heard inside the turret) ----
+  // Heavy, greased steel moving against steel: it doesn't ring, it clunks. So every sound here is a short burst
+  // of filtered noise (a dull body thud, a bright contact click), with at most a very brief, heavily damped
+  // metallic edge. A gun: the round slides out of the rack, it's rammed home ("shunk", then the case rim seats),
+  // and the breech block slams shut (CHUNK-clack) with the firing mechanism cocking just after. A magazine gun:
+  // the empty magazine unlatched and pulled, a full one seated, the cocking handle racked. Bigger guns are slower
+  // and lower. The buffer is laid out so the breech closes (or the magazine seats) LOAD_LEAD seconds in.
+  const loadCache = new Map();
+  const loadLead = (mm, clip) => (clip ? 1.05 : clamp(0.5 + mm * 0.004, 0.62, 1.15));
+  function loadBuffer(mm, clip) {
+    const key = (clip ? 'c' : 'g') + Math.round(mm / 10);
+    if (loadCache.has(key)) return loadCache.get(key);
+    const sr = ac.sampleRate, lead = loadLead(mm, clip), len = Math.ceil(sr * (lead + (clip ? 0.6 : 0.35))), d = new Float32Array(len), rnd = lcg(Math.round(mm * 17) + (clip ? 5 : 0));
+    const heavy = clamp((mm - 20) / 130, 0, 1), low = 1 - 0.4 * heavy;
+    // noise through a band (two one-pole low-passes subtracted), under an envelope: attack, then decay
+    const burst = (at, amp, fLo, fHi, atk, dec) => {
+      const i0 = Math.max(0, Math.floor(at * sr)), n = Math.min(len - i0, Math.ceil((atk + dec * 6) * sr));
+      const kh = pole(fHi, sr), kl = pole(fLo, sr); let h1 = 0, h2 = 0, l1 = 0, l2 = 0;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr, w = rnd() * 2 - 1;
+        h1 += (w - h1) * kh; h2 += (h1 - h2) * kh; l1 += (w - l1) * kl; l2 += (l1 - l2) * kl;
+        d[i0 + i] += (h2 - l2) * amp * Math.min(1, t / atk) * Math.exp(-Math.max(0, t - atk) / dec);
+      }
+    };
+    // a dead metal edge: a couple of partials that die within a few tens of milliseconds
+    const edge = (at, amp, f0, dec) => {
+      const i0 = Math.floor(at * sr);
+      for (const [r, a] of [[1, 1], [1.41, 0.7], [2.03, 0.45], [2.76, 0.25]]) {
+        const fr = f0 * r * (0.97 + 0.06 * rnd()), ph = rnd() * 6.28;
+        for (let i = 0; i0 + i < len; i++) { const t = i / sr, e = Math.exp(-t / dec); if (e < 0.003) break; d[i0 + i] += amp * a * e * Math.sin(ph + 6.2832 * fr * t); }
+      }
+    };
+    // an impact: the body thud (heavy steel: deep and solid), the contact click, and the metal's clang, short
+    // enough to stay a clank rather than a bell
+    const hit = (at, amp, body, click, edgeF, edgeDec) => {
+      burst(at, amp * 2.8, 20, body * 0.32, 0.003, 0.045 + 0.025 * heavy);   // thud: very deep
+      burst(at, amp * 2.0, 15, 75, 0.004, 0.07 + 0.03 * heavy);              // sub punch under it
+      burst(at, amp * 0.5, click * 0.25, click * 0.5, 0.0005, 0.006);        // click, dark
+      if (edgeF) edge(at, amp * 0.4, edgeF * 0.35, edgeDec * 2.6);
+    };
+    // a slide: steady-ish friction for dur seconds
+    const slide = (at, dur, amp, fLo, fHi) => burst(at, amp, fLo * 0.45, fHi * 0.45, dur * 0.35, dur * 0.25);
+    if (clip) {
+      // A magazine change: the empty box out and down, a full one in, the gun cocked. The magazine seats at
+      // `lead` (when you're ready); the racking follows right after.
+      const t0 = lead - 0.95;
+      hit(t0, 0.35, 1400, 6000, 3200, 0.006);                                 // release catch: click
+      slide(t0 + 0.02, 0.07, 0.25, 1200, 4000);                               // empty magazine pulled out
+      // dropped: an empty steel box lands hollow on the floor plates and bounces twice
+      hit(t0 + 0.12, 0.5, 520, 3500, 760, 0.03);
+      hit(t0 + 0.12 + 0.085, 0.24, 560, 3500, 820, 0.022);
+      hit(t0 + 0.12 + 0.14, 0.1, 600, 3500, 860, 0.015);
+      // the full one lifted from the rack: its rounds shift and rattle inside
+      for (let k = 0; k < 7; k++) { const at = lead - 0.48 + k * 0.022 + rnd() * 0.015; burst(at, 0.08 + 0.08 * rnd(), 2500, 7500, 0.0003, 0.004); }
+      slide(lead - 0.13, 0.1, 0.32, 900, 3600);                              // slid into the feed
+      hit(lead, 0.85, 650, 4500, 1700, 0.012);                                // seated: CLACK
+      hit(lead + 0.016, 0.4, 1500, 7000, 3600, 0.005);                        // the latch snaps over
+      slide(lead + 0.13, 0.1, 0.3, 1400, 5200);                               // cocking handle hauled back on its spring
+      hit(lead + 0.24, 0.45, 600, 4000, 1400, 0.01);                          // hits the stop
+      hit(lead + 0.33, 0.95, 480, 5000, 1250, 0.014);                         // let go: the bolt slams home
+      hit(lead + 0.335, 0.3, 1600, 7500, 3300, 0.004);                        // and locks
+    } else {
+      const tRam = lead - 0.26 - 0.1 * heavy;
+      slide(0.02, 0.14 + 0.06 * heavy, 0.12, 900 * low, 3500 * low);           // round out of the rack
+      hit(0.12 + 0.05 * heavy, 0.18, 700 * low, 4000, 2600 * low, 0.01);     // brass taps the guard
+      slide(tRam, 0.14 + 0.06 * heavy, 0.45, 500 * low, 2600 * low);          // rammed: shunk
+      hit(tRam + 0.16 + 0.06 * heavy, 0.55, 380 * low, 2800 * low, 900 * low, 0.014);   // case rim seats
+      hit(lead, 1.0, 320 * low, 3200, 650 * low, 0.02 + 0.01 * heavy);        // breech block: CHUNK
+      hit(lead + 0.012, 0.55, 900 * low, 6000, 2100, 0.008);                  // its latch: clack
+      hit(lead + 0.09 + 0.03 * heavy, 0.25, 1200, 7000, 3000, 0.006);         // firing pin cocks: tick
+    }
+    // inside a steel box: two very short reflections thicken it
+    const out = Float32Array.from(d);
+    for (const [ms, g] of [[2.7, 0.3], [6.1, 0.15]]) { const o = Math.floor(ms / 1000 * sr); for (let i = o; i < len; i++) out[i] += d[i - o] * g; }
+    let pk = 0; for (const x of out) pk = Math.max(pk, Math.abs(x));
+    const buf = ac.createBuffer(1, len, sr); buf.getChannelData(0).set(out.map(x => Math.tanh(1.2 * x / (pk || 1)) * 0.75));
+    const r = { buf, lead }; loadCache.set(key, r);
+    return r;
+  }
+  // play the loading of your gun so its breech closes `inSecs` from now (if that's less than the sequence's
+  // lead-in, it starts part way through); slamOnly: just the closing, for a reload too quick to hear the rest
+  api.load = (mm, clip, inSecs, slamOnly) => {
+    if (!ac || api.muted) return;
+    const { buf, lead } = loadBuffer(mm || 75, !!clip);
+    const from = slamOnly ? Math.max(0, lead - 0.03) : Math.max(0, lead - inSecs);
+    const src = ac.createBufferSource(), g = ac.createGain();
+    src.buffer = buf; g.gain.value = 0.38; src.connect(g); g.connect(master);
+    const wet = ac.createGain(); wet.gain.value = 0.08; g.connect(wet); wet.connect(verbIn);
+    src.start(ac.currentTime + Math.max(0, inSecs - (lead - from)), from);
+  };
+  api.loadLead = loadLead;
+
+  // p: { mm, v, brake, mg }; vol at the source; dn 0..1 distance; x = { pan, flyby (0..1 how close the shell
+  // passes, or 0), own }
+  function playGun(p, vol, dn, x) {
+    const own = !!x.own, band = own || dn < 0.2 ? 0 : dn < 0.5 ? 1 : 2;
+    const t = ac.currentTime + 0.005 + (own ? 0 : dn * 0.6);           // sound travels: far shots arrive late
+    const out = ac.createGain(); out.gain.value = vol;
+    let node = out;
+    if (ac.createStereoPanner && !own) { const pn = ac.createStereoPanner(); pn.pan.value = clamp(x.pan || 0, -0.85, 0.85); out.connect(pn); node = pn; }
+    node.connect(master);
+    const wet = ac.createGain(); wet.gain.value = 0.22 + 0.75 * dn; node.connect(wet); wet.connect(verbIn);
+    const src = ac.createBufferSource(); src.buffer = shotBuffer(p, band);
+    src.playbackRate.value = 0.97 + Math.random() * 0.06;
+    src.connect(out); src.start(t);
+    if (own && !p.mg) { const b = ac.createBufferSource(), g = ac.createGain(); b.buffer = breechBuffer(); g.gain.value = 0.55; b.connect(g); g.connect(master); b.start(t); }
+    // a shell passing close: its snap arrives well before the gun's report
+    if (x.flyby > 0) {
+      const c = ac.createBufferSource(), g = ac.createGain(); c.buffer = crackBuffer();
+      g.gain.value = 0.55 * x.flyby * (p.mg ? 0.5 : 1); c.playbackRate.value = p.mg ? 1.3 : 0.9 + Math.random() * 0.15;
+      c.connect(g); g.connect(node); c.start(ac.currentTime + 0.005 + dn * 0.6 * 0.3);
+    }
+  }
+
   // ---- sound recipes ----
   const R = {
-    // tank guns; S scales weight with calibre
-    // Each calibre band has its own voice, from bright and short to dark and long:
-    //   20mm autocannon: dry "pak"         37-50mm: thin, ringing bang       75-100mm: full boom, deeper with calibre
-    //   122-152mm: dark, chest-thumping WHUMP with a long echo; little crack (howitzers are slow)
-    // x = { mm: calibre, v: muzzle velocity }; long high-velocity guns (v >= 1.45) add a whip-crack double report.
-    cannon(o, S, own, x = {}) {
-      const mm = x.mm || 75 * Math.pow(S, 1 / 0.55), vel = x.v || 1.2, hv = vel >= 1.45;
-      if (mm <= 25) {
-        nz(o, 'highpass', 3000, 3000, 0, 0.7, 0.001, 0.02);
-        nz(o, 'bandpass', 2400, 1000, 0.04, 1.1, 0.001, 0.05, true);
-        osc(o, 'sine', 320, 140, 0.04, 0.6, 0.001, 0.05);
-        nz(o, 'lowpass', 1200, 600, 0.1, 0.18, 0.01, 0.18, false, 0.02);
-      } else if (mm <= 50) {
-        nz(o, 'highpass', 2600, 2600, 0, 1.0, 0.001, 0.03);                      // crack
-        nz(o, 'bandpass', 1800, 1100, 0.1, 1.0, 0.001, 0.12, true);               // bark
-        osc(o, 'triangle', 620, 560, 0.3, 0.25, 0.001, 0.25);                    // metallic ring
-        osc(o, 'sine', 210, 90, 0.15, 0.9, 0.002, 0.18);                         // small thump
-        nz(o, 'lowpass', 2500, 300, 0.3, 0.9, 0.002, 0.35, true);                 // blast
-        nz(o, 'lowpass', 400, 250, 0.8, 0.35, 0.03, 0.9, false, 0.03);           // short tail
-      } else if (mm < 110) {
-        const w = clamp((mm - 75) / 35, 0, 1);                                  // 75mm → 0, 100mm+ → ~1
-        nz(o, 'highpass', 2400, 2400, 0, 0.8 * (hv ? 1.5 : 1), 0.001, 0.04);   // crack
-        if (hv) nz(o, 'highpass', 3600, 3600, 0, 0.75, 0.001, 0.02, false, 0.014); // whip: second report
-        nz(o, 'lowpass', 6000 - 2500 * w, 140 - 60 * w, 0.45, 1.5, 0.002, 0.8 + 0.4 * w, true); // muzzle blast
-        osc(o, 'sine', 140 - 40 * w, 28, 0.4, 2.1, 0.003, 0.7 + 0.4 * w);       // concussion
-        osc(o, 'triangle', 70, 30, 0.5, 0.9, 0.004, 0.6 + 0.3 * w);
-        nz(o, 'lowpass', 320, 180, 2, 0.65, 0.08, 2.4 + 1.2 * w, false, 0.04);  // rolling thunder
-      } else {
-        nz(o, 'highpass', 2200, 2200, 0, hv ? 1.0 : 0.35, 0.001, 0.03);          // (the long 128mm still cracks)
-        if (hv) nz(o, 'highpass', 3600, 3600, 0, 0.7, 0.001, 0.02, false, 0.014);
-        nz(o, 'lowpass', 1400, 45, 1.0, 2.0, 0.003, 1.4, true);                  // dark muzzle blast
-        osc(o, 'sine', 70, 18, 0.9, 2.6, 0.004, 1.4);                            // chest punch
-        osc(o, 'sine', 42, 16, 1.2, 1.8, 0.008, 1.8);                            // sub-bass push
-        nz(o, 'lowpass', 180, 180, 0, 1.0, 0.01, 0.5);                           // pressure wave
-        nz(o, 'lowpass', 260, 120, 3, 0.9, 0.06, 4.5, false, 0.05);             // long rumble
-        nz(o, 'lowpass', 300, 140, 1.5, 0.6, 0.05, 2.2, false, 0.35);           // echo off the steppe
-        nz(o, 'lowpass', 260, 120, 1.5, 0.35, 0.05, 2.0, false, 0.8);           // and again, further off
-      }
-      if (own) {
-        // breech slamming back, spent case clattering on the turret floor
-        osc(o, 'sine', 410, 380, 0.2, 0.22, 0.001, 0.22, 0.11);
-        osc(o, 'sine', 1170, 1100, 0.2, 0.12, 0.001, 0.18, 0.11);
-        nz(o, 'bandpass', 3200, 2800, 0.1, 0.18, 0.001, 0.05, false, 0.42);
-        nz(o, 'bandpass', 2700, 2500, 0.1, 0.12, 0.001, 0.05, false, 0.53);
-      }
-    },
-    mg(o) {
-      nz(o, 'highpass', 3200, 3200, 0, 0.45, 0.001, 0.025);
-      nz(o, 'bandpass', 1300, 450, 0.06, 0.8, 0.001, 0.08, true);
-      osc(o, 'sine', 170, 55, 0.07, 0.9, 0.002, 0.1);
-      nz(o, 'lowpass', 400, 400, 0, 0.18, 0.02, 0.35);
-    },
     rocket(o) {
       osc(o, 'sine', 95, 40, 0.3, 0.9, 0.003, 0.35);
       nz(o, 'bandpass', 350, 2600, 0.9, 0.55, 0.06, 1.1);                      // shriek
@@ -442,14 +691,8 @@ const Sound = (() => {
       for (const f of [1240, 2870, 4410]) osc(o, 'sine', f, f * 0.97, 0.4, 0.18, 0.001, 0.45);
       osc(o, 'triangle', 3300, 900, 0.5, 0.12, 0.01, 0.5, 0.02);
     },
-    reload(o) {                                                                // breech block closing
-      nz(o, 'highpass', 2600, 2600, 0, 0.5, 0.001, 0.025);
-      osc(o, 'sine', 720, 640, 0.05, 0.35, 0.001, 0.08);
-      nz(o, 'bandpass', 1500, 1500, 0, 0.6, 0.001, 0.05, false, 0.11);
-      osc(o, 'sine', 300, 180, 0.08, 0.7, 0.002, 0.12, 0.11);
-    },
   };
-  const COST = { ricochet: 0.8, bounce: 1.5, cannon: 2, boom: 4, rocket: 1.5, mg: 0.6, hit: 0.6, clank: 0.6, reload: 0.5 };
+  const COST = { ricochet: 0.8, bounce: 1.5, cannon: 1, boom: 4, rocket: 1.5, mg: 0.3, hit: 0.6, clank: 0.6, reload: 0.5 };
 
   // vol: loudness at the source; dn: 0 (on top of you) .. 1 (edge of hearing)
   api.play = (kind, vol = 1, dn = 0, S = 1, own = false, x1) => {
@@ -457,6 +700,11 @@ const Sound = (() => {
     const v = vol * Math.pow(1 - dn, 1.5);
     if (v < 0.015) return;
     budget += COST[kind] || 1;
+    if (kind === 'cannon' || kind === 'mg') {
+      const x = x1 || {}, mm = kind === 'mg' ? 8 : x.mm || Math.round(75 * Math.pow(S, 1 / 0.55));
+      playGun({ mm, v: kind === 'mg' ? 1.6 : x.v || 1.2, brake: !!x.brake, mg: kind === 'mg' }, v, dn, { pan: x.pan, flyby: x.flyby, own });
+      return;
+    }
     const o = voice(v, dn, dn * 0.6);           // sound travels: far shots arrive late
     R[kind](o, S, own, x1);
   };
@@ -506,6 +754,39 @@ const Sound = (() => {
   };
   return api;
 })();
+// Your gun's loading sound. The server only says when you're loaded, so the countdown (you.rl, 1 -> 0) is
+// watched: its rate gives the time left, and the sequence starts early enough that the breech closes on zero.
+const ld = { rl: 0, t: 0, rate: 0, played: true };
+function trackLoading(y) {
+  const t = performance.now() / 1000, cls = y && clsByIdx(y.c), g = cls && cls.guns[0];
+  const rl = y && y.alive && g && g.kind === 'shell' ? y.rl || 0 : 0;
+  if (rl > ld.rl + 0.05) { ld.played = false; ld.rate = 0; }                     // a new reload began
+  else if (rl > 0 && ld.rl > rl && t > ld.t) {
+    const r = (ld.rl - rl) / (t - ld.t);
+    ld.rate = ld.rate ? ld.rate * 0.7 + r * 0.3 : r;
+  }
+  ld.rl = rl; ld.t = t;
+  if (ld.played || rl <= 0 || !ld.rate) return;
+  const left = rl / ld.rate, lead = Sound.loadLead(g.mm || 75, !!g.clip);
+  if (left <= lead + 0.05) { ld.played = true; Sound.load(g.mm || 75, !!g.clip, left); }
+}
+function loadDone() {
+  if (ld.played) return;                       // already heard it coming
+  ld.played = true;
+  const cls = you && clsByIdx(you.c), g = cls && cls.guns[0];
+  if (g) Sound.load(g.mm || 75, !!g.clip, 0, true);
+}
+// bake the gun sounds of everything on the field before they're first heard
+let warmT = 0;
+function warmGunSounds(dt) {
+  if ((warmT -= dt) > 0) return;
+  warmT = 2;
+  Sound.prewarm({ mm: 8, v: 1.6, brake: false, mg: true });
+  for (const t of vTanks) {
+    const g = t.cls && t.cls.guns.find(q => q.kind === 'shell');
+    if (g && g.mm) Sound.prewarm({ mm: g.mm, v: g.spd, brake: !!g.brake });
+  }
+}
 const HEAR = { ricochet: 2200, bounce: 400, cannon: 3800, boom: 3800, rocket: 3000, mg: 2000, hit: 1500, clank: 1500, reload: 400 };
 // everyone else's guns (main guns, MGs, rockets) play at this fraction of their volume, so your own stand out
 const GUN_SOUNDS = { cannon: 1, mg: 1, rocket: 1 }, OTHER_GUN_VOL = 0.65;
@@ -515,6 +796,16 @@ function soundAt(kind, x, y, vol = 1, S = 1, own = false, x1) {
   const reach = (HEAR[kind] || 1600) * (kind === 'cannon' ? clamp(S, 0.5, 1.4) : 1);
   const dn = own ? 0 : Math.hypot(x - cam.x, y - cam.y) / reach;
   if (!own && GUN_SOUNDS[kind]) vol *= OTHER_GUN_VOL;
+  if ((kind === 'cannon' || kind === 'mg') && !own) {
+    x1 = Object.assign({}, x1, { pan: (x - cam.x) / 1400 });
+    // a supersonic round (MG bullets, fast AT guns) aimed past you: how close its path comes, ahead of the muzzle
+    const fast = kind === 'mg' || (x1.v || 0) >= 1.3;
+    if (fast && x1.a !== undefined) {
+      const dx = cam.x - x, dy = cam.y - y, along = dx * Math.cos(x1.a) + dy * Math.sin(x1.a);
+      const side = Math.abs(-dx * Math.sin(x1.a) + dy * Math.cos(x1.a));
+      x1.flyby = along > 150 && along < 3500 && side < 380 ? 1 - side / 380 : 0;
+    }
+  }
   Sound.play(kind, vol, dn, S, own, x1);
 }
 
@@ -528,14 +819,16 @@ let offset = null;          // serverTime - localTime estimate
 let renderT = 0;
 let you = null, sp = null;
 // conquest state from the server: per point [prog -1..1, owner 0/1/2, contested], tickets, battle phase
-// per point: [prog, owner, contested, active, de in zone, su in zone, attacker may take, defender may take]
-let cps = CAP_POINTS.map(p => (p.line && p.k === 0 ? [1, 1, 0, 0, 0, 0, 0, 0] : !p.line ? [-1, 2, 0, 0, 0, 0, 0, 0] : [0, 0, 0, 0, 0, 0, 0, 0]));
-let lineDead = [0, 0], rsv = [RESERVES.de.slice(), RESERVES.su.slice()], phase = 0, battleLeft = 0;
+// per point: [prog, owner, contested, active, axis in zone, allies in zone, attacker may take, defender may take]
+// (owner 1 = axis, 2 = allies; prog +1 = axis). Until the first snapshot: attackers hold the line starts, defenders the goals.
+const ownCode = t => (t === 'axis' ? 1 : 2), ownProg = t => (t === 'axis' ? 1 : -1);
+let cps = CAP_POINTS.map(p => (p.line && p.k === 0 ? [ownProg(ATTACKER), ownCode(ATTACKER), 0, 0, 0, 0, 0, 0] : !p.line ? [ownProg(DEFENDER), ownCode(DEFENDER), 0, 0, 0, 0, 0, 0] : [0, 0, 0, 0, 0, 0, 0, 0]));
+let lineDead = [0, 0], rsv = [RESERVES.axis.slice(), RESERVES.allies.slice()], phase = 0, battleLeft = 0;
 let rsvDrops = [];   // recent reserve reductions, for the "-1" animation
 let rsvLines = LINES.map(() => RESERVES[ATTACKER].map(n => Math.floor(n / LINES.length)));   // attacker's pool per line
 // the reserve pool a deployment at spawn code sp would draw from (attacker: its line's pool)
 function poolArr(team, sp) {
-  const total = rsv[team === 'de' ? 0 : 1];
+  const total = rsv[team === 'axis' ? 0 : 1];
   if (team !== ATTACKER) return total;
   let L = sp != null && sp >= 0 ? CAP_POINTS[sp].line : sp != null && sp < 0 && REARS[-1 - sp] ? REARS[-1 - sp].line : null;
   if (!L || !rsvLines[LINES.indexOf(L)]) {       // O1 / unknown: the surviving line with the most left
@@ -570,7 +863,7 @@ function logiColor(f) {
 const lineOf = i => CAP_POINTS[i].line;
 const isLineDead = L => !!lineDead[LINES.indexOf(L)];          // defeated, or closed this battle
 const isLineClosed = L => lineDead[LINES.indexOf(L)] === 2;   // not part of this battle
-const OWNER = [null, 'de', 'su'];
+const OWNER = [null, 'axis', 'allies'];
 let ping = 0;
 
 function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
@@ -582,6 +875,7 @@ function connect() {
   ws.onopen = () => { connected = true; setStatus(''); resize(); };
   ws.onmessage = ev => { try { onMessage(JSON.parse(ev.data)); } catch (err) { console.error(err); } };
   ws.onclose = () => {
+    if (reloading) return;
     connected = false; ws = null;
     snaps = []; eventQ = []; offset = null; you = null;
     if (state !== 'menu') backToMenu();
@@ -602,13 +896,17 @@ function onMessage(m) {
     }
     // the battlefield is built on both ends from the same code: if they differ, the server would collide against
     // buildings, water or woods this page doesn't draw (or the other way round)
+    // (normally just the server having moved on to another map since this page loaded: reload to pick it up)
+    else if (m.mapSig && m.mapSig !== MAP_SIG && !reloadedRecently()) { reloadForMap(); return; }
     else if (m.mapSig && m.mapSig !== MAP_SIG) {
       rosterMismatch = true;
       setStatus('The server is running an older version of the map — restart the server, then reload this page.');
       if (state !== 'menu') backToMenu();
     }
+    if (rejoin && !rosterMismatch) { rejoin = false; homeEl.classList.add('hidden'); startGame(); }
     return;
   }
+  if (m.t === 'map') { reloadForMap(); return; }
   if (m.t === 'pong') { ping = performance.now() - m.c; return; }
   if (m.t !== 's') return;
   const s = { tm: m.tm, T: new Map(), B: new Map(), O: new Map() };
@@ -625,9 +923,10 @@ function onMessage(m) {
   else offset += (sample - offset) * (sample > offset ? 0.2 : 0.02);
 
   you = m.you || null;
+  trackLoading(you);
   progTrackScore(you);
   // promotion: rank went up on the same side (it drops back when a new battle resets scores — no popup then)
-  if (you && promo.lastRank != null && you.team === promo.lastTeam && you.rank > promo.lastRank) promoted(you.team, you.rank);
+  if (you && promo.lastRank != null && you.team === promo.lastTeam && you.rank > promo.lastRank) promoted(myNation(you.team), you.rank);
   promo.lastRank = you ? you.rank : null; promo.lastTeam = you ? you.team : null;
   // the server has the final say on which side we are on (it refuses switches mid-battle)
   if (you && you.team && you.team !== playerTeam && state !== 'menu') {
@@ -800,6 +1099,8 @@ const INTRO_LEN = 4.6;
 const INTRO_TEXT = {
   de: { head: 'Die Schlacht beginnt!', sub: 'DEUTSCHES REICH' },
   su: { head: 'Бой начинается!', sub: 'СОВЕТСКИЙ СОЮЗ' },
+  us: { head: 'The battle begins!', sub: 'UNITED STATES' },
+  gb: { head: 'The battle begins!', sub: 'UNITED KINGDOM' },
 };
 let intro = null;
 // ---- promotion popup: a small card that drops in under the battle status, then slides away ----
@@ -835,7 +1136,7 @@ function drawPromo() {
   // insignia pops slightly as it lands
   const pop = 1 + 0.25 * Math.max(0, 1 - Math.abs(a - 0.3) / 0.2);
   drawInsignia(ctx, p.team, p.rank, x + 32, y + h / 2, 34 * pop);
-  hudText(p.team === 'de' ? 'BEFÖRDERT' : 'ПОВЫШЕНИЕ', x + 62, y + 18, 11, '#d9b46b', 'left', 600);
+  hudText(p.team === 'de' ? 'BEFÖRDERT' : p.team === 'su' ? 'ПОВЫШЕНИЕ' : 'PROMOTED', x + 62, y + 18, 11, '#d9b46b', 'left', 600);
   hudText(r[1], x + 62, y + 38, 19, '#f2ead0', 'left', 600);
   ctx.restore();
 }
@@ -843,6 +1144,8 @@ function drawPromo() {
 const END_WORDS = {
   de: { win: 'SIEG', lose: 'NIEDERLAGE' },
   su: { win: 'ПОБЕДА', lose: 'ПОРАЖЕНИЕ' },
+  us: { win: 'VICTORY', lose: 'DEFEAT' },
+  gb: { win: 'VICTORY', lose: 'DEFEAT' },
 };
 let endScreen = null;   // { w: winning side, t: when it started }
 function drawEndScreen(myTeam) {
@@ -872,7 +1175,7 @@ function drawEndScreen(myTeam) {
   ctx.save(); ctx.translate(cx, ey); drawFactionMark(ctx, wt, es); ctx.restore();
   // title in your side's language, settling in from wide letter spacing
   const ta = ease((a - 0.45) / 0.6), fs = Math.min(W * 0.11, 120);
-  const word = END_WORDS[side][won ? 'win' : 'lose'];
+  const word = (END_WORDS[myNation(side)] || END_WORDS.us)[won ? 'win' : 'lose'];
   ctx.globalAlpha = ta;
   ctx.font = `600 ${fs}px Oswald, Impact, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   if ('letterSpacing' in ctx) ctx.letterSpacing = `${(1 - ta) * 30 + 6}px`;
@@ -883,7 +1186,7 @@ function drawEndScreen(myTeam) {
   // English, then a rule that wipes out from the centre
   const english = !myTeam ? `${TEAMS[wt].name.toUpperCase()} VICTORIOUS` : won ? 'VICTORY' : 'DEFEAT';
   ctx.globalAlpha = ease((a - 0.8) / 0.5);
-  hudText(english, cx, cy + fs * 0.85, Math.max(14, fs * 0.17), '#e8e0c0', 'center', 400);
+  if (english !== word) hudText(english, cx, cy + fs * 0.85, Math.max(14, fs * 0.17), '#e8e0c0', 'center', 400);
   const lw = Math.min(W * 0.55, 620) * ease((a - 0.9) / 0.6);
   ctx.globalAlpha = 1; ctx.fillStyle = accent; ctx.fillRect(cx - lw / 2, cy + fs * 1.08, lw, 2);
   // how it was won, and your battle
@@ -906,7 +1209,7 @@ function drawEndScreen(myTeam) {
   const total = Z.ROUND_END || 30, f = clamp(secs / total, 0, 1), cw = Math.min(W * 0.4, 420), cy2 = H - bar - 30;
   ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(cx - cw / 2, cy2, cw, 3);
   ctx.fillStyle = accent; ctx.fillRect(cx - cw / 2, cy2, cw * f, 3);
-  hudText(`Next battle in ${secs}s  ·  T — switch sides`, cx, cy2 - 14, 13, '#b9b195', 'center', 400);
+  hudText(`Next battle${phase[3] ? ': ' + phase[3] : ''} in ${secs}s  ·  T — switch sides`, cx, cy2 - 14, 13, '#b9b195', 'center', 400);
   ctx.restore();
 }
 // coalition shields pre-rendered once (drawCoalitionBadge clears the canvas it's given)
@@ -920,6 +1223,7 @@ function coalitionBadgeImage(coal) {
   return coalBadgeCache[coal];
 }
 function battleIntro(team) {
+  if (isSide(team)) team = myNation(team);   // the intro is in your own nation's language
   if (!TEAMS[team] || !INTRO_TEXT[team]) return;
   intro = { team, t: now };
   msg = { text: '', t: 0, dur: 0 };   // clear any pending banner so it doesn't sit under the intro
@@ -1108,7 +1412,7 @@ function handleEvent(e) {
       const near = clamp(1 - Math.hypot(e.x - cam.x, e.y - cam.y) / 1500, 0, 1);
       if (kind === 'mg') {
         addP(e.x, e.y, Math.cos(e.a) * 60, Math.sin(e.a) * 60, 0.06, r * 0.25, '#ffe9a8', 'flash');
-        soundAt('mg', e.x, e.y, mine ? 0.8 : 0.6, 1, mine);
+        soundAt('mg', e.x, e.y, mine ? 0.8 : 0.6, 1, mine, { a: e.a });
       } else if (kind === 'rocket') {
         for (let k = 0; k < 4; k++) addP(e.x, e.y, -Math.cos(e.a) * rand(40, 120) + rand(-30, 30), -Math.sin(e.a) * rand(40, 120) + rand(-30, 30), rand(0.5, 1), r * 0.3, '#cfcabd', 'smoke');
         soundAt('rocket', e.x, e.y, mine ? 0.8 : 0.65, 1, mine);
@@ -1122,7 +1426,8 @@ function handleEvent(e) {
         }
         // weight from the actual calibre when the server sends it, else the old light/medium/heavy class
         const S = e.mm ? clamp(Math.pow(e.mm / 75, 0.55), 0.45, 1.75) : [0.8, 1, 1.4][cal];
-        soundAt('cannon', e.x, e.y, (mine ? 1 : 0.9) * clamp(0.3 + 0.65 * S, 0.6, 1.25), S, mine, { mm: e.mm, v: e.v });
+        const shooter = vTanks.find(q => q.id === e.id), gun = shooter && shooter.cls && shooter.cls.guns[e.g];
+        soundAt('cannon', e.x, e.y, (mine ? 1 : 0.9) * clamp(0.3 + 0.65 * S, 0.6, 1.25), S, mine, { mm: e.mm, v: e.v, a: e.a, brake: !!(gun && gun.brake) });
         if (mine) cam.shake = Math.min(18, cam.shake + [4, 7, 11][cal]);
         else cam.shake = Math.min(18, cam.shake + [1.5, 3, 6][cal] * near * near);
       }
@@ -1177,13 +1482,22 @@ function handleEvent(e) {
       battleIntro(you ? you.team : playerTeam);
       if (!(you && Music.play('intro', you.team))) Music.fadeOut();
       break;
+    // an objective was neutralized (or taken): the defender's points still held on the lines into it went neutral
+    case 'cut': {
+      const ids = e.p.map(i => CAP_POINTS[i].id).join(', '), g = CAP_POINTS[e.g];
+      feed.push({ kn: TEAMS[DEFENDER].name, kt: DEFENDER, vn: `${ids} cut off`, vt: null, sym: '⊘', t: now });
+      if (feed.length > 6) feed.shift();
+      // after the capture banner has had its moment
+      setTimeout(() => { if (you) bigMessage(`${g.name} is lost to ${TEAMS[DEFENDER].name} — cut off at ${ids} · now neutral`, 4); }, 3000);
+      break;
+    }
     case 'ld':
       bigMessage(`Line ${e.l} defeated — ${TEAMS[DEFENDER].name} retook ${e.l}5 · its reserves are lost`, 4);
       if (you) Sound.tone(you.team === DEFENDER ? [392, 523, 659] : [440, 349, 262], 0.16, 0.08);
       feed.push({ kn: TEAMS[DEFENDER].name, kt: DEFENDER, vn: `Line ${e.l}`, vt: null, sym: '✖', t: now });
       if (feed.length > 6) feed.shift();
       break;
-    case 'rd': Sound.play('reload', 0.9); break;
+    case 'rd': loadDone(); break;
     case 'd': {
       const type = OB_TYPES[e.o], col = OB_COLORS[type];
       for (let i = 0; i < 8 + e.r / 4; i++) {
@@ -1254,6 +1568,16 @@ function addMarks(t) {
 // =====================================================================
 // Decor (purely cosmetic, generated locally)
 // =====================================================================
+// The land's colours: the Eastern Front's dry steppe by default, the map's front's palette over it
+// (shared/fronts.js), then the map's own palette over that.
+const PALETTE = Object.assign({
+  ground: '#b8ae79', fields: ['#c3b679', '#aeab6d', '#bfae6a', '#b3a76b', '#c9bc84'], fieldRows: 'rgba(80,65,30,0.08)',
+  road: '#a99a6b', roadEdge: 'rgba(120,100,60,0.25)', grid: 'rgba(70,58,25,0.07)',
+  forestFloor: 'rgba(78,86,46,0.75)', forestTrees: ['#4d5c2c', '#56662f', '#465428', '#5d6b35', '#3f4c24'],
+  trees: ['#5d6b35', '#66733a', '#56632f'], bushes: '#6d7440', gardens: ['#8e8f4f', '#9c9156', '#7f8748'], lawn: 'rgba(112,128,70,0.85)',
+  craterA: 'rgba(95,80,45,0.35)', craterB: 'rgba(60,50,28,0.35)',
+  mapBg: '#8e865a', mapGround: '#a39a68', mapForest: 'rgba(70,90,45,0.75)', minimap: 'rgba(184,174,121,0.85)',
+}, ((window.ZFRONTS || []).find(f => f.id === MAP.front) || {}).palette, MAP.palette);
 const decor = { fields: [], craters: [], bushes: [], roads: [], gardens: [], trees: [], lawns: [] };
 const rpickC = arr => arr[Math.floor(Math.random() * arr.length)];
 (function genDecor() {
@@ -1262,7 +1586,7 @@ const rpickC = arr => arr[Math.floor(Math.random() * arr.length)];
   const rnd = (a, b) => { seed = (seed * 16807) % 2147483647; return a + (seed / 2147483647) * (b - a); };
   const rpick = arr => arr[Math.floor(rnd(0, arr.length))];
   const nearHouse = (x, y, m) => BUILDINGS.some(b => Math.hypot(b.x - x, b.y - y) < b.br + m);
-  const cols = ['#c3b679', '#aeab6d', '#bfae6a', '#b3a76b', '#c9bc84'];
+  const cols = PALETTE.fields;
   const city = MAP.city, inTown = (x, y, m = 0) => !!city && Math.hypot(x - city.x, y - city.y) < city.r + m;
   const area = (WORLD / 8000) ** 2;   // scenery counts scale with the size of the map
   for (let i = 0; i < 110 * area; i++) {
@@ -1321,7 +1645,7 @@ const rpickC = arr => arr[Math.floor(Math.random() * arr.length)];
     const nx = -Math.sin(b.a), ny = Math.cos(b.a);
     const sd = b.gs || (h && ((b.x - h.x) * nx + (b.y - h.y) * ny) < 0 ? -1 : 1);   // town houses know which side is the street
     const gd = rnd(70, 130), gw = b.w * rnd(0.9, 1.3);
-    decor.gardens.push({ x: b.x + nx * sd * (b.h / 2 + gd / 2 + 6), y: b.y + ny * sd * (b.h / 2 + gd / 2 + 6), w: gw, h: gd, a: b.a, c: rpick(['#8e8f4f', '#9c9156', '#7f8748']) });
+    decor.gardens.push({ x: b.x + nx * sd * (b.h / 2 + gd / 2 + 6), y: b.y + ny * sd * (b.h / 2 + gd / 2 + 6), w: gw, h: gd, a: b.a, c: rpick(PALETTE.gardens) });
   }
   // woods: a canopy of crowns over each forest, packed tight, thinning at the edge
   for (const f of FORESTS) {
@@ -1330,20 +1654,20 @@ const rpickC = arr => arr[Math.floor(Math.random() * arr.length)];
     for (let i = 0; i < n; i++) {
       const a = rnd(0, TAU), d = Math.sqrt(rnd(0, 1)) * f.r * 1.2, x = f.x + Math.cos(a) * d, y = f.y + Math.sin(a) * d;
       if (!WOODS.inside(x, y)) continue;
-      f.trees.push({ x, y, r: rnd(24, 42), c: rpick(['#4d5c2c', '#56662f', '#465428', '#5d6b35', '#3f4c24']) });
+      f.trees.push({ x, y, r: rnd(24, 42), c: rpick(PALETTE.forestTrees) });
     }
     f.trees.sort((p, q) => p.r - q.r);   // big crowns on top
   }
   for (const pk of PARKS) {   // town parks: a few trees on a lawn
     decor.lawns.push(pk);
-    for (let i = 0; i < 4; i++) decor.trees.push({ x: pk.x + rnd(-pk.s / 3, pk.s / 3), y: pk.y + rnd(-pk.s / 3, pk.s / 3), r: rnd(16, 26), c: rpick(['#5d6b35', '#66733a', '#56632f']) });
+    for (let i = 0; i < 4; i++) decor.trees.push({ x: pk.x + rnd(-pk.s / 3, pk.s / 3), y: pk.y + rnd(-pk.s / 3, pk.s / 3), r: rnd(16, 26), c: rpick(PALETTE.trees) });
   }
   for (const h of HAMLETS) {
     const n = h.big ? 14 : 6;
     for (let i = 0; i < n; i++) {
       const a = rnd(0, TAU), d = rnd(h.len * 0.35, h.len * 0.75), x = h.x + Math.cos(a) * d, y = h.y + Math.sin(a) * d;
       if (nearHouse(x, y, 45)) continue;
-      decor.trees.push({ x, y, r: rnd(16, 28), c: rpick(['#5d6b35', '#66733a', '#56632f']) });
+      decor.trees.push({ x, y, r: rnd(16, 28), c: rpick(PALETTE.trees) });
     }
   }
 })();
@@ -1390,6 +1714,10 @@ function drawGun(c, g, r, rec, T) {
   c.restore();
 }
 function drawFactionMark(c, team, s) {   // hull marking: Balkenkreuz or red star, centred on the origin
+  if (isSide(team)) {
+    if (SIDE_NATIONS[team] && SIDE_NATIONS[team].length > 1) { c.drawImage(coalitionBadgeImage(SIDES[team]), -s * 0.9, -s, s * 1.8, s * 2.02); return; }
+    team = leadNation(team);
+  }
   if (team === 'de') {
     c.fillStyle = '#f2f2ea';
     c.beginPath(); c.rect(-s, -s * 0.32, s * 2, s * 0.64); c.rect(-s * 0.32, -s, s * 0.64, s * 2); c.fill();
@@ -1424,6 +1752,7 @@ function drawFactionMark(c, team, s) {   // hull marking: Balkenkreuz or red sta
 }
 
 function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgRel) {
+  if (isSide(teamId)) teamId = cls.faction;
   const T = TEAMS[teamId];
   const body = flash > 0 ? mix(T.body, '#ffffff', flash * 0.6) : T.body;
   const top = flash > 0 ? mix(T.top, '#ffffff', flash * 0.6) : T.top;
@@ -1536,6 +1865,7 @@ function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgR
 // mgRel = per-mount angles relative to their frame, from the server (undefined in previews: rest bearing).
 function drawMgs(c, cls, teamId, r, hullA, turA, mgRel, frame) {
   if (!cls.mgs) return;
+  if (isSide(teamId)) teamId = cls.faction;
   const cas = cls.style === 'casemate', T = TEAMS[teamId], wreck = teamId === 'wreck';
   cls.mgs.forEach((m, i) => {
     if ((m.f === 'hull') !== (frame === 'hull')) return;
@@ -1591,7 +1921,7 @@ function drawTown(c) {
   const g = c.createRadialGradient(city.x, city.y, city.core * 0.5, city.x, city.y, city.r + 300);
   g.addColorStop(0, 'rgba(150,143,128,0.9)'); g.addColorStop(0.6, 'rgba(160,150,120,0.55)'); g.addColorStop(1, 'rgba(160,150,120,0)');
   c.fillStyle = g; c.beginPath(); c.arc(city.x, city.y, city.r + 300, 0, TAU); c.fill();
-  c.fillStyle = 'rgba(112,128,70,0.85)';
+  c.fillStyle = PALETTE.lawn;
   for (const l of decor.lawns) if (inView(l.x, l.y, l.s)) { c.beginPath(); c.arc(l.x, l.y, l.s * 0.6, 0, TAU); c.fill(); }
   c.lineCap = 'round'; c.lineJoin = 'round';
   for (const [dw, col] of [[0, 'rgba(110,104,92,0.55)'], [-24, 'rgba(132,126,112,0.8)']]) {
@@ -1629,7 +1959,7 @@ function drawRiver(c) {
 }
 function drawGround() {
   const c = ctx;
-  c.fillStyle = '#b8ae79';
+  c.fillStyle = PALETTE.ground;
   c.fillRect(0, 0, WORLD, WORLD);
   for (const f of decor.fields) {
     if (!inView(f.x, f.y, 700)) continue;
@@ -1637,7 +1967,7 @@ function drawGround() {
     c.fillStyle = f.c; c.globalAlpha = 0.55;
     c.fillRect(-f.w / 2, -f.h / 2, f.w, f.h);
     if (f.rows) {
-      c.globalAlpha = 1; c.strokeStyle = 'rgba(80,65,30,0.08)'; c.lineWidth = 3;
+      c.globalAlpha = 1; c.strokeStyle = PALETTE.fieldRows; c.lineWidth = 3;
       c.beginPath();
       for (let y = -f.h / 2 + 8; y < f.h / 2; y += 16) { c.moveTo(-f.w / 2, y); c.lineTo(f.w / 2, y); }
       c.stroke();
@@ -1649,17 +1979,17 @@ function drawGround() {
   drawRiver(c);
   for (const f of FORESTS) {   // forest floor, under the canopy
     if (!inView(f.x, f.y, f.r * 1.3)) continue;
-    c.fillStyle = 'rgba(78,86,46,0.75)'; c.beginPath(); f.pts.forEach(([x, y], k) => (k ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath(); c.fill();
+    c.fillStyle = PALETTE.forestFloor; c.beginPath(); f.pts.forEach(([x, y], k) => (k ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath(); c.fill();
   }
   c.lineCap = 'round';
   for (const r of decor.roads) {
     c.beginPath(); c.moveTo(r[0], r[1]); c.bezierCurveTo(r[2], r[3], r[4], r[5], r[6], r[7]);
-    c.strokeStyle = 'rgba(120,100,60,0.25)'; c.lineWidth = 58; c.stroke();
-    c.strokeStyle = '#a99a6b'; c.lineWidth = 44; c.stroke();
+    c.strokeStyle = PALETTE.roadEdge; c.lineWidth = 58; c.stroke();
+    c.strokeStyle = PALETTE.road; c.lineWidth = 44; c.stroke();
   }
   c.lineCap = 'butt';
   const step = 64;
-  c.strokeStyle = 'rgba(70,58,25,0.07)'; c.lineWidth = 1.5;
+  c.strokeStyle = PALETTE.grid; c.lineWidth = 1.5;
   c.beginPath();
   const gx0 = Math.max(0, Math.floor(view.x0 / step) * step), gx1 = Math.min(WORLD, view.x1);
   const gy0 = Math.max(0, Math.floor(view.y0 / step) * step), gy1 = Math.min(WORLD, view.y1);
@@ -1668,9 +1998,9 @@ function drawGround() {
   c.stroke();
   for (const cr of decor.craters) {
     if (!inView(cr.x, cr.y, cr.r)) continue;
-    c.fillStyle = 'rgba(95,80,45,0.35)';
+    c.fillStyle = PALETTE.craterA;
     c.beginPath(); c.arc(cr.x, cr.y, cr.r, 0, TAU); c.fill();
-    c.fillStyle = 'rgba(60,50,28,0.35)';
+    c.fillStyle = PALETTE.craterB;
     c.beginPath(); c.arc(cr.x + cr.r * 0.12, cr.y + cr.r * 0.12, cr.r * 0.62, 0, TAU); c.fill();
   }
   for (const g of decor.gardens) {
@@ -1700,7 +2030,7 @@ function drawGround() {
 }
 
 // capture-point colours: steel grey-blue for Germany, red for the Soviet Union
-const PT_COL = { de: '#8fa6b8', su: '#c4553f', none: '#d8cfa8' };
+const PT_COL = { axis: '#8fa6b8', allies: '#c4553f', none: '#d8cfa8' };
 const ptColor = owner => PT_COL[owner || 'none'];
 
 // the attack route: a dashed track from point to point, in the attacker's order
@@ -1740,7 +2070,7 @@ function drawPoints() {
     c.setLineDash([]); c.lineDashOffset = 0;
     // capture progress arc, drawn in the colour of whoever the needle leans toward
     if (Math.abs(prog) > 0.01 && Math.abs(prog) < 0.999) {
-      c.strokeStyle = ptColor(prog > 0 ? 'de' : 'su'); c.lineWidth = 12;
+      c.strokeStyle = ptColor(prog > 0 ? 'axis' : 'allies'); c.lineWidth = 12;
       c.beginPath(); c.arc(p.x, p.y, p.r - 14, -Math.PI / 2, -Math.PI / 2 + TAU * Math.abs(prog)); c.stroke();
     }
     // letter + name painted on the ground
@@ -1861,7 +2191,7 @@ function drawCanopy() {
 }
 // the woods on the minimap and the battle map (scale k, offset ox/oy)
 function drawForestMap(c, k, ox, oy) {
-  c.fillStyle = 'rgba(70,90,45,0.75)';
+  c.fillStyle = PALETTE.mapForest;
   for (const f of FORESTS) { c.beginPath(); f.pts.forEach(([x, y], i) => (i ? c.lineTo(ox + x * k, oy + y * k) : c.moveTo(ox + x * k, oy + y * k))); c.closePath(); c.fill(); }
 }
 function drawTrees() {
@@ -1879,7 +2209,7 @@ function drawTrees() {
 function drawBushes() {
   for (const b of decor.bushes) {
     if (!inView(b.x, b.y, 60)) continue;
-    ctx.fillStyle = '#6d7440';
+    ctx.fillStyle = PALETTE.bushes;
     ctx.beginPath();
     for (const [dx, dy, r] of b.blobs) { ctx.moveTo(b.x + dx + r, b.y + dy); ctx.arc(b.x + dx, b.y + dy, r, 0, TAU); }
     ctx.fill();
@@ -1998,9 +2328,9 @@ function drawBullet(b) {
     const len = trailLen(b, 26 + b.r * 4), ca = Math.cos(b.a), sa = Math.sin(b.a);
     if (len < 1) return;
     ctx.lineCap = 'round';
-    ctx.strokeStyle = b.team === 'su' ? 'rgba(255,90,60,0.35)' : 'rgba(255,200,90,0.35)'; ctx.lineWidth = b.r * 2.6;
+    ctx.strokeStyle = b.team === 'allies' ? 'rgba(255,90,60,0.35)' : 'rgba(255,200,90,0.35)'; ctx.lineWidth = b.r * 2.6;
     ctx.beginPath(); ctx.moveTo(b.x - ca * len, b.y - sa * len); ctx.lineTo(b.x, b.y); ctx.stroke();
-    ctx.strokeStyle = b.team === 'su' ? '#ffb09a' : '#fff0b8'; ctx.lineWidth = Math.max(1.5, b.r * 0.9);
+    ctx.strokeStyle = b.team === 'allies' ? '#ffb09a' : '#fff0b8'; ctx.lineWidth = Math.max(1.5, b.r * 0.9);
     ctx.beginPath(); ctx.moveTo(b.x - ca * len * 0.7, b.y - sa * len * 0.7); ctx.lineTo(b.x, b.y); ctx.stroke();
     ctx.lineCap = 'butt';
     return;
@@ -2008,7 +2338,7 @@ function drawBullet(b) {
   // tank shell: a long, fading tracer trail (red for Soviet rounds, white-yellow for German), a hot
   // glowing core and the projectile itself at the head
   const ca = Math.cos(b.a), sa = Math.sin(b.a), full = 70 + b.r * 9, len = Math.max(0.5, trailLen(b, full)), w = Math.max(2.2, b.r * 0.9);
-  const su = b.team === 'su', tx = b.x - ca * len, ty = b.y - sa * len;
+  const su = b.team === 'allies', tx = b.x - ca * len, ty = b.y - sa * len;
   const grad = ctx.createLinearGradient(tx, ty, b.x, b.y);
   grad.addColorStop(0, su ? 'rgba(240,50,25,0)' : 'rgba(255,160,40,0)');
   grad.addColorStop(1, su ? 'rgba(240,60,30,0.7)' : 'rgba(255,165,45,0.7)');
@@ -2095,7 +2425,7 @@ function drawLabels(t) {
     ctx.strokeText(t.name, tx, y);
     ctx.fillStyle = isMe ? '#ffffff' : !you ? '#f0ead2' : '#e6f2d8';
     ctx.fillText(t.name, tx, y);
-    drawInsignia(ctx, t.team, t.rank, tx - tw / 2 - 10, y - fs * 0.5, fs * 1.05);
+    drawInsignia(ctx, t.cls.faction, t.rank, tx - tw / 2 - 10, y - fs * 0.5, fs * 1.05);
   }
   if (t.hp < 0.999 || isMe) hpBar(t.x, t.y + t.r * 1.3 + 8, t.r * 2.2, t.hp, !you || ally ? '#86c25a' : '#d6553f');
 }
@@ -2361,7 +2691,7 @@ function drawPointIcon(i, x, y, R) {
   ctx.fillStyle = owner ? ptColor(owner) : '#59553f';
   ctx.beginPath(); ctx.arc(x, y, R, 0, TAU); ctx.fill();
   if (Math.abs(prog) > 0.01 && Math.abs(prog) < 0.999) {
-    ctx.strokeStyle = ptColor(prog > 0 ? 'de' : 'su'); ctx.lineWidth = 3;
+    ctx.strokeStyle = ptColor(prog > 0 ? 'axis' : 'allies'); ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(x, y, R + 1.5, -Math.PI / 2, -Math.PI / 2 + TAU * Math.abs(prog)); ctx.stroke();
   }
   if (contested) {
@@ -2417,7 +2747,7 @@ function drawHUD() {
     // deploying as the attacker at a chosen point: its row shows that line's pool (what you'll draw from)
     const deployLine = state === 'dead' && dmap.open && dmap.sel != null && playerTeam === ATTACKER
       ? (dmap.sel >= 0 ? CAP_POINTS[dmap.sel].line : REARS[-1 - dmap.sel] && REARS[-1 - dmap.sel].line) : null;
-    ['de', 'su'].forEach((team, ti) => {
+    ['axis', 'allies'].forEach((team, ti) => {
       const lineView = team === ATTACKER && deployLine && rsvLines[LINES.indexOf(deployLine)];
       const r = lineView ? rsvLines[LINES.indexOf(deployLine)] : rsv[ti], y = rowY[ti];
       let x = x0 - 34 - colW / 2;
@@ -2525,7 +2855,7 @@ function drawHUD() {
       const i = CAP_POINTS.findIndex(p => Math.hypot(me.x - p.x, me.y - p.y) < p.r);
       if (i >= 0) {
         const p = CAP_POINTS[i], [prog, ow, contested, active] = cps[i], owner = OWNER[ow];
-        const mine = you.team === 'de' ? prog : -prog;       // -1 enemy .. +1 ours
+        const mine = you.team === 'axis' ? prog : -prog;       // -1 enemy .. +1 ours
         let text, col = '#f3ead0';
         const canMe = you.team === ATTACKER ? cps[i][6] : cps[i][7];
         const need = you.team === ATTACKER ? CAP_POINTS[i].prev.map(j => CAP_POINTS[j].id).join(' or ') : CAP_POINTS[CAP_POINTS[i].next] ? CAP_POINTS[CAP_POINTS[i].next].id : '';
@@ -2534,7 +2864,7 @@ function drawHUD() {
           text = owner === you.team ? `${p.id} SECURE` : `${p.id} LOCKED — hold ${need} first`;
           col = '#b9b195';
         } else if (contested) { text = `CONTESTED — ${p.id} · even strength`; col = '#ff8a6a'; }
-        else if (((you.team === 'de' ? cps[i][4] : cps[i][5]) || 0) < ((you.team === 'de' ? cps[i][5] : cps[i][4]) || 0)) {
+        else if (((you.team === 'axis' ? cps[i][4] : cps[i][5]) || 0) < ((you.team === 'axis' ? cps[i][5] : cps[i][4]) || 0)) {
           text = `OUTNUMBERED — ${p.id}`; col = '#ff8a6a';
         }
         else if (owner === you.team && mine >= 0.999) text = `HOLDING ${p.id} · ${p.name}`;
@@ -2544,12 +2874,12 @@ function drawHUD() {
         const sw = 260, sy = by - 92;
         hudText(text, cx, sy, 17, col);
         ctx.fillStyle = 'rgba(0,0,0,0.6)'; rrect(ctx, cx - sw / 2, sy + 12, sw, 10, 5); ctx.fill();
-        ctx.fillStyle = ptColor(mine >= 0 ? you.team : (you.team === 'de' ? 'su' : 'de'));
+        ctx.fillStyle = ptColor(mine >= 0 ? you.team : (you.team === 'axis' ? 'allies' : 'axis'));
         if (mine >= 0) ctx.fillRect(cx, sy + 14, (sw / 2 - 2) * mine, 6);
         else ctx.fillRect(cx + (sw / 2 - 2) * mine, sy + 14, -(sw / 2 - 2) * mine, 6);
         ctx.fillStyle = '#fff'; ctx.fillRect(cx - 1, sy + 11, 2, 12);
         // who's in the circle: your side at the right end of the bar (the way your progress grows), the enemy at the left
-        const enemy = you.team === 'de' ? 'su' : 'de', cnt = t => (t === 'de' ? cps[i][4] : cps[i][5]) || 0;
+        const enemy = you.team === 'axis' ? 'allies' : 'axis', cnt = t => (t === 'axis' ? cps[i][4] : cps[i][5]) || 0;
         [[you.team, cx + sw / 2 + 16, 'left'], [enemy, cx - sw / 2 - 16, 'right']].forEach(([t, ex, al]) => {
           const n = cnt(t);
           ctx.globalAlpha = n ? 1 : 0.45;
@@ -2650,13 +2980,13 @@ function drawMinimap() {
   const MA = 0.72;   // see the battlefield through it
   ctx.globalAlpha = MA;
   ctx.fillStyle = 'rgba(40,36,22,0.7)'; ctx.fillRect(x - 3, y - 3, s + 6, s + 6);
-  ctx.fillStyle = 'rgba(184,174,121,0.85)'; ctx.fillRect(x, y, s, s);
+  ctx.fillStyle = PALETTE.minimap; ctx.fillRect(x, y, s, s);
   drawForestMap(ctx, k, x, y);
   drawRiverMap(ctx, k, x, y);
   ctx.fillStyle = 'rgba(70,58,38,0.6)';
   for (const b of BUILDINGS) ctx.fillRect(x + b.x * k - 1, y + b.y * k - 1, 2, 2);
   for (const r of REARS) {
-    ctx.fillStyle = r.line && isLineDead(r.line) ? 'rgba(60,40,30,0.35)' : r.team === 'de' ? 'rgba(80,95,108,0.6)' : 'rgba(160,50,35,0.5)';
+    ctx.fillStyle = r.line && isLineDead(r.line) ? 'rgba(60,40,30,0.35)' : r.team === 'axis' ? 'rgba(80,95,108,0.6)' : 'rgba(160,50,35,0.5)';
     ctx.beginPath(); ctx.arc(x + r.x * k, y + r.y * k, 380 * k, 0, TAU); ctx.fill();
   }
   drawRoute(ctx, k, x, y, 2);
@@ -2700,10 +3030,17 @@ function drawMinimap() {
 // =====================================================================
 // Player actions
 // =====================================================================
-let playerName = 'Commander', playerTeam = 'de';
+let playerName = 'Commander', playerTeam = 'axis';
 let inputT = 0;
 // chosen vehicle per side, remembered between sessions
-const selCls = { de: START_CLASS.de, su: START_CLASS.su };
+const selCls = { axis: startClass('axis', null), allies: startClass('allies', null) };
+// the vehicle you'd deploy as team at sp: your pick if it fights there, else your last pick of a nation that
+// does, else that spot's starting vehicle
+function pickFor(team, sp) {
+  if (classOk(selCls[team], team, sp)) return selCls[team];
+  for (const n of nationsAt(team, sp)) if (classOk(selCls['n:' + n], team, sp)) return selCls['n:' + n];
+  return startClass(team, sp);
+}
 function sendInput(dt) {
   inputT -= dt;
   if (inputT > 0 || state !== 'play' || !you || !you.alive) return;
@@ -2721,9 +3058,9 @@ function sendInput(dt) {
 // switch sides: only allowed in the break between battles
 function switchSides() {
   // still choosing where to join: just pick the other side (the server enforces the mid-battle lock)
-  if (!you) { playerTeam = playerTeam === 'de' ? 'su' : 'de'; selectFaction(playerTeam); onTeamChanged(); return; }
+  if (!you) { playerTeam = playerTeam === 'axis' ? 'allies' : 'axis'; selectFaction(playerTeam); onTeamChanged(); return; }
   if (!phase) { bigMessage('You can only switch sides between battles', 2); return; }
-  playerTeam = playerTeam === 'de' ? 'su' : 'de';
+  playerTeam = playerTeam === 'axis' ? 'allies' : 'axis';
   send({ t: 'switch', c: selCls[playerTeam] });
   try { localStorage.setItem('zitadelle.team', playerTeam); } catch (e) { /* ignore */ }
   if (state === 'dead') onTeamChanged();
@@ -2820,6 +3157,7 @@ function chooseSpawn(o) {
   canvas.style.cursor = '';
   ui.mapbar.classList.add('hidden');
   ui.dpname.textContent = o.rear ? o.id : `${o.id} · ${o.name}`;
+  if (ui.deathPicker && ui.deathPicker.dataset.nations !== nationsAt(playerTeam, o.code).join()) buildPicker(ui.deathPicker, playerTeam, o.code);
 }
 function showDeployPanel() {
   dmap.stage = 'pick';
@@ -2908,9 +3246,9 @@ function drawDeployMap(a) {
   const sc = cam.scale, X = x => W / 2 + (x - cam.x) * sc, Y = y => H / 2 + (y - cam.y) * sc;
   ctx.save();
   ctx.globalAlpha = a;
-  ctx.fillStyle = '#8e865a'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = PALETTE.mapBg; ctx.fillRect(0, 0, W, H);
   // the steppe, villages, the two attack routes
-  ctx.fillStyle = '#a39a68'; ctx.fillRect(X(0), Y(0), WORLD * sc, WORLD * sc);
+  ctx.fillStyle = PALETTE.mapGround; ctx.fillRect(X(0), Y(0), WORLD * sc, WORLD * sc);
   ctx.strokeStyle = '#5d5639'; ctx.lineWidth = 3; ctx.strokeRect(X(0), Y(0), WORLD * sc, WORLD * sc);
   if (MAP.city) { ctx.fillStyle = 'rgba(130,124,108,0.55)'; ctx.beginPath(); ctx.arc(X(MAP.city.x), Y(MAP.city.y), MAP.city.r * sc, 0, TAU); ctx.fill(); }
   drawForestMap(ctx, sc, X(0), Y(0));
@@ -2921,7 +3259,7 @@ function drawDeployMap(a) {
   // the other side's rear areas, for orientation
   for (const r of REARS) {
     if (r.team === playerTeam) continue;
-    ctx.fillStyle = r.line && isLineDead(r.line) ? 'rgba(60,40,30,0.25)' : r.team === 'de' ? 'rgba(80,95,108,0.35)' : 'rgba(160,50,35,0.3)';
+    ctx.fillStyle = r.line && isLineDead(r.line) ? 'rgba(60,40,30,0.25)' : r.team === 'axis' ? 'rgba(80,95,108,0.35)' : 'rgba(160,50,35,0.3)';
     ctx.beginPath(); ctx.arc(X(r.x), Y(r.y), 380 * sc, 0, TAU); ctx.fill();
   }
   // your side's vehicles
@@ -2968,7 +3306,7 @@ function drawBoard() {
   if (!showBoard || !board) return;
   // darken everything behind it
   ctx.fillStyle = 'rgba(8,8,5,0.62)'; ctx.fillRect(0, 0, W, H);
-  const teams = ['de', 'su'].map(tm => board.filter(r => TEAM_IDS[r[1]] === tm).sort((p, q) => q[3] - p[3]));
+  const teams = ['axis', 'allies'].map(tm => board.filter(r => TEAM_IDS[r[1]] === tm).sort((p, q) => q[3] - p[3]));
   const n = Math.max(1, ...teams.map(t => t.length));
   // laid out at a base size, then scaled up as far as the screen allows (rows get cut only if it still won't fit)
   const k = clamp(Math.min((W - 48) / (2 * 380 + 16), (H - 60) / (58 + n * 22 + 10)), 0.85, 1.6);
@@ -2978,7 +3316,9 @@ function drawBoard() {
   const h = head + rows * rowH + 10 * k, y0 = Math.max(30, (H - h) / 2);
   const f = v => v * k;   // font / offset sizes
   teams.forEach((list, ti) => {
-    const tm = ti ? 'su' : 'de', x0 = W / 2 + (ti ? gap : -gap - colW);
+    const tm = ti ? 'allies' : 'axis', x0 = W / 2 + (ti ? gap : -gap - colW);
+    // a side of several nations (Elbe's Allies): each row leads with its nation's emblem, then rank, then name
+    const mixed = SIDE_NATIONS[tm] && SIDE_NATIONS[tm].length > 1, rankX = x0 + f(mixed ? 36 : 22), nameX = x0 + f(mixed ? 54 : 40);
     ctx.fillStyle = 'rgba(22,21,15,0.94)'; ctx.fillRect(x0, y0, colW, h);
     ctx.strokeStyle = 'rgba(93,86,57,0.9)'; ctx.lineWidth = 2; ctx.strokeRect(x0, y0, colW, h);
     ctx.fillStyle = TEAMS[tm].mini; ctx.fillRect(x0, y0, colW, f(4));
@@ -2986,7 +3326,7 @@ function drawBoard() {
     hudText(TEAMS[tm].name.toUpperCase(), x0 + f(12), y0 + f(21), 18, '#f0e8c8', 'left');
     hudText(`${list.length} tanks · ${kills} kills`, x0 + colW - f(12), y0 + f(21), 12, '#a99f78', 'right', 400);
     const cS = x0 + colW - f(92), cK = x0 + colW - f(50), cD = x0 + colW - f(16), cL = cS - f(66);   // cL: logistics ring (allies)
-    hudText('COMMANDER', x0 + f(40), y0 + f(45), 10, '#8d8668', 'left', 400);
+    hudText('COMMANDER', nameX, y0 + f(45), 10, '#8d8668', 'left', 400);
     hudText('SCORE', cS, y0 + f(45), 10, '#8d8668', 'right', 400);
     hudText('K', cK, y0 + f(45), 10, '#8d8668', 'right', 400);
     hudText('D', cD, y0 + f(45), 10, '#8d8668', 'right', 400);
@@ -2995,10 +3335,13 @@ function drawBoard() {
       if (mine) { ctx.fillStyle = 'rgba(231,220,177,0.16)'; ctx.fillRect(x0 + 3, y - rowH / 2, colW - 6, rowH); }
       else if (i % 2) { ctx.fillStyle = 'rgba(255,255,255,0.03)'; ctx.fillRect(x0 + 3, y - rowH / 2, colW - 6, rowH); }
       ctx.globalAlpha = r[7] ? 1 : 0.5;     // knocked out: dimmed
-      drawInsignia(ctx, tm, r[6], x0 + f(22), y, f(15));
+      // ranks are per nation (Feldwebel, Starshina, Staff Sergeant...)
+      const nat = Z.FACTIONS[r[9]] ? r[9] : leadNation(tm);
+      if (mixed) { ctx.save(); ctx.translate(x0 + f(16), y); drawFactionMark(ctx, nat, f(6.5)); ctx.restore(); }
+      drawInsignia(ctx, nat, r[6], rankX, y, f(15));
       // clip long names short of the score column
-      ctx.save(); ctx.beginPath(); ctx.rect(x0 + f(34), y - rowH / 2, cL - f(12) - (x0 + f(34)), rowH); ctx.clip();
-      hudText(r[2], x0 + f(40), y, 13, mine ? '#fff6c8' : '#e8e0c0', 'left', mine ? 600 : 400);
+      ctx.save(); ctx.beginPath(); ctx.rect(nameX - f(6), y - rowH / 2, cL - f(12) - (nameX - f(6)), rowH); ctx.clip();
+      hudText(r[2], nameX, y, 13, mine ? '#fff6c8' : '#e8e0c0', 'left', mine ? 600 : 400);
       ctx.restore();
       // an ally's logistics load (the server only sends your own side's)
       if (r[8] >= 0) drawLogiRing(ctx, cL, y, f(6), f(2.5), r[8] / logiLimit());
@@ -3310,8 +3653,8 @@ function setStatus(text) {
 }
 
 // Vehicle picker: every vehicle of the chosen side, grouped by role. Used on the menu and the death screen.
-function sideClasses(team) {
-  return CLASS_IDS.filter(id => CLASSES[id].faction === team && CLASSES[id].enabled)
+function sideClasses(team, sp = null) {
+  return CLASS_IDS.filter(id => classOk(id, team, sp))
     .sort((a, b) => CLASSES[a].cat - CLASSES[b].cat || CLASSES[a].idx - CLASSES[b].idx);
 }
 function pickerDetail(el, id) {
@@ -3376,14 +3719,15 @@ function showArmorTip(tile, id) {
   armorTip.style.top = clamp(r.top + r.height / 2 - h / 2, 8, innerHeight - h - 8) + 'px';
 }
 
-function buildPicker(el, team) {
+function buildPicker(el, team, sp = null) {
   if (!el) return;
   armorTipHide();
-  if (!CLASSES[selCls[team]] || CLASSES[selCls[team]].faction !== team || !CLASSES[selCls[team]].enabled) selCls[team] = START_CLASS[team];
+  el.dataset.nations = nationsAt(team, sp).join();
+  selCls[team] = pickFor(team, sp);
   el.innerHTML = '<div class="vgroups"></div><div class="vdetail"></div>';
   el.dataset.hover = '';
   const groups = el.querySelector('.vgroups'), grids = {};
-  for (const id of sideClasses(team)) {
+  for (const id of sideClasses(team, sp)) {
     const cat = CLASSES[id].cat;
     if (!grids[cat]) {
       const sec = document.createElement('div');
@@ -3403,7 +3747,7 @@ function buildPicker(el, team) {
     b.title = CATS[CLASSES[id].cat].name;
     b.addEventListener('click', () => {
       if (b.classList.contains('empty')) return;
-      selCls[team] = id; saveSel();
+      selCls[team] = id; selCls['n:' + CLASSES[id].faction] = id; saveSel();
       el.querySelectorAll('.veh').forEach(v => v.classList.toggle('sel', v.dataset.id === id));
       pickerDetail(el, id);
     });
@@ -3433,7 +3777,7 @@ function refreshPicker(el) {
   el.querySelectorAll('.vgrouphead').forEach(h => { h.querySelector('span').textContent = `${r[+h.dataset.cat]} in reserve`; });
   const cur = CLASSES[selCls[team]];
   if (cur && r[cur.cat] <= 0) {
-    const alt = sideClasses(team).find(id => r[CLASSES[id].cat] > 0);
+    const alt = sideClasses(team, dmap.sel).find(id => r[CLASSES[id].cat] > 0);
     if (alt) { selCls[team] = alt; el.querySelectorAll('.veh').forEach(v => v.classList.toggle('sel', v.dataset.id === alt)); }
   }
   pickerDetail(el, el.dataset.hover || selCls[team]);
@@ -3614,12 +3958,13 @@ function updateUI(dt) {
 const nameInput = document.getElementById('name');
 try {
   nameInput.value = localStorage.getItem('zitadelle.name') || '';
-  playerTeam = localStorage.getItem('zitadelle.team') || 'de';
+  playerTeam = Z.sideOf(localStorage.getItem('zitadelle.team') || 'axis');
   Object.assign(selCls, JSON.parse(localStorage.getItem('zitadelle.cls') || '{}'));
 } catch (e) { /* storage unavailable */ }
 const factionBtns = [...document.querySelectorAll('.faction')];
 // each side's button shows its emblem: Balkenkreuz or red star
 factionBtns.forEach(b => {
+  b.querySelector('.fname').textContent = sideName(b.dataset.team);
   const cv = b.querySelector('canvas'), c = cv.getContext('2d');
   c.clearRect(0, 0, cv.width, cv.height);
   c.save(); c.translate(cv.width / 2, cv.height / 2);
@@ -3712,7 +4057,7 @@ function renderProgress() {
 }
 function openProgress() {
   Sound.init();
-  progNation = playerTeam === 'su' ? 'su' : 'de';
+  progNation = TECH_TREE[myNation(playerTeam)] ? myNation(playerTeam) : 'de';
   progEl.classList.remove('hidden');
   renderProgress();
 }
@@ -3737,7 +4082,7 @@ function selectFaction(team) {
   factionBtns.forEach(b => b.classList.toggle('sel', b.dataset.team === team));
 }
 factionBtns.forEach(b => b.addEventListener('click', () => selectFaction(b.dataset.team)));
-selectFaction(playerTeam === 'su' ? 'su' : 'de');
+selectFaction(playerTeam === 'allies' ? 'allies' : 'axis');
 function startGame() {
   if (!connected || rosterMismatch) return;
   playerName = (nameInput.value.trim() || 'Commander').slice(0, 16);
@@ -3749,42 +4094,20 @@ ui.deployBtn.addEventListener('click', startGame);
 nameInput.addEventListener('keydown', e => { if (e.key === 'Enter') startGame(); });
 
 // =====================================================================
-// Home: a theatre map of Europe. Pick a battle, then the menu above picks a name and a side.
-// Only battles with a map are shown; the planned ones without one stay listed here for later.
-// A battle is live when its map (shared/maps/<map>.js) is the one this server is running.
+// Home: a theatre map of Europe. Pick a front (shared/fronts.js), then the menu above picks a name and a side.
+// A front is a battle rotation: this server runs one front and plays its maps in turn (ZFRONT / ZROTATION
+// come with the map in /map.js). The fronts it isn't running show as coming soon.
 // =====================================================================
-const BATTLES = [
-  { id: 'kursk', name: 'Kursk', kind: 'Operation Citadel', place: 'Prokhorovka · southern face of the salient', date: 'July 1943',
-    lon: 36.73, lat: 51.03, map: 'kursk', sides: [['de'], ['su']], roles: ['Attacker', 'Defender'], sub: 'Kursk Salient · July 1943',
-    desc: 'Germany attacks up two lines, village by village, toward Prokhorovka. The Soviet Union holds and counter-attacks. Both sides fight from fixed reserves that don\'t refill.' },
-  // not a historical battle: placed near Kharkov for now
-  { id: 'town', name: 'Town', kind: 'Urban assault', place: 'Six attack lines into the town centre', date: 'Test map',
-    lon: 36.23, lat: 49.99, left: true, map: 'town', sides: [['de'], ['su']], roles: ['Attacker', 'Defender'], sub: 'Town · six lines, three objectives',
-    desc: 'Germany attacks from every side, through farmland and suburbs into the streets. The Soviet Union holds the Town Hall, the Railway Station and the Cathedral; Germany has to take all three.' },
-  { id: 'stalingrad', name: 'Stalingrad', kind: 'Operation Uranus', place: 'The Don bend, north-west of the city', date: 'November 1942',
-    lon: 44.5, lat: 48.7, left: true, sides: [['de'], ['su']], roles: ['Defender', 'Attacker'],
-    desc: 'Soviet armour breaks through on the flanks and closes the ring around the Sixth Army.' },
-  { id: 'sicily', name: 'Sicily', kind: 'Operation Husky', place: 'Gela beachhead', date: 'July 1943',
-    lon: 14.25, lat: 37.07, sides: [['it', 'de'], ['us', 'gb']], roles: ['Defender', 'Attacker'],
-    desc: 'Italian and German tanks counter-attack the Allied landings before the beachhead can be secured.' },
-  { id: 'normandy', name: 'Normandy', kind: 'Operation Overlord', place: 'Villers-Bocage and the bocage', date: 'June 1944',
-    lon: -0.6, lat: 49.18, sides: [['de'], ['gb', 'us']], roles: ['Defender', 'Attacker'],
-    desc: 'Hedgerows, sunken lanes and stone farms. The Allies push inland from the beaches and German armour holds the roads.' },
-  { id: 'ardennes', name: 'Ardennes', kind: 'Wacht am Rhein', place: 'Bastogne crossroads', date: 'December 1944',
-    lon: 5.72, lat: 50.0, sides: [['de'], ['us']], roles: ['Attacker', 'Defender'],
-    desc: 'A last German offensive through the snowbound forest, aimed at the road junctions the Americans have to keep.' },
-  { id: 'berlin', name: 'Berlin', kind: 'Seelow Heights', place: 'The Oder front, east of the city', date: 'April 1945',
-    lon: 14.4, lat: 52.55, sides: [['de'], ['su']], roles: ['Defender', 'Attacker'],
-    desc: 'The final assault. Soviet armour attacks dug-in tank destroyers on the heights in front of Berlin.' },
-].filter(b => b.map);
-// a map with no entry above (one made in the editor) gets one from its own definition
-if (!BATTLES.some(b => b.map === MAP_ID)) {
+// ready: the front has maps, but this server is running another one
+const FRONTS = (window.ZFRONTS || []).map(f => ({ ...f, live: f.id === window.ZFRONT, ready: !!(window.ZFRONT_MAPS || {})[f.id] }));
+// a map that belongs to no front (one being made in the editor) still gets a marker, so it can be played
+if (!FRONTS.some(f => f.live)) {
   const th = MAP.theatre || {};
-  BATTLES.unshift({ id: MAP_ID, map: MAP_ID, name: MAP.name, kind: th.kind || 'Custom map', place: th.place || MAP.name, date: th.date || '',
-    lon: th.lon != null ? th.lon : 24, lat: th.lat != null ? th.lat : 50, sides: [[ATTACKER], [DEFENDER]], roles: ['Attacker', 'Defender'],
-    sub: MAP.name, desc: th.desc || `${TEAMS[ATTACKER].name} attacks; ${TEAMS[DEFENDER].name} defends.` });
+  FRONTS.unshift({ id: MAP_ID, name: MAP.name, date: th.date || '', live: true,
+    lon: th.lon != null ? th.lon : 24, lat: th.lat != null ? th.lat : 50, sides: [SIDE_NATIONS.axis, SIDE_NATIONS.allies],
+    desc: th.desc || `${TEAMS[ATTACKER].name} attacks; ${TEAMS[DEFENDER].name} defends.` });
 }
-BATTLES.forEach(b => { b.live = !!b.map && b.map === MAP_ID; });
+const ROTATION = window.ZROTATION && window.ZROTATION.length ? window.ZROTATION : [{ id: MAP_ID, name: MAP.name }];
 const homeEl = document.getElementById('home'), euSvg = document.getElementById('eumap'), briefEl = document.getElementById('brief');
 const EU = window.EUROPE;
 const euProj = (lon, lat) => [(lon - EU.lon0) * EU.c * EU.k, (EU.lat1 - lat) * EU.k];
@@ -3795,7 +4118,7 @@ const svgEl = (tag, attrs, parent) => {
   if (parent) parent.appendChild(e);
   return e;
 };
-let homeSel = (BATTLES.find(b => b.live) || BATTLES[0]).id;
+let homeSel = (FRONTS.find(f => f.live) || FRONTS[0]).id;
 const homeOpen = () => !homeEl.classList.contains('hidden');
 // labels and markers live in screen pixels: each sits in a group counter-scaled by the map's zoom
 const pinned = [];
@@ -3809,11 +4132,11 @@ function buildHomeMap() {
   svgEl('rect', { x: 0, y: 0, width: EU.w, height: EU.h, fill: '#11130d' }, euSvg);
   svgEl('path', { class: 'land', d: EU.land, ...ns }, euSvg);
   const over = svgEl('g', {}, euSvg);
-  BATTLES.forEach(b => {
+  FRONTS.forEach(b => {
     const g = pin(b.lon, b.lat, over);
     g.setAttribute('class', 'bt ' + (b.live ? 'live' : 'planned'));
     g.dataset.id = b.id;
-    svgEl('rect', { class: 'hit', x: b.left ? -154 : -16, y: -18, width: 170, height: 40 }, g);
+    svgEl('rect', { class: 'hit', x: b.left ? -254 : -16, y: -18, width: 270, height: 40 }, g);
     if (b.live) {
       const p = svgEl('circle', { r: 10, fill: 'none', stroke: '#d9573f', 'stroke-width': 2 }, g);
       svgEl('animate', { attributeName: 'r', values: '10;30', dur: '2.2s', repeatCount: 'indefinite' }, p);
@@ -3826,14 +4149,14 @@ function buildHomeMap() {
     svgEl('circle', { class: 'ring', r: b.live ? 17 : 11 }, g);
     const x = (b.live ? 22 : 15) * (b.left ? -1 : 1), anchor = b.left ? 'end' : 'start';   // left: label on the marker's west side
     const nm = svgEl('text', { class: 'name', x, y: b.live ? 0 : 1, 'text-anchor': anchor }, g); nm.textContent = b.name;
-    const dt = svgEl('text', { class: 'date', x, y: 15, 'text-anchor': anchor }, g); dt.textContent = b.live ? b.date + ' · live' : b.date;
-    g.addEventListener('click', () => selectBattle(b.id));
+    const dt = svgEl('text', { class: 'date', x, y: 15, 'text-anchor': anchor }, g); dt.textContent = b.live ? b.date + ' · live' : b.ready ? b.date : 'Coming soon';
+    g.addEventListener('click', () => selectFront(b.id));
     g.addEventListener('mouseenter', () => Sound.click([0], 3600, 0.12));
   });
 }
 // The view: s = screen pixels per map unit, (vx, vy) = map point at the screen's top-left corner.
 // The overview frames the core of the theatre in the part of the screen the briefing panel doesn't cover;
-// clicking a battle flies in on it, and clicking the empty map (or Esc) flies back out.
+// clicking a front flies in on it, and clicking the empty map (or Esc) flies back out.
 const hv = { s: 1, vx: 0, vy: 0, focus: null, anim: 0 };
 function homeFrame() {
   const W = innerWidth, H = innerHeight, narrow = W <= 820, top = 64;
@@ -3873,50 +4196,55 @@ function focusBattle(b) { hv.focus = b; flyHome(); }
 function homeOverview() { if (hv.focus) { hv.focus = null; flyHome(); } }
 homeEl.addEventListener('pointerdown', () => Sound.init());   // audio can only start from a click
 euSvg.addEventListener('click', e => { if (!e.target.closest('.bt')) homeOverview(); });
+// a coalition's nations, short, for the matchup row
+const NATION_SHORT = { de: 'Germany', it: 'Italy', su: 'USSR', us: 'US', gb: 'UK' };
 function renderBrief() {
-  const b = BATTLES.find(q => q.id === homeSel);
+  const b = FRONTS.find(q => q.id === homeSel);
   euSvg.querySelectorAll('.bt').forEach(g => g.classList.toggle('sel', g.dataset.id === b.id));
-  const i = BATTLES.indexOf(b), pad = n => String(n).padStart(2, '0');
-  const side = (teams, role) => `<div class="bside">
+  const i = FRONTS.indexOf(b), pad = n => String(n).padStart(2, '0');
+  const side = (teams, label) => `<div class="bside">
       <span class="bmarks">${teams.map(t => `<canvas width="64" height="64" data-t="${t}"></canvas>`).join('')}</span>
-      <span class="bsname">${teams.map(t => escapeHtml(TEAMS[t].name)).join(' &amp; ')}<small>${role}</small></span></div>`;
+      <span class="bsname">${teams.length > 1 ? label : escapeHtml(Z.FACTIONS[teams[0]].name)}<small>${teams.length > 1 ? teams.map(t => NATION_SHORT[t] || t).join(' · ') : label}</small></span></div>`;
+  // the live front lists its rotation, with the map being fought on now
+  const rot = b.live ? `<div class="brot"><div class="brothead">Battle rotation</div>${ROTATION.map(m =>
+    `<div class="${m.id === MAP_ID ? 'now' : ''}"><span>${escapeHtml(m.name)}</span>${m.id === MAP_ID ? '<small>Now</small>' : ''}</div>`).join('')}</div>` : '';
   briefEl.innerHTML = `
     <div class="btop">
-      <span class="bstat ${b.live ? 'live' : ''}">${b.live ? 'Live' : 'Not running'}</span>
-      ${BATTLES.length > 1 ? `<span class="bnav"><button data-d="-1" aria-label="Previous battle">&lsaquo;</button><span>${pad(i + 1)} / ${pad(BATTLES.length)}</span><button data-d="1" aria-label="Next battle">&rsaquo;</button></span>` : ''}
+      <span class="bstat ${b.live ? 'live' : ''}">${b.live ? 'Live' : b.ready ? 'Not running' : 'Coming soon'}</span>
+      ${FRONTS.length > 1 ? `<span class="bnav"><button data-d="-1" aria-label="Previous front">&lsaquo;</button><span>${pad(i + 1)} / ${pad(FRONTS.length)}</span><button data-d="1" aria-label="Next front">&rsaquo;</button></span>` : ''}
     </div>
     <h2>${escapeHtml(b.name)}</h2>
-    <div class="bkind">${escapeHtml(b.kind)}${b.date ? ' &middot; ' + escapeHtml(b.date) : ''}</div>
-    <div class="bvs">${side(b.sides[0], b.roles[0])}<span class="bvsx">vs</span>${side(b.sides[1], b.roles[1])}</div>
+    ${b.date ? `<div class="bkind">${escapeHtml(b.date)}</div>` : ''}
+    <div class="bvs">${side(b.sides[0], 'Axis')}<span class="bvsx">vs</span>${side(b.sides[1], 'Allies')}</div>
     <p class="bdesc">${escapeHtml(b.desc)}</p>
+    ${rot}
     <button class="btn enter" id="enterbtn">Enter battle <span aria-hidden="true">&rsaquo;</span></button>
     <div class="bnote" id="bnote"></div>`;
   briefEl.querySelectorAll('canvas[data-t]').forEach(cv => {
     const c = cv.getContext('2d');
     c.save(); c.translate(cv.width / 2, cv.height / 2); drawFactionMark(c, cv.dataset.t, cv.width * 0.34); c.restore();
   });
-  briefEl.querySelectorAll('.bnav button').forEach(el => el.addEventListener('click', () => stepBattle(+el.dataset.d)));
-  document.getElementById('enterbtn').addEventListener('click', () => enterBattle(b.id));
+  briefEl.querySelectorAll('.bnav button').forEach(el => el.addEventListener('click', () => stepFront(+el.dataset.d)));
+  document.getElementById('enterbtn').addEventListener('click', () => enterFront(b.id));
   renderHomeEnter();
 }
-// cycle through the battles (the arrows in the panel, or ← / → on the map)
-function stepBattle(d) {
-  const i = BATTLES.findIndex(q => q.id === homeSel), n = BATTLES.length;
+// cycle through the fronts (the arrows in the panel, or ← / → on the map)
+function stepFront(d) {
+  const i = FRONTS.findIndex(q => q.id === homeSel), n = FRONTS.length;
   Sound.click([0], 3600, 0.12);
-  selectBattle(BATTLES[(i + d + n) % n].id);
+  selectFront(FRONTS[(i + d + n) % n].id);
 }
 function renderHomeEnter() {
   const btn = document.getElementById('enterbtn');
   if (!btn) return;
-  const b = BATTLES.find(q => q.id === homeSel);
+  const b = FRONTS.find(q => q.id === homeSel);
   btn.disabled = !b.live || !!lastStatus;
-  document.getElementById('bnote').textContent = b.live ? lastStatus : 'This server is running a different map.';
+  document.getElementById('bnote').textContent = b.live ? lastStatus : b.ready ? 'This server is running another front.' : 'This front is not yet available.';
 }
-function selectBattle(id) {
-  const b = BATTLES.find(q => q.id === id);
+function selectFront(id) {
   homeSel = id;
   renderBrief();
-  focusBattle(b);
+  focusBattle(FRONTS.find(q => q.id === id));
 }
 function showHome() {
   state = 'menu';
@@ -3924,11 +4252,11 @@ function showHome() {
   homeEl.classList.remove('hidden');
   renderBrief(); fitHomeMap();
 }
-function enterBattle(id) {
-  const b = BATTLES.find(q => q.id === id);
+function enterFront(id) {
+  const b = FRONTS.find(q => q.id === id);
   if (!b || !b.live || lastStatus) return;
   Sound.init();
-  document.getElementById('menusub').textContent = b.sub;
+  document.getElementById('menusub').textContent = b.name === MAP.name ? MAP.name : `${b.name} · ${MAP.name}`;
   homeEl.classList.add('hidden');
   ui.menu.classList.remove('hidden');
   nameInput.focus();
@@ -3942,9 +4270,9 @@ document.getElementById('homeinfo').addEventListener('click', openInfo);
 document.getElementById('homeprog').addEventListener('click', openProgress);
 addEventListener('keydown', e => {
   if (infoOpen() || progOpen()) return;
-  if (homeOpen() && e.key === 'Enter') enterBattle(homeSel);
+  if (homeOpen() && e.key === 'Enter') enterFront(homeSel);
   else if (homeOpen() && e.key === 'Escape') homeOverview();
-  else if (homeOpen() && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) stepBattle(e.key === 'ArrowLeft' ? -1 : 1);
+  else if (homeOpen() && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) stepFront(e.key === 'ArrowLeft' ? -1 : 1);
   else if (e.key === 'Escape' && state === 'menu' && !ui.menu.classList.contains('hidden')) showHome();
 });
 document.getElementById('tohq').addEventListener('click', switchSides);
@@ -4016,6 +4344,7 @@ function frame(ms) {
   now = ms / 1000;
   Sound.tick();
   interpolate();
+  if (you) warmGunSounds(dt);
   updateLocal(dt);
   updateCamera(dt);
   sendInput(dt);
