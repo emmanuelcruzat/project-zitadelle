@@ -121,7 +121,11 @@ const BATTLE_TIME = MAP.battleTime || 12 * 60;
 const HOLD = MAP.mode === 'hold';
 const TICKETS = MAP.tickets || 300;
 const TICKET_DRAIN = MAP.ticketDrain || 1;
-const CAP_BONUS = HOLD ? 0 : MAP.capBonus != null ? MAP.capBonus : 90;
+// Test range (a map with mode: 'range'): no battle at all. Every vehicle stands on the field as a dummy that
+// never moves or shoots; players of either side deploy from unlimited reserves, with no logistics load, and test
+// their guns on them (see the range in server/game.js).
+const RANGE = MAP.mode === 'range';
+const CAP_BONUS = HOLD || RANGE ? 0 : MAP.capBonus != null ? MAP.capBonus : 90;
 
 // ---------- reserves ----------
 // Every deployment uses one vehicle of its category from the side's reserve pool for the battle.
@@ -636,7 +640,7 @@ const Z = {
   BUILDINGS, HAMLETS, bldCollide, bldHit, bldLine, bldRay,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES,
   MAP, MAP_ID, MAP_BUILT, GOALS, NPT, STREETS, PARKS, RIVER, WATER, OPEN_LINES, FORESTS, WOODS, MAP_SIG,
-  ATTACKER, DEFENDER, CAP_R, CAP_POINTS, O_IDX, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, HOLD, TICKETS, TICKET_DRAIN, CATS, RESERVES,
+  ATTACKER, DEFENDER, CAP_R, CAP_POINTS, O_IDX, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, HOLD, RANGE, TICKETS, TICKET_DRAIN, CATS, RESERVES,
   RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, CASEMATE_ARC, STEER_INFO, mgSummary, ROLES, RANKS, RANK_SCORE, rankForScore, FACTIONS,
   SIDES, sideOf, SIDE_NATIONS, LINE_NATIONS, nationsAt, sideName, leadNation, classOk, startClass,
 };

@@ -19,7 +19,10 @@ function checkMap(def, built) {
   // definition
   if (!def.id || !/^[a-z0-9_-]+$/.test(def.id)) err('The map id must be lower-case letters, digits, - or _.');
   const hold = def.mode === 'hold';
-  if (hold) {
+  if (def.mode === 'range') {
+    for (const side of ['axis', 'allies']) if (!rears.some(r => r.team === side)) err(`Test range: ${side} has nowhere to deploy (rears).`);
+    if (!def.dummies) err('A test range needs somewhere to park its dummies (dummies).');
+  } else if (hold) {
     if (!def.caps || def.caps.length < 1) err('A capture-and-hold map needs capture points (caps).');
     for (const side of ['axis', 'allies']) if (!rears.some(r => r.team === side)) err(`Capture and hold: ${side} has no headquarters (rears).`);
   } else {

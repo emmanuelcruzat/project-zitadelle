@@ -26,6 +26,8 @@
      mode?: 'hold'             capture and hold (see shared.js): no attack lines; instead
        caps: [{ id, name, x, y, r, capScale, church?, landmark? }]   points either side can take at any time, and
        rears: [{ team, x, y }]   each side's headquarters (where it deploys besides the points it holds)
+     mode?: 'range'            a test range (see shared.js): no lines or points, just rears: [{ team, x, y }] where
+                              each side deploys; the game parks its dummies by dummies: { x, y, cols, gap, rowGap, face }
      city?: { x, y, r, core }  a town: winding avenues along the attack routes, ring roads and side streets, built up
                               solid in the core and thinning to houses with gardens toward r
 */
@@ -97,7 +99,9 @@ function grid(cell) {
 }
 
 function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
-  const HOLD = def.mode === 'hold';
+  // capture and hold, and the test range: no attack lines, each side deploys at its own rears (the range has no points)
+  const HOLD = def.mode === 'hold' || def.mode === 'range';
+  if (def.mode === 'range') def = Object.assign({}, def, { caps: [] });
   if (HOLD) def = Object.assign({}, def, { lines: [], lineT: def.lineT || [0], goals: (def.caps || []).map(c => Object.assign({}, c, { after: undefined })), defRears: [] });
   const ATTACKER = sideOf(def.attacker), DEFENDER = sideOf(def.defender);
   const LINES = def.lines.map(l => l.id);
@@ -139,7 +143,7 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     REARS.push({ team: ATTACKER, line: l.id, name: 'Rear ' + l.id, x: clamp(s.x - dx / len * 700, 450, WORLD - 450), y: clamp(s.y - dy / len * 700, 450, WORLD - 450) });
   }
   for (const r of def.defRears) REARS.push({ team: DEFENDER, line: null, name: 'Rear', x: r.x, y: r.y });
-  if (HOLD) for (const r of def.rears || []) REARS.push({ team: sideOf(r.team), line: null, name: 'HQ', x: r.x, y: r.y });
+  if (HOLD) for (const r of def.rears || []) REARS.push({ team: sideOf(r.team), line: null, name: def.mode === 'range' ? 'Firing line' : 'HQ', x: r.x, y: r.y });
 
   // the main routes: each line's rear -> its points -> its goal; each goal -> the nearest defender rear
   const defRears = REARS.filter(r => r.team === DEFENDER);

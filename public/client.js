@@ -1050,8 +1050,8 @@ let rsvLines = LINES.map(() => RESERVES[ATTACKER].map(n => Math.floor(n / LINES.
 // the reserve pool a deployment at spawn code sp would draw from (attacker: its line's pool)
 function poolArr(team, sp) {
   const total = rsv[team === 'axis' ? 0 : 1];
-  if (team !== ATTACKER) return total;
-  let L = sp != null && sp >= 0 ? CAP_POINTS[sp].line : sp != null && sp < 0 && REARS[-1 - sp] ? REARS[-1 - sp].line : null;
+  if (team !== ATTACKER || !LINES.length) return total;   // no lines (capture and hold, the range): one pool
+  let L =sp != null && sp >= 0 ? CAP_POINTS[sp].line : sp != null && sp < 0 && REARS[-1 - sp] ? REARS[-1 - sp].line : null;
   if (!L || !rsvLines[LINES.indexOf(L)]) {       // O1 / unknown: the surviving line with the most left
     const live = LINES.filter((l, i) => rsvLines[i]).sort((a, b) => rsvLines[LINES.indexOf(b)].reduce((x, y) => x + y, 0) - rsvLines[LINES.indexOf(a)].reduce((x, y) => x + y, 0));
     L = live[0];
@@ -2267,7 +2267,7 @@ function drawGround() {
     const glns = r.line && lineNations(r.line);
     if (glns) { c.save(); c.globalAlpha = 0.55; drawNationRow(c, glns, r.x, r.y - 110, 64, 80); c.restore(); }
     c.font = '600 26px Oswald, Impact, sans-serif';
-    c.fillText(lost ? `LINE ${r.line} — LOST` : r.line ? `LINE ${r.line} ASSEMBLY AREA` : Z.HOLD ? 'HEADQUARTERS' : 'ASSEMBLY AREA', r.x, r.y + 26);
+    c.fillText(lost ? `LINE ${r.line} — LOST` : r.line ? `LINE ${r.line} ASSEMBLY AREA` : Z.RANGE ? 'FIRING LINE' : Z.HOLD ? 'HEADQUARTERS' : 'ASSEMBLY AREA', r.x, r.y + 26);
   }
   c.strokeStyle = 'rgba(40,35,20,0.5)'; c.lineWidth = 8;
   c.strokeRect(0, 0, WORLD, WORLD);
@@ -2650,11 +2650,11 @@ function drawLabels(t) {
   if (isMe && armorView && state === 'play') return;   // the x-ray labels the faces instead
   const ally = you && t.team === you.team;
   const y0 = t.y - t.r * 1.45 - 6;
-  const tags = SET.nameTags === 'allies' ? !you || ally : SET.nameTags === 'self' && isMe;
+  const tags = Z.RANGE && !isMe ? true : SET.nameTags === 'allies' ? !you || ally : SET.nameTags === 'self' && isMe;
   if (tags) {   // enemy crews stay anonymous
     const fs = Math.round(15 + t.r * 0.12);
     // you and your allies: the vehicle as a small subtitle under the name (the name moves up to make room)
-    const sub = you && ally && t.cls ? t.cls.name : null, ss = Math.round(fs * 0.62);
+    const sub = you && ally && t.cls && !(Z.RANGE && t.name === t.cls.name) ? t.cls.name : null, ss = Math.round(fs * 0.62);
     const y = sub ? y0 - ss - 1 : y0;
     if (sub) {
       ctx.font = `400 ${ss}px Oswald, Impact, sans-serif`;
@@ -3076,7 +3076,10 @@ function drawHUD() {
   rsvDrops = rsvDrops.filter(d => now - d.t < 1.2);
   // ---- battle status: one group per goal with its attack lines converging on it, and both sides' reserves ----
   const myTeam = you ? you.team : null;
-  {
+  if (Z.RANGE) {
+    hudText(MAP.name.toUpperCase(), cx, 30, 24, '#e8e0c0', 'center', 600);
+    hudText('TEST RANGE · DUMMIES RESET WHEN LEFT ALONE', cx, 52, 11, '#a99f78', 'center', 400);
+  } else {
     const step = 40, rowY = [24, 62], midY = 43, gap = 26, chainStep = 56;
     // a group per objective that attack lines lead into; an objective behind it (Elbe: O2 behind O1) follows
     // in the same group, joined to it
@@ -3260,7 +3263,7 @@ function drawHUD() {
     if (SET.fps) hudText(`${Math.round(fpsAvg)} fps`, ox + ctx.measureText(`${pm} ms`).width + 10, 18, 12, '#e8e0c0', 'left', 400);
   }
   // logistics load, top left under the connection line: a hollow ring filling clockwise from 12 o'clock
-  if (connected && state !== 'menu') {
+  if (connected && state !== 'menu' && !Z.RANGE) {
     const load = logiLoad(), f = clamp(load / logiLimit(), 0, 1), x = 30, y = 52, R = 14, col = logiColor(f);
     drawLogiRing(ctx, x, y, R, 5, f);
     hudText('LOGISTICS', x + R + 10, y - 7, 10, '#a99f78', 'left', 400);
@@ -3573,7 +3576,7 @@ function spawnOptions() {
     if (r.team !== playerTeam) return;
     const lost = r.line && isLineDead(r.line);
     const empty = !lost && !poolArr(playerTeam, -1 - k).some(n => n > 0);
-    out.push({ code: -1 - k, x: r.x, y: r.y, r: 380, id: r.name, name: Z.HOLD ? 'Headquarters' : 'Assembly area', rear: true, ok: !lost && !empty, why: lost ? (isLineClosed(r.line) ? 'line closed' : 'lost') : empty ? 'out of reserves' : '' });
+    out.push({ code: -1 - k, x: r.x, y: r.y, r: 380, id: r.name, name: Z.RANGE ? 'Firing line' : Z.HOLD ? 'Headquarters' : 'Assembly area', rear: true, ok: !lost && !empty, why: lost ? (isLineClosed(r.line) ? 'line closed' : 'lost') : empty ? 'out of reserves' : '' });
   });
   CAP_POINTS.forEach((p, i) => {
     const c = cps[i] || [], owner = OWNER[c[1]];
@@ -4194,7 +4197,7 @@ function sideClasses(team, sp = null) {
 function pickerDetail(el, id) {
   const c = CLASSES[id];
   const left = poolArr(c.faction, dmap.sel)[c.cat];
-  el.querySelector('.vdetail').innerHTML = `<b>${escapeHtml(c.name)}</b> <span class="vrole">${CATS[c.cat].name} · ${left} in reserve</span>`;
+  el.querySelector('.vdetail').innerHTML = `<b>${escapeHtml(c.name)}</b> <span class="vrole">${CATS[c.cat].name} · ${Z.RANGE ? 'unlimited' : left + ' in reserve'}</span>`;
 }
 // ---- armour card: hold the mouse on a vehicle in the picker for a moment ----
 const ARMOR_TIP_DELAY = 1000;
@@ -4334,7 +4337,7 @@ function refreshPicker(el) {
     b.classList.toggle('empty', n <= 0);
     b.classList.toggle('wait', wait > 0);
   });
-  el.querySelectorAll('.vgrouphead').forEach(h => { h.querySelector('span').textContent = `${r[+h.dataset.cat]} in reserve`; });
+  el.querySelectorAll('.vgrouphead').forEach(h => { h.querySelector('span').textContent = Z.RANGE ? 'unlimited' : `${r[+h.dataset.cat]} in reserve`; });
   const cur = CLASSES[selCls[team]];
   if (cur && r[cur.cat] <= 0) {
     const alt = sideClasses(team, dmap.sel).filter(id => !el.dataset.nat || CLASSES[id].faction === el.dataset.nat).find(id => r[CLASSES[id].cat] > 0);
@@ -4688,7 +4691,7 @@ if (!FRONTS.some(f => f.live)) {
   const th = MAP.theatre || {};
   FRONTS.unshift({ id: MAP_ID, name: MAP.name, date: th.date || '', live: true,
     lon: th.lon != null ? th.lon : 24, lat: th.lat != null ? th.lat : 50, sides: [SIDE_NATIONS.axis, SIDE_NATIONS.allies],
-    desc: th.desc || `${TEAMS[ATTACKER].name} attacks; ${TEAMS[DEFENDER].name} defends.` });
+    desc: th.desc || (Z.RANGE ? 'A test range: every vehicle parked as a dummy, for trying out your guns against their armour.' : `${TEAMS[ATTACKER].name} attacks; ${TEAMS[DEFENDER].name} defends.`) });
 }
 const ROTATION = window.ZROTATION && window.ZROTATION.length ? window.ZROTATION : [{ id: MAP_ID, name: MAP.name }];
 const homeEl = document.getElementById('home'), euSvg = document.getElementById('eumap'), briefEl = document.getElementById('brief');
