@@ -3,9 +3,11 @@
 'use strict';
 const {
   TAU, rand, pick, clamp, lerp, angDiff, lerpAngle,
-  WORLD, CENTER, REARS, BUILDINGS, HAMLETS, O_IDX, LINES, CATS, RESERVES,
+  WORLD, CENTER, REARS, BUILDINGS, HAMLETS, LINES, CATS, RESERVES,
+  MAP, MAP_ID, GOALS, NPT, STREETS, PARKS, RIVER, WATER, FORESTS, WOODS, MAP_SIG,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, TEAM_IDS, KINDS, VIEW_W,
   CAP_POINTS, CAP_R, ATTACKER, DEFENDER, RANKS, RANK_SCORE,
+  SIDES, SIDE_NATIONS, nationsAt, sideName, leadNation, classOk, startClass,
 } = Z;
 
 const INTERP_DELAY = 0.1;   // seconds behind the newest snapshot we render
@@ -69,16 +71,36 @@ const TEAMS = {
   x: { id: 'x', bullet: '#e3e1d9', dark: '#555555' },
   wreck: { id: 'wreck', body: '#3d3832', dark: '#211e1a', barrel: '#2f2b27', top: '#46403a' },
 };
+// The two sides: Axis in the German colours, Allies in the Soviet ones on every map, named for this map
+// ('Germany', or 'Allies' when several nations fight together). Nation entries above are for vehicles and emblems.
+TEAMS.axis = Object.assign({}, TEAMS.de, { id: 'axis', name: sideName('axis'), label: sideName('axis').toUpperCase() });
+TEAMS.allies = Object.assign({}, TEAMS.su, { id: 'allies', name: sideName('allies'), label: sideName('allies').toUpperCase() });
+const isSide = t => t === 'axis' || t === 'allies';
+const enemyOfSide = t => (t === 'axis' ? 'allies' : 'axis');
+// Which nations fight on a line, when that's worth showing: only where the line has its own nations, not just
+// all of its side's (Elbe: line A the US and Britain, line B the Soviet Union). Null otherwise.
+const lineNations = L => {
+  const ns = Z.LINE_NATIONS && Z.LINE_NATIONS[L], all = SIDE_NATIONS[ATTACKER] || [];
+  return ns && ns.length && ns.join() !== all.join() ? ns : null;
+};
+// a row of national emblems centred on (x, y), each s across, gap apart
+function drawNationRow(c, ns, x, y, s, gap = s * 1.15) {
+  ns.forEach((n, i) => { c.save(); c.translate(x + (i - (ns.length - 1) / 2) * gap, y); drawFactionMark(c, n, s / 2); c.restore(); });
+}
+// the nation that stands for a side for you: your own vehicle's if you're on it, else the side's lead nation
+const myNation = side => (you && you.team === side && clsByIdx(you.c) ? clsByIdx(you.c).faction : leadNation(side));
 
 // =====================================================================
 // Music: public/music/victory-{de,su}.mp3 and intro-{de,su}.mp3 (or .ogg/.wav/.m4a), if present
 // =====================================================================
 // intro songs (set false to switch them off; the files and code stay in)
 const INTRO_ENABLED = true;
+// all music (intro and victory songs) off for now; set true to bring it back (the files and code stay in)
+const MUSIC_ENABLED = false;
 // Songs fade in when they start and fade out before they end. A new song crossfades with the old one.
 const Music = (() => {
   const VOL = { victory: 0.7, intro: 0.35 }, FADE_IN = 2, FADE_END = 3;   // intro sits under the battle sounds
-  let files = {}, cur = null, muted = false;
+  let files = {}, cur = null, muted = false, ducked = false;
   fetch('music.json').then(r => r.json()).then(j => { files = j || {}; }).catch(() => {});
   // ramp one track's volume to `to` over `secs`, then optionally stop it
   function fade(a, to, secs, stopAfter) {
@@ -93,24 +115,26 @@ const Music = (() => {
   return {
     // kind = 'victory' | 'intro'; picks one of that side's songs at random
     play(kind, side) {
-      if (kind === 'intro' && !INTRO_ENABLED) return false;
+      if (!MUSIC_ENABLED || (kind === 'intro' && !INTRO_ENABLED)) return false;
+      if (isSide(side)) side = myNation(side);
       const list = [].concat(files[`${kind}-${side}`] || []);
       if (!list.length) return false;
       if (cur) fade(cur, 0, 1.2, true);                   // crossfade out whatever was playing
       const a = new Audio(list[Math.floor(Math.random() * list.length)]);
-      a.volume = 0; a.muted = muted;
+      a.volume = 0; a.muted = muted || ducked;
       a.addEventListener('timeupdate', () => {            // ease out before the track ends
         if (!a._ending && a.duration && a.duration - a.currentTime <= FADE_END) {
           a._ending = true; fade(a, 0, a.duration - a.currentTime, true);
         }
       });
-      a.play().then(() => fade(a, VOL[kind] || 0.6, FADE_IN)).catch(() => {});
+      a.play().then(() => fade(a, (VOL[kind] || 0.6) * SET.master * SET.music, FADE_IN)).catch(() => {});
       cur = a;
       return true;
     },
     // fade the current song out over a few seconds (e.g. once the next battle starts)
     fadeOut(secs = 4) { if (cur) fade(cur, 0, secs, true); },
-    setMuted(m) { muted = m; if (cur) cur.muted = m; },
+    setMuted(m) { muted = m; if (cur) cur.muted = m || ducked; },
+    duck(on) { ducked = on; if (cur) cur.muted = muted || on; },
     get playing() { return cur ? cur.src : null; },
   };
 })();
@@ -118,11 +142,152 @@ const Music = (() => {
 // =====================================================================
 // Canvas + input
 // =====================================================================
+// =====================================================================
+// Settings: every player preference is one row of SETTINGS (or KEYBINDS for keys). The full-screen settings
+// menu is built from these tables, values are kept in localStorage, and the game reads them through SET.
+// To add a setting, add a row; give it apply() if something must happen the moment it changes, or get/set if
+// the value lives elsewhere (the sound switch, the minimap size).
+// =====================================================================
+const pct = v => Math.round(v * 100) + '%';
+const SETTINGS = [
+  { group: 'Audio', id: 'sound', label: 'Sound', type: 'toggle', def: true, key: 'mute', desc: 'All game sound on or off.',
+    get: () => !Sound.muted, set: v => { if (Sound.muted === v) Sound.toggle(); SET.sound = v; saveSettings(); } },
+  { group: 'Audio', id: 'master', label: 'Master volume', type: 'range', def: 1, min: 0, max: 1, step: 0.05, fmt: pct, desc: 'Everything: effects and music.', apply: () => Sound.levels() },
+  { group: 'Audio', id: 'effects', label: 'Effects volume', type: 'range', def: 1, min: 0, max: 1, step: 0.05, fmt: pct, desc: 'Guns, hits, engines and the battlefield.', apply: () => Sound.levels() },
+  { group: 'Audio', id: 'music', label: 'Music volume', type: 'range', def: 1, min: 0, max: 1, step: 0.05, fmt: pct, desc: 'Intro and victory songs.' },
+  { group: 'Audio', id: 'otherGuns', label: "Other vehicles' guns", type: 'range', def: 0.65, min: 0, max: 1, step: 0.05, fmt: pct, desc: 'Everyone else\'s guns, against your own. Lower makes yours stand out.' },
+  { group: 'Audio', id: 'engine', label: 'Engine noise', type: 'range', def: 1, min: 0, max: 1.5, step: 0.05, fmt: pct, desc: 'Your own engine and tracks.' },
+  { group: 'Display', id: 'shake', label: 'Screen shake', type: 'toggle', def: true, desc: 'The view jolts when you fire and when shells land close.' },
+  { group: 'Display', id: 'aimLine', label: 'Aim line', type: 'toggle', def: true, desc: 'The line from your gun to the cursor: amber while the turret traverses, red when something is in the way.' },
+  { group: 'Display', id: 'floatText', label: 'Floating text', type: 'toggle', def: true, desc: 'Hit and repair callouts over vehicles: AMMO RACK DESTROYED, ENGINE REPAIRED.' },
+  { group: 'Display', id: 'nameTags', label: 'Name tags', type: 'select', def: 'allies', options: [['allies', 'Allies'], ['self', 'Only me'], ['off', 'Off']], desc: 'Names and vehicles over tanks. Enemy crews always stay anonymous.' },
+  { group: 'Display', id: 'bannerLang', label: 'Battle banners', type: 'select', def: 'native', options: [['native', 'Native'], ['english', 'English']], desc: 'Start and end of battle in your side\'s language (Бой начинается!, SIEG) or in English.' },
+  { group: 'Display', id: 'colorblind', label: 'Colour-blind armour colours', type: 'toggle', def: false, desc: 'Armour from orange (thin) to blue (thick) instead of red to green, on the x-ray and the armour card.' },
+  { group: 'Display', id: 'fps', label: 'Show FPS', type: 'toggle', def: false, desc: 'Frames per second, next to your ping.' },
+  { group: 'Display', id: 'minimap', label: 'Minimap size', type: 'range', def: 1, min: 0.6, max: 2.2, step: 0.05, fmt: v => '×' + v.toFixed(2), hint: '<kbd>+</kbd><kbd>&minus;</kbd>',
+    get: () => minimapScale, set: v => setMinimapScale(v) },
+  { group: 'Controls', id: 'xrayMode', label: 'Armour x-ray', type: 'select', def: 'hold', key: 'xray', options: [['hold', 'Hold'], ['toggle', 'Toggle']], desc: 'Shows your armour and components on your tank.' },
+  { group: 'Controls', id: 'xrayZoom', label: 'X-ray zoom', type: 'range', def: 3.2, min: 1, max: 4, step: 0.1, fmt: v => (v <= 1.001 ? 'Off' : '×' + v.toFixed(1)), desc: 'How close the camera leans in on your tank while the x-ray is up.' },
+  { group: 'Controls', id: 'boardMode', label: 'Scoreboard', type: 'select', def: 'hold', key: 'board', options: [['hold', 'Hold'], ['toggle', 'Toggle']], desc: 'Hold it up, or press once to open and again to close.' },
+  { group: 'Performance', id: 'effectsDetail', label: 'Effects detail', type: 'select', def: 'high', options: [['high', 'High'], ['medium', 'Medium'], ['low', 'Low']], desc: 'Dust, smoke, sparks and debris. Lower helps slower machines in big fights.' },
+  { group: 'Performance', id: 'resCap', label: 'Resolution', type: 'select', def: '2', options: [['2', 'Full'], ['1.5', 'Reduced'], ['1', 'Low']], desc: 'How sharply the battlefield is drawn on high-DPI screens. Lower is faster.', apply: () => resize() },
+];
+// rebindable keys: [action, label, default key (KeyboardEvent.key, lower-case)]. Arrow keys always drive too.
+const KEYBINDS = [
+  ['forward', 'Drive forward', 'w'], ['back', 'Reverse', 's'], ['left', 'Steer left', 'a'], ['right', 'Steer right', 'd'],
+  ['xray', 'Armour x-ray', 'f'], ['mark', 'Spotting wheel', 'q'], ['board', 'Scoreboard', 'tab'],
+  ['ap', 'Load AP', '1'], ['apcr', 'Load APCR', '2'], ['switch', 'Switch sides', 't'], ['mute', 'Sound on/off', 'm'],
+];
+// particle budget per effects detail: at most cap alive, and keep this share of new ones
+const FX_DETAIL = { high: { cap: 1500, keep: 1 }, medium: { cap: 900, keep: 0.6 }, low: { cap: 400, keep: 0.3 } };
+const SET = (() => {
+  const s = { keys: {} };
+  for (const r of SETTINGS) if (!r.get || r.id === 'sound') s[r.id] = r.def;
+  for (const [a, , k] of KEYBINDS) s.keys[a] = k;
+  try {
+    const j = JSON.parse(localStorage.getItem('zitadelle.settings') || '{}');
+    for (const r of SETTINGS) if (r.id in s && typeof j[r.id] === typeof r.def) s[r.id] = j[r.id];
+    if (j.keys) for (const [a] of KEYBINDS) if (typeof j.keys[a] === 'string' && j.keys[a]) s.keys[a] = j.keys[a];
+  } catch (e) { /* ignore */ }
+  return s;
+})();
+function saveSettings() { try { localStorage.setItem('zitadelle.settings', JSON.stringify(SET)); } catch (e) { /* ignore */ } }
+const isKey = (k, a) => k === SET.keys[a];   // k: KeyboardEvent.key, lower-case
+const KEY_NAMES = { ' ': 'Space', arrowup: '↑', arrowdown: '↓', arrowleft: '←', arrowright: '→', tab: 'Tab', shift: 'Shift', control: 'Ctrl', alt: 'Alt', capslock: 'Caps', backspace: 'Backspace' };
+const keyLabel = k => KEY_NAMES[k] || (k.length === 1 ? k.toUpperCase() : k[0].toUpperCase() + k.slice(1));
+let fpsAvg = 60;
+
+// ---- the settings menu: full screen, a page per group (and Keys), rows built from the tables above ----
+let setPage = 'Audio', rebinding = null;
+const settingsEl = () => document.getElementById('settings');
+function settingsOpen() { const el = settingsEl(); return !!el && !el.classList.contains('hidden'); }
+function openSettings() { Sound.init(); buildSettings(); settingsEl().classList.remove('hidden'); }
+function closeSettings() { rebinding = null; settingsEl().classList.add('hidden'); }
+const settingValue = s => (s.get ? s.get() : SET[s.id]);
+function setSetting(s, v) { if (s.set) s.set(v); else { SET[s.id] = v; saveSettings(); } if (s.apply) s.apply(v); }
+function mkEl(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function buildSettings() {
+  const nav = document.getElementById('setnav'), body = document.getElementById('setbody');
+  if (!nav || !body) return;
+  const pages = [...new Set(SETTINGS.map(s => s.group)), 'Keys'];
+  nav.innerHTML = '';
+  for (const p of pages) {
+    const b = mkEl('button', p === setPage ? 'on' : '', p); b.type = 'button';
+    b.onclick = () => { setPage = p; rebinding = null; buildSettings(); };
+    nav.append(b);
+  }
+  const top = body.scrollTop;
+  body.innerHTML = '';
+  body.append(mkEl('h2', 'setpagettl', setPage));
+  const row = (label, desc, hint) => {
+    const r = mkEl('div', 'setrow'), t = mkEl('div', 'setlbl');
+    t.innerHTML = `<b>${escapeHtml(label)}${hint ? ' ' + hint : ''}</b>${desc ? `<small>${escapeHtml(desc)}</small>` : ''}`;
+    r.append(t); body.append(r); return r;
+  };
+  if (setPage === 'Keys') {
+    body.append(mkEl('p', 'setintro', 'Click a key, then press the new one. A key already in use swaps with it. Esc cancels. The arrow keys always drive as well.'));
+    for (const [a, label] of KEYBINDS) {
+      const r = row(label), b = mkEl('button', 'setkey' + (rebinding && rebinding[0] === a ? ' wait' : ''), rebinding && rebinding[0] === a ? 'Press a key…' : keyLabel(SET.keys[a]));
+      b.type = 'button'; b.onclick = () => { rebinding = [a]; buildSettings(); };
+      r.append(b);
+    }
+  } else for (const s of SETTINGS) {
+    if (s.group !== setPage) continue;
+    const r = row(s.label, s.desc, s.key ? `<kbd>${escapeHtml(keyLabel(SET.keys[s.key]))}</kbd>` : s.hint || ''), val = settingValue(s);
+    if (s.type === 'toggle') {
+      const b = mkEl('button', 'settoggle' + (val ? ' on' : ''), val ? 'On' : 'Off'); b.type = 'button';
+      b.onclick = () => { setSetting(s, !settingValue(s)); buildSettings(); };
+      r.append(b);
+    } else if (s.type === 'range') {
+      const w = mkEl('span', 'setrange'), inp = mkEl('input'), out = mkEl('output', null, s.fmt(val));
+      Object.assign(inp, { type: 'range', min: s.min, max: s.max, step: s.step, value: val });
+      inp.oninput = () => { const v = Number(inp.value); setSetting(s, v); out.textContent = s.fmt(v); };
+      w.append(inp, out); r.append(w);
+    } else if (s.type === 'select') {
+      const seg = mkEl('span', 'setseg');
+      for (const [v, lab] of s.options) {
+        const b = mkEl('button', v === val ? 'on' : '', lab); b.type = 'button';
+        b.onclick = () => { setSetting(s, v); buildSettings(); };
+        seg.append(b);
+      }
+      r.append(seg);
+    }
+  }
+  body.scrollTop = top;
+}
+function resetSettingsPage() {
+  if (setPage === 'Keys') { for (const [a, , k] of KEYBINDS) SET.keys[a] = k; saveSettings(); }
+  else for (const s of SETTINGS) if (s.group === setPage) setSetting(s, s.def);
+  buildSettings();
+}
+document.getElementById('setclose').addEventListener('click', closeSettings);
+document.getElementById('setreset').addEventListener('click', resetSettingsPage);
+document.getElementById('homesettings').addEventListener('click', openSettings);
+document.getElementById('menusettings').addEventListener('click', openSettings);
+// capture phase, ahead of every other key handler: while a key is being rebound it takes the next key press;
+// otherwise Esc closes the settings (back to whatever was under them)
+addEventListener('keydown', e => {
+  if (!settingsOpen()) return;
+  if (rebinding) {
+    e.preventDefault(); e.stopImmediatePropagation();
+    const k = e.key.toLowerCase(), [a] = rebinding;
+    if (k !== 'escape' && k !== 'enter') {
+      const old = SET.keys[a];
+      for (const [b] of KEYBINDS) if (b !== a && SET.keys[b] === k) SET.keys[b] = old;   // taken: the two swap
+      SET.keys[a] = k; saveSettings();
+    }
+    rebinding = null; buildSettings();
+    return;
+  }
+  if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeSettings(); }
+  else if (e.key === 'Tab') e.preventDefault();   // no scoreboard behind the settings
+}, true);
+
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 let W = 0, H = 0, DPR = 1;
 function resize() {
-  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  DPR = Math.min(window.devicePixelRatio || 1, Number(SET.resCap) || 2);
   W = innerWidth; H = innerHeight;
   canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
   canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
@@ -132,10 +297,28 @@ addEventListener('resize', resize);
 
 const keys = new Set();
 const mouse = { x: innerWidth / 2, y: innerHeight / 2, down: false };
-let autofire = false;
+let armorView = false;   // F held: the armour and components x-ray on your tank (drawArmorXray)
 let state = 'menu'; // menu | play | dead (on the battle map choosing where to deploy: knocked out, or just joined)
 let devMode = false;
 let rosterMismatch = false;   // server and page disagree on the vehicle list (see the welcome message)
+// Map rotation: the map is fixed when the page loads, so when the server moves to another map the page reloads.
+// If you were in the battle, rejoin is set across the reload and you go straight back to the deploy map.
+let rejoin = false, reloading = false;
+try { rejoin = sessionStorage.getItem('zitadelle.rejoin') === '1'; sessionStorage.removeItem('zitadelle.rejoin'); } catch (e) { /* ignore */ }
+function reloadForMap() {
+  if (reloading) return;
+  reloading = true;
+  try {
+    if (state !== 'menu') sessionStorage.setItem('zitadelle.rejoin', '1');
+    sessionStorage.setItem('zitadelle.mapReload', String(Date.now()));
+  } catch (e) { /* ignore */ }
+  setStatus('Moving to the next battle…');
+  location.reload();
+}
+// reloaded for a new map moments ago and it still doesn't match: something else is wrong, don't loop
+function reloadedRecently() {
+  try { return Date.now() - Number(sessionStorage.getItem('zitadelle.mapReload') || 0) < 15000; } catch (e) { return true; }
+}
 // Zoom: the scroll wheel zooms in (never out past the normal view). Shift toggles the gunner's sight: a
 // magnified view centred on where you were aiming, which pans when the cursor is pushed to the edge.
 const view2 = { zoom: 1, sight: false, sightZoom: 2.5, offX: 0, offY: 0 };
@@ -157,33 +340,35 @@ function setSight(on) {
 }
 
 addEventListener('keydown', e => {
-  if (state !== 'play' || e.target.tagName === 'INPUT') return;
+  if (state !== 'play' || e.target.tagName === 'INPUT' || escOpen()) return;
   const k = e.key.toLowerCase();
   keys.add(k);                                   // driving keeps working with the leaderboard up
   if (k.startsWith('arrow') || k === ' ') e.preventDefault();
   if (showBoard) return;                         // ...but nothing else does
-  if (k === 'f' && !e.repeat) { autofire = !autofire; bigMessage(autofire ? 'Autofire ON' : 'Autofire OFF', 1.2); }
-  if (k === 'm' && !e.repeat) { Sound.toggle(); bigMessage(Sound.muted ? 'Sound OFF' : 'Sound ON', 1.2); }
+  if (isKey(k, 'xray')) { if (SET.xrayMode !== 'toggle') armorView = true; else if (!e.repeat) armorView = !armorView; }
+  if (isKey(k, 'mute') && !e.repeat) { Sound.toggle(); SET.sound = !Sound.muted; saveSettings(); bigMessage(Sound.muted ? 'Sound OFF' : 'Sound ON', 1.2); }
   if (SIGHT_ENABLED && k === 'shift' && !e.repeat) setSight(!view2.sight);
-  if (k === 't' && !e.repeat) switchSides();
-  if (k === '1' && !e.repeat) setAmmo('ap');
-  if (k === '2' && !e.repeat) setAmmo('apcr');
+  if (isKey(k, 'switch') && !e.repeat) switchSides();
+  if (k === 'r' && !e.repeat && you && you.alive && window.ZARMOR && ZARMOR.REPAIR_KIT.enabled) send({ t: 'kit' });
+  if (isKey(k, 'ap') && !e.repeat) setAmmo('ap');
+  if (isKey(k, 'apcr') && !e.repeat) setAmmo('apcr');
   // minimap size: + / - (main keyboard or numpad)
   if (k === '+' || k === '=') setMinimapScale(minimapScale * 1.15);
   if (k === '-' || k === '_') setMinimapScale(minimapScale / 1.15);
 });
 addEventListener('keyup', e => {
   keys.delete(e.key.toLowerCase());
-  if (e.key.toLowerCase() === 'q' && markWheel) {
+  if (isKey(e.key.toLowerCase(), 'xray') && SET.xrayMode !== 'toggle') armorView = false;
+  if (isKey(e.key.toLowerCase(), 'mark') && markWheel) {
     if (markWheel.sel != null) send({ t: 'mark', x: Math.round(markWheel.wx), y: Math.round(markWheel.wy), c: markWheel.sel });
     markWheel = null;
   }
 });
 addEventListener('keydown', e => {
-  if (e.key.toLowerCase() !== 'q' || e.repeat || state !== 'play' || showBoard || e.target.tagName === 'INPUT' || !myTank()) return;
+  if (!isKey(e.key.toLowerCase(), 'mark') || e.repeat || state !== 'play' || escOpen() || showBoard || e.target.tagName === 'INPUT' || !myTank()) return;
   markWheel = { sx: mouse.x, sy: mouse.y, wx: cam.x + (mouse.x - W / 2) / cam.scale, wy: cam.y + (mouse.y - H / 2) / cam.scale, sel: null };
 });
-addEventListener('blur', () => { keys.clear(); mouse.down = mouse.rdown = false; });
+addEventListener('blur', () => { keys.clear(); mouse.down = mouse.rdown = false; armorView = false; });
 canvas.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
 canvas.addEventListener('mousedown', e => {
   if (showBoard) return;
@@ -213,6 +398,10 @@ canvas.addEventListener('wheel', e => {
 const Sound = (() => {
   let ac = null, noise = null, master = null, verbIn = null, budget = 0, engine = null;
   const api = { muted: false };
+  // muffling while the battle menu or settings are up: everything through a steep low-pass, and quieter
+  const MUFFLE_HZ = 300, MUFFLE_GAIN = 0.5;
+  let muffleLp = null, muffleG = null, muffled = false;
+  const level = () => (api.muted ? 0 : 0.85 * SET.master * SET.effects);
   const curve = (() => { const n = 1024, c = new Float32Array(n); for (let i = 0; i < n; i++) { const x = i / (n - 1) * 2 - 1; c[i] = Math.tanh(x * 3.2); } return c; })();
 
   function impulse(secs, decay) {
@@ -233,7 +422,10 @@ const Sound = (() => {
       const comp = ac.createDynamicsCompressor();
       comp.threshold.value = -16; comp.knee.value = 10; comp.ratio.value = 5; comp.attack.value = 0.002; comp.release.value = 0.3;
       comp.connect(ac.destination);
-      master = ac.createGain(); master.gain.value = api.muted ? 0 : 0.85; master.connect(comp);
+      master = ac.createGain(); master.gain.value = level();
+      muffleLp = ac.createBiquadFilter(); muffleLp.type = 'lowpass'; muffleLp.Q.value = 0.9; muffleLp.frequency.value = muffled ? MUFFLE_HZ : 20000;
+      muffleG = ac.createGain(); muffleG.gain.value = muffled ? MUFFLE_GAIN : 1;
+      master.connect(muffleLp); muffleLp.connect(muffleG); muffleG.connect(comp);
       const verb = ac.createConvolver(); verb.buffer = impulse(3.4, 2.6);
       verbIn = ac.createGain(); verbIn.gain.value = 0.55; verbIn.connect(verb); verb.connect(master);
       const len = ac.sampleRate * 2;
@@ -244,10 +436,20 @@ const Sound = (() => {
   };
   api.toggle = () => {
     api.muted = !api.muted;
-    if (master) master.gain.setTargetAtTime(api.muted ? 0 : 0.85, ac.currentTime, 0.05);
+    api.levels();
     Music.setMuted(api.muted);
   };
   api.tick = () => { budget = 0; };
+  api.levels = () => { if (master) master.gain.setTargetAtTime(level(), ac.currentTime, 0.05); };
+  api.muffle = on => {
+    if (on === muffled) return;
+    muffled = on; Music.duck(on);
+    if (!muffleLp) return;
+    const t = ac.currentTime;
+    muffleLp.frequency.cancelScheduledValues(t); muffleG.gain.cancelScheduledValues(t);
+    muffleLp.frequency.setTargetAtTime(on ? MUFFLE_HZ : 20000, t, on ? 0.07 : 0.18);
+    muffleG.gain.setTargetAtTime(on ? MUFFLE_GAIN : 1, t, 0.1);
+  };
 
   // ---- coalition hum (nation info screen): a low, slowly breathing drone, different for each side.
   // Axis: dark and ominous, detuned sawtooths on a low E with its fifth and a faint minor third through a
@@ -338,60 +540,325 @@ const Sound = (() => {
     s.start(t); s.stop(t + atk + dec + 0.05);
   }
 
+  // ---- gunfire ----
+  // Built the way real shots sound, not from tones: no pitch sweeps anywhere. Each shot is baked once into a
+  // small buffer (a few variants per gun, so repeats differ) and played back through a gain, a pan and the reverb.
+  //   blast    the muzzle pressure wave: a Friedlander pulse (sharp rise, decay, then a negative phase) whose
+  //            length grows with calibre, which is what makes a 152mm a deep WHUMP and a 20mm a dry crack
+  //   gas      the propellant gas venting: noise that starts bright and darkens as it decays
+  //   thump    low pressure you feel: noise filtered to the bottom octaves, longer on bigger guns
+  //   crack    a high-velocity gun's supersonic bow shock: a sub-millisecond N-wave on top of the blast
+  //   brake    a muzzle brake throws the blast sideways: harsher, louder, a second sharp report
+  //   ground   the blast reflected off the ground a few milliseconds later
+  // Far away the air eats the highs and the shock front spreads out, so a distant shot is a dull, rounded
+  // thud, and the terrain sends it back as a train of rolling echoes. Three distance bands are baked:
+  // near (sharp, full), mid (rounded, a few echoes) and far (a low boom rolling round the countryside).
+  // Separately, a supersonic shell passing near you snaps overhead before its gun's report arrives.
+  const shotCache = new Map();
+  function lcg(seed) { let r = (seed * 2654435761) >>> 0 || 1; return () => ((r = (Math.imul(r, 1664525) + 1013904223) >>> 0) / 4294967296); }
+  const pole = (fc, sr) => 1 - Math.exp(-2 * Math.PI * Math.min(fc, sr * 0.45) / sr);
+  // Machine guns, each with its own voice (keyed by the MG type in armor.js MGS). The calibre comes from the gun;
+  // on top: gas = how long the blast breathes, bright = how bright it is, body = two resonances [Hz] that colour
+  // it (barrel, jacket, mount), mix = how strongly.
+  const MG_TONE = {
+    mg34:    { gas: 0.75, bright: 1.25, body: [520, 2300], mix: 0.35 },   // fast, crisp crack
+    besa:    { gas: 0.8,  bright: 0.95, body: [520, 1700], mix: 0.75 },    // heavy air-cooled barrel: boxy, duller
+    dt:      { gas: 1.35, bright: 0.78, body: [250, 900],  mix: 0.55 },    // 7.62x54R: deeper, thuddier
+    m1919:   { gas: 1.0,  bright: 1.0,  body: [450, 1900], mix: 0.55 },   // .30-06: mid-weight with a slight ring
+    breda38: { gas: 0.85, bright: 1.35, body: [640, 2700], mix: 0.4 },    // thin and bright
+    dshk:    { gas: 1.35, bright: 0.8,  body: [190, 820],  mix: 0.6 },    // 12.7mm: deep heavy thump
+    m2hb:    { gas: 1.55, bright: 0.9,  body: [240, 1050], mix: 0.5 },    // .50 cal: heavy, longer boom
+  };
+  // p = { mm, v (muzzle velocity, ~0.6 howitzer .. 1.8 long AT gun), brake, mg, type (MG type) }; band 0 near, 1 mid, 2 far
+  function synthShot(p, band, variant) {
+    // the far bands have nothing much above 1.5 kHz / 500 Hz left in them, so they're baked at a lower rate
+    const sr = [ac.sampleRate, 24000, 12000][band], rnd = lcg(Math.round(p.mm * 131 + p.v * 977 + (p.brake ? 7 : 0) + band * 50021 + variant * 7919));
+    // every gun model has its own slight signature on top of its calibre (stays the same between its shots)
+    const sig = lcg(Math.round(p.mm * 31 + p.v * 1013 + (p.brake ? 3 : 0) + (p.type ? p.type.length * 101 + p.type.charCodeAt(0) * 13 : 0)));
+    const sigF = 0.85 + 0.3 * sig(), sigT = 0.85 + 0.3 * sig();
+    const mm = p.mm, hv = p.v >= 1.4, lv = p.v < 0.95, xv = p.v >= 1.6;              // xv: the very long, very fast guns
+    // How much the big-gun traits below come through: none for small guns, fully from about 120mm
+    const heavy = clamp((mm - 60) / 60, 0, 1);
+    const smear = [1, 2.6, 5.5][band];
+    const td = (0.00022 + mm * 0.000046) * smear * (lv ? 1.35 : 1);               // blast positive phase (s)
+    const mgT = p.mg ? MG_TONE[p.type] || { gas: 1, bright: 1, body: [420, 1800], mix: 0.45 } : null;
+    const tauGas = (0.022 + mm * 0.00105) * (lv ? 1.6 + 0.9 * heavy : xv ? 0.65 : hv ? 0.85 : 1) * (p.brake ? 0.8 : 1) * sigT * (mgT ? mgT.gas : 1);
+    const tauLow = (0.035 + mm * 0.0013) * (lv ? 1.4 : 1) * [1, 1.3, 1.7][band];
+    const gasHi = Math.min([16000, 2600, 900][band], ((p.brake ? 9500 : 6500) - mm * 14) * (mgT ? mgT.bright : 1)) * sigF;
+    const gasLo = clamp(2600 - mm * 16, 160, 2400) * sigF * [1, 0.6, 0.4][band] * (mgT ? mgT.bright : 1);
+    const lowFc = clamp(55 + 1400 / Math.sqrt(mm), 70, 520) * [1, 0.8, 0.7][band];
+    const echoes = band === 0 ? [] : Array.from({ length: band === 1 ? 3 : 6 }, (_, k) => 0.12 + (k + rnd()) * (band === 1 ? 0.28 : 0.3)).sort((a, b) => a - b);
+    const len = Math.ceil(sr * (Math.min(1.6, 0.18 + 6 * Math.max(tauGas, tauLow)) + (echoes.length ? echoes[echoes.length - 1] + 0.6 : 0)));
+    const dry = new Float32Array(len);
+    const big = Math.pow(mm / 75, 0.35);
+    // blast (with a ground reflection), and the brake's second report
+    const pulse = (at, amp, tdx) => {
+      const i0 = Math.floor(at * sr), n = Math.min(len - i0, Math.ceil(tdx * 7 * sr));
+      for (let i = 0; i < n; i++) { const t = i / sr, rise = Math.min(1, t / (tdx * riseK + 0.00003)); dry[i0 + i] += amp * rise * (1 - t / tdx) * Math.exp(-1.7 * t / tdx); }
+    };
+    // a howitzer's slow propellant pushes the front up softly: a WHOOMP rather than a BANG
+    const riseK = lv ? 0.04 + 0.25 * heavy : 0.04;
+    pulse(0, 1.0 * big * (p.brake ? 1.3 : 1), td * (p.brake ? 0.85 : 1));
+    if (band === 0) pulse(0.003 + rnd() * 0.007, 0.45 * big, td * 1.6);                      // off the ground
+    // supersonic crack: an N-wave riding on the front (only close by; it doesn't carry)
+    if (hv && band === 0) { const n = Math.ceil(0.00035 * sr); for (let i = 0; i < n; i++) dry[i] += (xv ? 1.5 : 0.9) * (1 - 2 * i / n); }
+    // Secondary flash: on big guns the unburnt propellant leaving the muzzle ignites in the air a few tens of
+    // milliseconds later, a second boom on the first: "ba-BOOM". Its delay and weight belong to the gun model.
+    if (mm >= 100 || (mm >= 85 && hv)) {
+      const delay = 0.016 + 0.04 * sig(), w = (0.45 + 0.35 * sig()) * (0.6 + 0.4 * heavy);
+      pulse(delay, w * big, td * (1.3 + 0.6 * sig()));
+    }
+    // A muzzle brake throws the blast out sideways, toward you: the report is harder and brighter. That's a
+    // short bright crack fused onto the front of the one blast (noise, so it can't comb against the pulse the
+    // way a second, sub-millisecond copy of it would).
+    if (p.brake && band < 2) {
+      const n = Math.ceil(0.012 * sr), amp = (band ? 0.2 : 0.45) * big;
+      let lp = 0;
+      for (let i = 0; i < n && i < len; i++) { const w = rnd() * 2 - 1; lp += (w - lp) * 0.12; dry[i] += (w - lp) * amp * Math.exp(-i / (0.0025 * sr)); }
+    }
+    // gas and thump: shaped noise through time-varying low-passes (two poles each)
+    let a1 = 0, a2 = 0, b1 = 0, b2 = 0;
+    const nGas = Math.min(len, Math.ceil(sr * tauGas * 7)), nLow = Math.min(len, Math.ceil(sr * tauLow * 7));
+    // envelopes and the gas filter's sweep step every 16 samples (a third of a millisecond): far cheaper than
+    // per sample, and inaudible
+    const kLow = pole(lowFc, sr), STEP = 16, gasAmp = 1.6 * (band ? 0.7 : 1), lowAmp = 5.5 * big;
+    let k = 0, eGas = 0, eLow = 0;
+    for (let i = 0, n = Math.max(nGas, nLow); i < n; i++) {
+      if (i % STEP === 0) {
+        const t = i / sr;
+        k = pole(gasLo + (gasHi - gasLo) * Math.exp(-t / (tauGas * 0.35)), sr);
+        eGas = i < nGas ? gasAmp * (1 - Math.exp(-t / 0.0006)) * Math.exp(-t / tauGas) : 0;
+        eLow = i < nLow ? lowAmp * (1 - Math.exp(-t / (0.002 * smear))) * Math.exp(-t / tauLow) : 0;
+      }
+      const w = rnd() * 2 - 1;
+      a1 += (w - a1) * k; a2 += (a1 - a2) * k; b1 += (w - b1) * kLow; b2 += (b1 - b2) * kLow;
+      dry[i] += a2 * eGas + b2 * eLow;
+    }
+    // Each gun's body: two resonances, at frequencies of its own (lower on bigger guns), colour the blast and
+    // gas. This is most of what tells one big gun from another of the same calibre.
+    if (band < 2 && (heavy > 0 || mgT)) {
+      const sc = Math.pow(75 / mm, 0.4), mix = (mgT ? mgT.mix : 0.35 + 0.65 * heavy) * (band ? 0.6 : 1);
+      const freqs = mgT ? [[mgT.body[0], 4], [mgT.body[1], 5]] : [[(140 + 300 * sig()) * sc, 4 + 3 * sig()], [(650 + 1300 * sig()) * sc, 5 + 4 * sig()]];
+      const res = freqs.map(([fr, q]) => {
+        const w0 = 2 * Math.PI * Math.min(fr, sr * 0.4) / sr, al = Math.sin(w0) / (2 * q), a0 = 1 + al;
+        return { b0: al / a0, b2: -al / a0, a1: -2 * Math.cos(w0) / a0, a2: (1 - al) / a0, x1: 0, x2: 0, y1: 0, y2: 0 };
+      });
+      for (let i = 0; i < len; i++) {
+        const x = dry[i]; let add = 0;
+        for (const r of res) { const y = r.b0 * x + r.b2 * r.x2 - r.a1 * r.y1 - r.a2 * r.y2; r.x2 = r.x1; r.x1 = x; r.y2 = r.y1; r.y1 = y; add += y; }
+        dry[i] = x + add * mix * 2.2;
+      }
+    }
+    // the air: far away the highs are gone and the front is rounded
+    if (band) { const k = pole([0, 1500, 520][band], sr); let c1 = 0, c2 = 0; for (let i = 0; i < len; i++) { c1 += (dry[i] - c1) * k; c2 += (c1 - c2) * k; dry[i] = c2 * 1.4; } }
+    // rolling echoes off tree lines, villages and ridges: duller and more spread out each time
+    const out = Float32Array.from(dry);
+    echoes.forEach((d, k) => {
+      const at = Math.floor(d * sr), g = (band === 1 ? 0.42 : 0.55) * Math.pow(0.78, k) * (0.7 + 0.6 * rnd()), kk = pole(380 + 500 * rnd(), sr);
+      let c1 = 0, c2 = 0;
+      for (let i = 0; at + i < len; i++) { c1 += (dry[i] - c1) * kk; c2 += (c1 - c2) * kk; out[at + i] += c2 * g * 1.6; }
+    });
+    // ears and microphones clip on a gunshot: a soft saturation gives it weight, then normalise
+    let peak = 0; for (let i = 0; i < len; i++) peak = Math.max(peak, Math.abs(out[i]));
+    const drive = [2.2, 1.5, 1.2][band] * (p.brake ? 1.1 : 1), norm = 1 / Math.tanh(drive);
+    const buf = ac.createBuffer(1, len, sr), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.tanh(drive * out[i] / (peak || 1)) * norm * 0.92;
+    return buf;
+  }
+  const VARIANTS = [4, 3, 3];   // per band: a few takes of each gun, so repeats differ
+  function shotBuffer(p, band, i = Math.floor(Math.random() * VARIANTS[band])) {
+    const key = `${p.mm}|${p.v.toFixed(2)}|${p.brake ? 1 : 0}|${p.type || ''}|${band}`;
+    let list = shotCache.get(key);
+    if (!list) { list = []; shotCache.set(key, list); }
+    return list[i] || (list[i] = synthShot(p, band, i));
+  }
+  // Baking a take costs a few tens of milliseconds, so the guns in the battle are baked ahead in the background,
+  // one take at a time, rather than on the frame the first shot is heard.
+  const warmQ = [], warmSeen = new Set();
+  api.prewarm = p => {
+    const id = `${p.mm}|${p.v.toFixed(2)}|${p.brake ? 1 : 0}|${p.type || ''}`;
+    if (warmSeen.has(id)) return;
+    warmSeen.add(id);
+    for (let band = 0; band < 3; band++) for (let i = 0; i < VARIANTS[band]; i++) warmQ.push([p, band, i]);
+  };
+  setInterval(() => { if (ac && warmQ.length) { const [p, band, i] = warmQ.shift(); shotBuffer(p, band, i); } }, 60);
+  // A supersonic shell passing close: its shock wave is an N-wave, a sharp dry CRACK (a jump up, a straight fall,
+  // a jump back), longer for a bigger shell. No hiss after it; only a faint, low rush of displaced air. (An earlier
+  // version had a long hissing tail, which with the gun's boom behind it came across as a sneeze.)
+  const crackCache = new Map();
+  function crackBuffer(big) {
+    const key = big ? 1 : 0;
+    if (crackCache.has(key)) return crackCache.get(key);
+    const sr = ac.sampleRate, len = Math.ceil(sr * 0.12), d = new Float32Array(len), rnd = lcg(4242 + key);
+    const nw = Math.ceil((big ? 0.0012 : 0.0004) * sr);                       // N-wave length: bigger shell, longer
+    for (let i = 0; i < nw; i++) d[i] = 1 - 2 * i / nw;
+    // a couple of milliseconds of bright edge as the shock passes (high-passed, gone almost at once)
+    let lp = 0;
+    for (let i = 0; i < Math.ceil(0.004 * sr); i++) { const w = rnd() * 2 - 1; lp += (w - lp) * 0.2; d[i] += (w - lp) * 0.35 * Math.exp(-i / (0.0008 * sr)); }
+    // the air shoved aside by a big shell: low and soft
+    if (big) { let a = 0, b = 0; const k = pole(220, sr); for (let i = 0; i < len; i++) { const w = rnd() * 2 - 1; a += (w - a) * k; b += (a - b) * k; d[i] += b * 1.2 * Math.min(1, i / (0.004 * sr)) * Math.exp(-i / (0.025 * sr)); } }
+    const buf = ac.createBuffer(1, len, sr); buf.getChannelData(0).set(d.map(x => Math.tanh(1.3 * x) * 0.85));
+    crackCache.set(key, buf);
+    return buf;
+  }
+  // own gun: the breech slamming back and the spent case ringing on the turret floor (struck metal: decaying
+  // inharmonic partials, no sweeps)
+  let breechBuf = null;
+  function breechBuffer() {
+    if (breechBuf) return breechBuf;
+    const sr = ac.sampleRate, len = Math.ceil(sr * 1.0), d = new Float32Array(len), rnd = lcg(77);
+    const strike = (at, amp, modes, decay, noiseAmt) => {
+      const i0 = Math.floor(at * sr);
+      for (const [fr, a] of modes) { const ph = rnd() * 6.28; for (let i = 0; i0 + i < len; i++) { const t = i / sr, e = Math.exp(-t / decay); if (e < 0.001) break; d[i0 + i] += amp * a * e * Math.sin(ph + 6.2832 * fr * t); } }
+      let c = 0; for (let i = 0; i < 0.012 * sr && i0 + i < len; i++) { c += ((rnd() * 2 - 1) - c) * 0.35; d[i0 + i] += c * noiseAmt * Math.exp(-i / (0.003 * sr)); }
+    };
+    strike(0.10, 0.5, [[180, 1], [413, 0.5], [731, 0.3]], 0.07, 0.9);                      // breech block back
+    strike(0.42, 0.22, [[1380, 1], [2970, 0.6], [4630, 0.35]], 0.11, 0.4);                 // case hits the floor
+    strike(0.55, 0.12, [[1420, 1], [3050, 0.5]], 0.08, 0.25);                              // and bounces
+    breechBuf = ac.createBuffer(1, len, sr); breechBuf.getChannelData(0).set(d);
+    return breechBuf;
+  }
+  // ---- loading the main gun (your own; heard inside the turret) ----
+  // Heavy, greased steel moving against steel: it doesn't ring, it clunks. So every sound here is a short burst
+  // of filtered noise (a dull body thud, a bright contact click), with at most a very brief, heavily damped
+  // metallic edge. A gun: the round slides out of the rack, it's rammed home ("shunk", then the case rim seats),
+  // and the breech block slams shut (CHUNK-clack) with the firing mechanism cocking just after. A magazine gun:
+  // the empty magazine unlatched and pulled, a full one seated, the cocking handle racked. Bigger guns are slower
+  // and lower. The buffer is laid out so the breech closes (or the magazine seats) LOAD_LEAD seconds in.
+  const loadCache = new Map();
+  const loadLead = (mm, clip) => (clip ? 1.05 : clamp(0.5 + mm * 0.004, 0.62, 1.15));
+  function loadBuffer(mm, clip) {
+    const key = (clip ? 'c' : 'g') + Math.round(mm / 10);
+    if (loadCache.has(key)) return loadCache.get(key);
+    const sr = ac.sampleRate, lead = loadLead(mm, clip), len = Math.ceil(sr * (lead + (clip ? 0.6 : 0.35))), d = new Float32Array(len), rnd = lcg(Math.round(mm * 17) + (clip ? 5 : 0));
+    const heavy = clamp((mm - 20) / 130, 0, 1), low = 1 - 0.4 * heavy;
+    // noise through a band (two one-pole low-passes subtracted), under an envelope: attack, then decay
+    const burst = (at, amp, fLo, fHi, atk, dec) => {
+      const i0 = Math.max(0, Math.floor(at * sr)), n = Math.min(len - i0, Math.ceil((atk + dec * 6) * sr));
+      const kh = pole(fHi, sr), kl = pole(fLo, sr); let h1 = 0, h2 = 0, l1 = 0, l2 = 0;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr, w = rnd() * 2 - 1;
+        h1 += (w - h1) * kh; h2 += (h1 - h2) * kh; l1 += (w - l1) * kl; l2 += (l1 - l2) * kl;
+        d[i0 + i] += (h2 - l2) * amp * Math.min(1, t / atk) * Math.exp(-Math.max(0, t - atk) / dec);
+      }
+    };
+    // a dead metal edge: a couple of partials that die within a few tens of milliseconds
+    const edge = (at, amp, f0, dec) => {
+      const i0 = Math.floor(at * sr);
+      for (const [r, a] of [[1, 1], [1.41, 0.7], [2.03, 0.45], [2.76, 0.25]]) {
+        const fr = f0 * r * (0.97 + 0.06 * rnd()), ph = rnd() * 6.28;
+        for (let i = 0; i0 + i < len; i++) { const t = i / sr, e = Math.exp(-t / dec); if (e < 0.003) break; d[i0 + i] += amp * a * e * Math.sin(ph + 6.2832 * fr * t); }
+      }
+    };
+    // an impact: the body thud (heavy steel: deep and solid), the contact click, and the metal's clang, short
+    // enough to stay a clank rather than a bell
+    const hit = (at, amp, body, click, edgeF, edgeDec) => {
+      burst(at, amp * 2.8, 20, body * 0.32, 0.003, 0.045 + 0.025 * heavy);   // thud: very deep
+      burst(at, amp * 2.0, 15, 75, 0.004, 0.07 + 0.03 * heavy);              // sub punch under it
+      burst(at, amp * 0.5, click * 0.25, click * 0.5, 0.0005, 0.006);        // click, dark
+      if (edgeF) edge(at, amp * 0.4, edgeF * 0.35, edgeDec * 2.6);
+    };
+    // a slide: steady-ish friction for dur seconds
+    const slide = (at, dur, amp, fLo, fHi) => burst(at, amp, fLo * 0.45, fHi * 0.45, dur * 0.35, dur * 0.25);
+    if (clip) {
+      // A magazine change: the empty box out and down, a full one in, the gun cocked. The magazine seats at
+      // `lead` (when you're ready); the racking follows right after.
+      const t0 = lead - 0.95;
+      hit(t0, 0.35, 1400, 6000, 3200, 0.006);                                 // release catch: click
+      slide(t0 + 0.02, 0.07, 0.25, 1200, 4000);                               // empty magazine pulled out
+      // dropped: an empty steel box lands hollow on the floor plates and bounces twice
+      hit(t0 + 0.12, 0.5, 520, 3500, 760, 0.03);
+      hit(t0 + 0.12 + 0.085, 0.24, 560, 3500, 820, 0.022);
+      hit(t0 + 0.12 + 0.14, 0.1, 600, 3500, 860, 0.015);
+      // the full one lifted from the rack: its rounds shift and rattle inside
+      for (let k = 0; k < 7; k++) { const at = lead - 0.48 + k * 0.022 + rnd() * 0.015; burst(at, 0.08 + 0.08 * rnd(), 2500, 7500, 0.0003, 0.004); }
+      slide(lead - 0.13, 0.1, 0.32, 900, 3600);                              // slid into the feed
+      hit(lead, 0.85, 650, 4500, 1700, 0.012);                                // seated: CLACK
+      hit(lead + 0.016, 0.4, 1500, 7000, 3600, 0.005);                        // the latch snaps over
+      slide(lead + 0.13, 0.1, 0.3, 1400, 5200);                               // cocking handle hauled back on its spring
+      hit(lead + 0.24, 0.45, 600, 4000, 1400, 0.01);                          // hits the stop
+      hit(lead + 0.33, 0.95, 480, 5000, 1250, 0.014);                         // let go: the bolt slams home
+      hit(lead + 0.335, 0.3, 1600, 7500, 3300, 0.004);                        // and locks
+    } else {
+      const tRam = lead - 0.26 - 0.1 * heavy;
+      slide(0.02, 0.14 + 0.06 * heavy, 0.12, 900 * low, 3500 * low);           // round out of the rack
+      hit(0.12 + 0.05 * heavy, 0.18, 700 * low, 4000, 2600 * low, 0.01);     // brass taps the guard
+      slide(tRam, 0.14 + 0.06 * heavy, 0.45, 500 * low, 2600 * low);          // rammed: shunk
+      hit(tRam + 0.16 + 0.06 * heavy, 0.55, 380 * low, 2800 * low, 900 * low, 0.014);   // case rim seats
+      hit(lead, 1.0, 320 * low, 3200, 650 * low, 0.02 + 0.01 * heavy);        // breech block: CHUNK
+      hit(lead + 0.012, 0.55, 900 * low, 6000, 2100, 0.008);                  // its latch: clack
+      hit(lead + 0.09 + 0.03 * heavy, 0.25, 1200, 7000, 3000, 0.006);         // firing pin cocks: tick
+    }
+    // inside a steel box: two very short reflections thicken it
+    const out = Float32Array.from(d);
+    for (const [ms, g] of [[2.7, 0.3], [6.1, 0.15]]) { const o = Math.floor(ms / 1000 * sr); for (let i = o; i < len; i++) out[i] += d[i - o] * g; }
+    let pk = 0; for (const x of out) pk = Math.max(pk, Math.abs(x));
+    const buf = ac.createBuffer(1, len, sr); buf.getChannelData(0).set(out.map(x => Math.tanh(1.2 * x / (pk || 1)) * 0.75));
+    const r = { buf, lead }; loadCache.set(key, r);
+    return r;
+  }
+  // play the loading of your gun so its breech closes `inSecs` from now (if that's less than the sequence's
+  // lead-in, it starts part way through); slamOnly: just the closing, for a reload too quick to hear the rest
+  api.load = (mm, clip, inSecs, slamOnly) => {
+    if (!ac || api.muted) return;
+    const { buf, lead } = loadBuffer(mm || 75, !!clip);
+    const from = slamOnly ? Math.max(0, lead - 0.03) : Math.max(0, lead - inSecs);
+    const src = ac.createBufferSource(), g = ac.createGain();
+    src.buffer = buf; g.gain.value = 0.38; src.connect(g); g.connect(master);
+    const wet = ac.createGain(); wet.gain.value = 0.08; g.connect(wet); wet.connect(verbIn);
+    src.start(ac.currentTime + Math.max(0, inSecs - (lead - from)), from);
+  };
+  api.loadLead = loadLead;
+  // the repair kit: a wrench ratcheting a few quick turns, a couple of solid knocks, and a heavy clank as the
+  // last part goes home (the same dead, heavy metal as the loading sounds)
+  let kitBuf = null;
+  api.kit = () => {
+    if (!ac || api.muted) return;
+    if (!kitBuf) {
+      const sr = ac.sampleRate, len = Math.ceil(sr * 1.0), d = new Float32Array(len), rnd = lcg(909);
+      const burst = (at, amp, fLo, fHi, atk, dec) => {
+        const i0 = Math.floor(at * sr), n = Math.min(len - i0, Math.ceil((atk + dec * 6) * sr)), kh = pole(fHi, sr), kl = pole(fLo, sr);
+        let h1 = 0, h2 = 0, l1 = 0, l2 = 0;
+        for (let i = 0; i < n; i++) { const t = i / sr, w = rnd() * 2 - 1; h1 += (w - h1) * kh; h2 += (h1 - h2) * kh; l1 += (w - l1) * kl; l2 += (l1 - l2) * kl; d[i0 + i] += (h2 - l2) * amp * Math.min(1, t / atk) * Math.exp(-Math.max(0, t - atk) / dec); }
+      };
+      const edge = (at, amp, f0, dec) => { const i0 = Math.floor(at * sr); for (const [r, a] of [[1, 1], [1.41, 0.7], [2.03, 0.45]]) { const fr = f0 * r, ph = rnd() * 6.28; for (let i = 0; i0 + i < len; i++) { const t = i / sr, e = Math.exp(-t / dec); if (e < 0.003) break; d[i0 + i] += amp * a * e * Math.sin(ph + 6.2832 * fr * t); } } };
+      const hit = (at, amp, body, click, eF, eD) => { burst(at, amp * 2.6, 20, body, 0.003, 0.04); burst(at, amp * 1.8, 15, 75, 0.004, 0.06); burst(at, amp * 0.5, click * 0.25, click * 0.5, 0.0005, 0.006); edge(at, amp * 0.4, eF, eD); };
+      for (let k = 0; k < 7; k++) burst(0.02 + k * 0.045 + rnd() * 0.008, 0.35, 900, 3200, 0.0004, 0.004);   // ratchet
+      hit(0.38, 0.45, 160, 2400, 420, 0.03);
+      hit(0.5, 0.35, 180, 2600, 470, 0.025);
+      hit(0.66, 1.0, 120, 2200, 330, 0.05);                                                                   // home
+      const out = Float32Array.from(d);
+      for (const [ms, g] of [[2.7, 0.3], [6.1, 0.15]]) { const o = Math.floor(ms / 1000 * sr); for (let i = o; i < len; i++) out[i] += d[i - o] * g; }
+      let pk = 0; for (const x of out) pk = Math.max(pk, Math.abs(x));
+      kitBuf = ac.createBuffer(1, len, sr); kitBuf.getChannelData(0).set(out.map(x => Math.tanh(1.2 * x / (pk || 1)) * 0.75));
+    }
+    const src = ac.createBufferSource(), g = ac.createGain(); src.buffer = kitBuf; g.gain.value = 0.42; src.connect(g); g.connect(master); src.start();
+  };
+
+  // p: { mm, v, brake, mg }; vol at the source; dn 0..1 distance; x = { pan, flyby (0..1 how close the shell
+  // passes, or 0), own }
+  function playGun(p, vol, dn, x) {
+    const own = !!x.own, band = own || dn < 0.2 ? 0 : dn < 0.5 ? 1 : 2;
+    const t = ac.currentTime + 0.005 + (own ? 0 : dn * 0.6);           // sound travels: far shots arrive late
+    const out = ac.createGain(); out.gain.value = vol;
+    let node = out;
+    if (ac.createStereoPanner && !own) { const pn = ac.createStereoPanner(); pn.pan.value = clamp(x.pan || 0, -0.85, 0.85); out.connect(pn); node = pn; }
+    node.connect(master);
+    const wet = ac.createGain(); wet.gain.value = 0.22 + 0.75 * dn; node.connect(wet); wet.connect(verbIn);
+    const src = ac.createBufferSource(); src.buffer = shotBuffer(p, band);
+    src.playbackRate.value = 0.97 + Math.random() * 0.06;
+    src.connect(out); src.start(t);
+    if (own && !p.mg) { const b = ac.createBufferSource(), g = ac.createGain(); b.buffer = breechBuffer(); g.gain.value = 0.55; b.connect(g); g.connect(master); b.start(t); }
+    // a shell passing close: its snap arrives well before the gun's report
+    if (x.flyby > 0) {
+      const c = ac.createBufferSource(), g = ac.createGain(); c.buffer = crackBuffer(!p.mg && p.mm >= 60);
+      g.gain.value = 0.42 * x.flyby * (p.mg ? 0.45 : 1); c.playbackRate.value = 0.95 + Math.random() * 0.1;
+      c.connect(g); g.connect(node); c.start(ac.currentTime + 0.005 + dn * 0.6 * 0.3);
+    }
+  }
+
   // ---- sound recipes ----
   const R = {
-    // tank guns; S scales weight with calibre
-    // Each calibre band has its own voice, from bright and short to dark and long:
-    //   20mm autocannon: dry "pak"         37-50mm: thin, ringing bang       75-100mm: full boom, deeper with calibre
-    //   122-152mm: dark, chest-thumping WHUMP with a long echo; little crack (howitzers are slow)
-    // x = { mm: calibre, v: muzzle velocity }; long high-velocity guns (v >= 1.45) add a whip-crack double report.
-    cannon(o, S, own, x = {}) {
-      const mm = x.mm || 75 * Math.pow(S, 1 / 0.55), vel = x.v || 1.2, hv = vel >= 1.45;
-      if (mm <= 25) {
-        nz(o, 'highpass', 3000, 3000, 0, 0.7, 0.001, 0.02);
-        nz(o, 'bandpass', 2400, 1000, 0.04, 1.1, 0.001, 0.05, true);
-        osc(o, 'sine', 320, 140, 0.04, 0.6, 0.001, 0.05);
-        nz(o, 'lowpass', 1200, 600, 0.1, 0.18, 0.01, 0.18, false, 0.02);
-      } else if (mm <= 50) {
-        nz(o, 'highpass', 2600, 2600, 0, 1.0, 0.001, 0.03);                      // crack
-        nz(o, 'bandpass', 1800, 1100, 0.1, 1.0, 0.001, 0.12, true);               // bark
-        osc(o, 'triangle', 620, 560, 0.3, 0.25, 0.001, 0.25);                    // metallic ring
-        osc(o, 'sine', 210, 90, 0.15, 0.9, 0.002, 0.18);                         // small thump
-        nz(o, 'lowpass', 2500, 300, 0.3, 0.9, 0.002, 0.35, true);                 // blast
-        nz(o, 'lowpass', 400, 250, 0.8, 0.35, 0.03, 0.9, false, 0.03);           // short tail
-      } else if (mm < 110) {
-        const w = clamp((mm - 75) / 35, 0, 1);                                  // 75mm → 0, 100mm+ → ~1
-        nz(o, 'highpass', 2400, 2400, 0, 0.8 * (hv ? 1.5 : 1), 0.001, 0.04);   // crack
-        if (hv) nz(o, 'highpass', 3600, 3600, 0, 0.75, 0.001, 0.02, false, 0.014); // whip: second report
-        nz(o, 'lowpass', 6000 - 2500 * w, 140 - 60 * w, 0.45, 1.5, 0.002, 0.8 + 0.4 * w, true); // muzzle blast
-        osc(o, 'sine', 140 - 40 * w, 28, 0.4, 2.1, 0.003, 0.7 + 0.4 * w);       // concussion
-        osc(o, 'triangle', 70, 30, 0.5, 0.9, 0.004, 0.6 + 0.3 * w);
-        nz(o, 'lowpass', 320, 180, 2, 0.65, 0.08, 2.4 + 1.2 * w, false, 0.04);  // rolling thunder
-      } else {
-        nz(o, 'highpass', 2200, 2200, 0, hv ? 1.0 : 0.35, 0.001, 0.03);          // (the long 128mm still cracks)
-        if (hv) nz(o, 'highpass', 3600, 3600, 0, 0.7, 0.001, 0.02, false, 0.014);
-        nz(o, 'lowpass', 1400, 45, 1.0, 2.0, 0.003, 1.4, true);                  // dark muzzle blast
-        osc(o, 'sine', 70, 18, 0.9, 2.6, 0.004, 1.4);                            // chest punch
-        osc(o, 'sine', 42, 16, 1.2, 1.8, 0.008, 1.8);                            // sub-bass push
-        nz(o, 'lowpass', 180, 180, 0, 1.0, 0.01, 0.5);                           // pressure wave
-        nz(o, 'lowpass', 260, 120, 3, 0.9, 0.06, 4.5, false, 0.05);             // long rumble
-        nz(o, 'lowpass', 300, 140, 1.5, 0.6, 0.05, 2.2, false, 0.35);           // echo off the steppe
-        nz(o, 'lowpass', 260, 120, 1.5, 0.35, 0.05, 2.0, false, 0.8);           // and again, further off
-      }
-      if (own) {
-        // breech slamming back, spent case clattering on the turret floor
-        osc(o, 'sine', 410, 380, 0.2, 0.22, 0.001, 0.22, 0.11);
-        osc(o, 'sine', 1170, 1100, 0.2, 0.12, 0.001, 0.18, 0.11);
-        nz(o, 'bandpass', 3200, 2800, 0.1, 0.18, 0.001, 0.05, false, 0.42);
-        nz(o, 'bandpass', 2700, 2500, 0.1, 0.12, 0.001, 0.05, false, 0.53);
-      }
-    },
-    mg(o) {
-      nz(o, 'highpass', 3200, 3200, 0, 0.45, 0.001, 0.025);
-      nz(o, 'bandpass', 1300, 450, 0.06, 0.8, 0.001, 0.08, true);
-      osc(o, 'sine', 170, 55, 0.07, 0.9, 0.002, 0.1);
-      nz(o, 'lowpass', 400, 400, 0, 0.18, 0.02, 0.35);
-    },
     rocket(o) {
       osc(o, 'sine', 95, 40, 0.3, 0.9, 0.003, 0.35);
       nz(o, 'bandpass', 350, 2600, 0.9, 0.55, 0.06, 1.1);                      // shriek
@@ -441,14 +908,8 @@ const Sound = (() => {
       for (const f of [1240, 2870, 4410]) osc(o, 'sine', f, f * 0.97, 0.4, 0.18, 0.001, 0.45);
       osc(o, 'triangle', 3300, 900, 0.5, 0.12, 0.01, 0.5, 0.02);
     },
-    reload(o) {                                                                // breech block closing
-      nz(o, 'highpass', 2600, 2600, 0, 0.5, 0.001, 0.025);
-      osc(o, 'sine', 720, 640, 0.05, 0.35, 0.001, 0.08);
-      nz(o, 'bandpass', 1500, 1500, 0, 0.6, 0.001, 0.05, false, 0.11);
-      osc(o, 'sine', 300, 180, 0.08, 0.7, 0.002, 0.12, 0.11);
-    },
   };
-  const COST = { ricochet: 0.8, bounce: 1.5, cannon: 2, boom: 4, rocket: 1.5, mg: 0.6, hit: 0.6, clank: 0.6, reload: 0.5 };
+  const COST = { ricochet: 0.8, bounce: 1.5, cannon: 1, boom: 4, rocket: 1.5, mg: 0.3, hit: 0.6, clank: 0.6, reload: 0.5 };
 
   // vol: loudness at the source; dn: 0 (on top of you) .. 1 (edge of hearing)
   api.play = (kind, vol = 1, dn = 0, S = 1, own = false, x1) => {
@@ -456,6 +917,11 @@ const Sound = (() => {
     const v = vol * Math.pow(1 - dn, 1.5);
     if (v < 0.015) return;
     budget += COST[kind] || 1;
+    if (kind === 'cannon' || kind === 'mg') {
+      const x = x1 || {}, mm = kind === 'mg' ? Math.round(x.cal || 8) : x.mm || Math.round(75 * Math.pow(S, 1 / 0.55));
+      playGun({ mm, v: kind === 'mg' ? 1.6 : x.v || 1.2, brake: !!x.brake, mg: kind === 'mg', type: kind === 'mg' ? x.mgt || '' : '' }, v, dn, { pan: x.pan, flyby: x.flyby, own });
+      return;
+    }
     const o = voice(v, dn, dn * 0.6);           // sound travels: far shots arrive late
     R[kind](o, S, own, x1);
   };
@@ -497,7 +963,7 @@ const Sound = (() => {
       engine = { g, lp, o1, o2, lfo };
     }
     const t = ac.currentTime;
-    engine.g.gain.setTargetAtTime(on ? 0.07 + 0.11 * spd : 0, t, 0.25);
+    engine.g.gain.setTargetAtTime(on ? (0.07 + 0.11 * spd) * SET.engine : 0, t, 0.25);
     engine.o1.frequency.setTargetAtTime(30 + 30 * spd, t, 0.5);
     engine.o2.frequency.setTargetAtTime(15 + 15 * spd, t, 0.5);
     engine.lfo.frequency.setTargetAtTime(7 + 10 * spd, t, 0.5);
@@ -505,11 +971,60 @@ const Sound = (() => {
   };
   return api;
 })();
-const HEAR = { ricochet: 2200, bounce: 400, cannon: 3800, boom: 3800, rocket: 3000, mg: 2000, hit: 1500, clank: 1500, reload: 400 };
+if (!SET.sound) Sound.toggle();   // remembered from last time
+// Your gun's loading sound. The server only says when you're loaded, so the countdown (you.rl, 1 -> 0) is
+// watched: its rate gives the time left, and the sequence starts early enough that the breech closes on zero.
+const ld = { rl: 0, t: 0, rate: 0, played: true };
+function trackLoading(y) {
+  const t = performance.now() / 1000, cls = y && clsByIdx(y.c), g = cls && cls.guns[0];
+  const rl = y && y.alive && g && g.kind === 'shell' ? y.rl || 0 : 0;
+  if (rl > ld.rl + 0.05) { ld.played = false; ld.rate = 0; }                     // a new reload began
+  else if (rl > 0 && ld.rl > rl && t > ld.t) {
+    const r = (ld.rl - rl) / (t - ld.t);
+    ld.rate = ld.rate ? ld.rate * 0.7 + r * 0.3 : r;
+  }
+  ld.rl = rl; ld.t = t;
+  if (ld.played || rl <= 0 || !ld.rate) return;
+  const left = rl / ld.rate, lead = Sound.loadLead(g.mm || 75, !!g.clip);
+  if (left <= lead + 0.05) { ld.played = true; Sound.load(g.mm || 75, !!g.clip, left); }
+}
+function loadDone() {
+  if (ld.played) return;                       // already heard it coming
+  ld.played = true;
+  const cls = you && clsByIdx(you.c), g = cls && cls.guns[0];
+  if (g) Sound.load(g.mm || 75, !!g.clip, 0, true);
+}
+// bake the gun sounds of everything on the field before they're first heard
+let warmT = 0;
+function warmGunSounds(dt) {
+  if ((warmT -= dt) > 0) return;
+  warmT = 2;
+  for (const t of vTanks) {
+    const g = t.cls && t.cls.guns.find(q => q.kind === 'shell');
+    if (g && g.mm) Sound.prewarm({ mm: g.mm, v: g.spd, brake: !!g.brake });
+    for (const m of (t.cls && t.cls.mgs) || []) Sound.prewarm({ mm: Math.round(m.cal || 8), v: 1.6, brake: false, mg: true, type: m.t });
+  }
+}
+// how far each sound carries (world units); guns carry 1.5x as far as they used to
+const HEAR = { ricochet: 2200, bounce: 400, cannon: 5700, boom: 3800, rocket: 3000, mg: 3000, hit: 1500, clank: 1500, reload: 400 };
+// everyone else's guns (main guns, MGs, rockets) play at this fraction of their volume, so your own stand out
+const GUN_SOUNDS = { cannon: 1, mg: 1, rocket: 1 };   // at SET.otherGuns of their volume (settings; default 0.65)
 function soundAt(kind, x, y, vol = 1, S = 1, own = false, x1) {
+  if (!you) return;   // the battle is only heard once you've joined it, not from the menus or the theatre map
   // small guns don't carry as far as big ones
   const reach = (HEAR[kind] || 1600) * (kind === 'cannon' ? clamp(S, 0.5, 1.4) : 1);
   const dn = own ? 0 : Math.hypot(x - cam.x, y - cam.y) / reach;
+  if (!own && GUN_SOUNDS[kind]) vol *= SET.otherGuns;
+  if ((kind === 'cannon' || kind === 'mg') && !own) {
+    x1 = Object.assign({}, x1, { pan: (x - cam.x) / 1400 });
+    // a supersonic round (MG bullets, fast AT guns) aimed past you: how close its path comes, ahead of the muzzle
+    const fast = kind === 'mg' || (x1.v || 0) >= 1.3;
+    if (fast && x1.a !== undefined) {
+      const dx = cam.x - x, dy = cam.y - y, along = dx * Math.cos(x1.a) + dy * Math.sin(x1.a);
+      const side = Math.abs(-dx * Math.sin(x1.a) + dy * Math.cos(x1.a));
+      x1.flyby = along > 150 && along < 3500 && side < 380 ? 1 - side / 380 : 0;
+    }
+  }
   Sound.play(kind, vol, dn, S, own, x1);
 }
 
@@ -523,16 +1038,20 @@ let offset = null;          // serverTime - localTime estimate
 let renderT = 0;
 let you = null, sp = null;
 // conquest state from the server: per point [prog -1..1, owner 0/1/2, contested], tickets, battle phase
-// per point: [prog, owner, contested, active, de in zone, su in zone, attacker may take, defender may take]
-let cps = CAP_POINTS.map(p => (p.line && p.k === 0 ? [1, 1, 0, 0, 0, 0, 0, 0] : !p.line ? [-1, 2, 0, 0, 0, 0, 0, 0] : [0, 0, 0, 0, 0, 0, 0, 0]));
-let lineDead = [0, 0], rsv = [RESERVES.de.slice(), RESERVES.su.slice()], phase = 0, battleLeft = 0;
+// per point: [prog, owner, contested, active, axis in zone, allies in zone, attacker may take, defender may take]
+// (owner 1 = axis, 2 = allies; prog +1 = axis). Until the first snapshot: attackers hold the line starts, defenders the goals.
+const ownCode = t => (t === 'axis' ? 1 : 2), ownProg = t => (t === 'axis' ? 1 : -1);
+let tickets = null;   // capture and hold: [axis, allies]
+let cps = CAP_POINTS.map(p => (Z.HOLD ? [0, 0, 0, 0, 0, 0, 0, 0] : p.line && p.k === 0 ? [ownProg(ATTACKER), ownCode(ATTACKER), 0, 0, 0, 0, 0, 0] : !p.line ? [ownProg(DEFENDER), ownCode(DEFENDER), 0, 0, 0, 0, 0, 0] : [0, 0, 0, 0, 0, 0, 0, 0]));
+let lineDead = [0, 0], rsv = [RESERVES.axis.slice(), RESERVES.allies.slice()], phase = 0, battleLeft = 0, suddenDeath = false;
+let clockBonus = null;   // { s: seconds added, t: when } for the "+1:30" by the clock
 let rsvDrops = [];   // recent reserve reductions, for the "-1" animation
 let rsvLines = LINES.map(() => RESERVES[ATTACKER].map(n => Math.floor(n / LINES.length)));   // attacker's pool per line
 // the reserve pool a deployment at spawn code sp would draw from (attacker: its line's pool)
 function poolArr(team, sp) {
-  const total = rsv[team === 'de' ? 0 : 1];
-  if (team !== ATTACKER) return total;
-  let L = sp != null && sp >= 0 ? CAP_POINTS[sp].line : sp != null && sp < 0 && REARS[-1 - sp] ? REARS[-1 - sp].line : null;
+  const total = rsv[team === 'axis' ? 0 : 1];
+  if (team !== ATTACKER || !LINES.length) return total;   // no lines (capture and hold, the range): one pool
+  let L =sp != null && sp >= 0 ? CAP_POINTS[sp].line : sp != null && sp < 0 && REARS[-1 - sp] ? REARS[-1 - sp].line : null;
   if (!L || !rsvLines[LINES.indexOf(L)]) {       // O1 / unknown: the surviving line with the most left
     const live = LINES.filter((l, i) => rsvLines[i]).sort((a, b) => rsvLines[LINES.indexOf(b)].reduce((x, y) => x + y, 0) - rsvLines[LINES.indexOf(a)].reduce((x, y) => x + y, 0));
     L = live[0];
@@ -563,19 +1082,23 @@ function logiColor(f) {
   return `rgb(${c0.map((v, j) => Math.round(v + (c1[j] - v) * k)).join(',')})`;
 }
 const lineOf = i => CAP_POINTS[i].line;
-const isLineDead = L => !!lineDead[LINES.indexOf(L)];
-const OWNER = [null, 'de', 'su'];
+const isLineDead = L => !!lineDead[LINES.indexOf(L)];          // defeated, or closed this battle
+const isLineClosed = L => lineDead[LINES.indexOf(L)] === 2;   // not part of this battle
+const OWNER = [null, 'axis', 'allies'];
 let ping = 0;
 
 function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
 
+const ON_RANGE_PAGE = location.pathname.startsWith('/range');
 function connect() {
   setStatus('Connecting to server…');
-  const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
+  // the test range (/range/) is a game of its own on the server, beside the battle
+  const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + (ON_RANGE_PAGE ? '/range' : '');
   ws = new WebSocket(url);
   ws.onopen = () => { connected = true; setStatus(''); resize(); };
   ws.onmessage = ev => { try { onMessage(JSON.parse(ev.data)); } catch (err) { console.error(err); } };
   ws.onclose = () => {
+    if (reloading) return;
     connected = false; ws = null;
     snaps = []; eventQ = []; offset = null; you = null;
     if (state !== 'menu') backToMenu();
@@ -594,8 +1117,19 @@ function onMessage(m) {
       setStatus('The server is running an older version of the game — restart the server, then reload this page.');
       if (state !== 'menu') backToMenu();
     }
+    // the battlefield is built on both ends from the same code: if they differ, the server would collide against
+    // buildings, water or woods this page doesn't draw (or the other way round)
+    // (normally just the server having moved on to another map since this page loaded: reload to pick it up)
+    else if (m.mapSig && m.mapSig !== MAP_SIG && !reloadedRecently()) { reloadForMap(); return; }
+    else if (m.mapSig && m.mapSig !== MAP_SIG) {
+      rosterMismatch = true;
+      setStatus('The server is running an older version of the map — restart the server, then reload this page.');
+      if (state !== 'menu') backToMenu();
+    }
+    if (rejoin && !rosterMismatch) { rejoin = false; homeEl.classList.add('hidden'); startGame(); }
     return;
   }
+  if (m.t === 'map') { reloadForMap(); return; }
   if (m.t === 'pong') { ping = performance.now() - m.c; return; }
   if (m.t !== 's') return;
   const s = { tm: m.tm, T: new Map(), B: new Map(), O: new Map() };
@@ -612,9 +1146,10 @@ function onMessage(m) {
   else offset += (sample - offset) * (sample > offset ? 0.2 : 0.02);
 
   you = m.you || null;
+  trackLoading(you);
   progTrackScore(you);
   // promotion: rank went up on the same side (it drops back when a new battle resets scores — no popup then)
-  if (you && promo.lastRank != null && you.team === promo.lastTeam && you.rank > promo.lastRank) promoted(you.team, you.rank);
+  if (you && promo.lastRank != null && you.team === promo.lastTeam && you.rank > promo.lastRank) promoted(myNation(you.team), you.rank);
   promo.lastRank = you ? you.rank : null; promo.lastTeam = you ? you.team : null;
   // the server has the final say on which side we are on (it refuses switches mid-battle)
   if (you && you.team && you.team !== playerTeam && state !== 'menu') {
@@ -637,6 +1172,8 @@ function onMessage(m) {
   if (m.ph !== undefined) phase = m.ph;
   if (m.rl) rsvLines = m.rl;
   if (m.bt !== undefined) battleLeft = m.bt;
+  tickets = m.tk || null;
+  suddenDeath = !!m.sd;
   if (m.lg !== undefined) { logi = m.lg; logiAt = performance.now() / 1000; }
 }
 setInterval(() => send({ t: 'ping', c: performance.now() }), 2000);
@@ -787,6 +1324,8 @@ const INTRO_LEN = 4.6;
 const INTRO_TEXT = {
   de: { head: 'Die Schlacht beginnt!', sub: 'DEUTSCHES REICH' },
   su: { head: 'Бой начинается!', sub: 'СОВЕТСКИЙ СОЮЗ' },
+  us: { head: 'The battle begins!', sub: 'UNITED STATES' },
+  gb: { head: 'The battle begins!', sub: 'UNITED KINGDOM' },
 };
 let intro = null;
 // ---- promotion popup: a small card that drops in under the battle status, then slides away ----
@@ -822,7 +1361,7 @@ function drawPromo() {
   // insignia pops slightly as it lands
   const pop = 1 + 0.25 * Math.max(0, 1 - Math.abs(a - 0.3) / 0.2);
   drawInsignia(ctx, p.team, p.rank, x + 32, y + h / 2, 34 * pop);
-  hudText(p.team === 'de' ? 'BEFÖRDERT' : 'ПОВЫШЕНИЕ', x + 62, y + 18, 11, '#d9b46b', 'left', 600);
+  hudText(p.team === 'de' ? 'BEFÖRDERT' : p.team === 'su' ? 'ПОВЫШЕНИЕ' : 'PROMOTED', x + 62, y + 18, 11, '#d9b46b', 'left', 600);
   hudText(r[1], x + 62, y + 38, 19, '#f2ead0', 'left', 600);
   ctx.restore();
 }
@@ -830,6 +1369,8 @@ function drawPromo() {
 const END_WORDS = {
   de: { win: 'SIEG', lose: 'NIEDERLAGE' },
   su: { win: 'ПОБЕДА', lose: 'ПОРАЖЕНИЕ' },
+  us: { win: 'VICTORY', lose: 'DEFEAT' },
+  gb: { win: 'VICTORY', lose: 'DEFEAT' },
 };
 let endScreen = null;   // { w: winning side, t: when it started }
 function drawEndScreen(myTeam) {
@@ -859,7 +1400,7 @@ function drawEndScreen(myTeam) {
   ctx.save(); ctx.translate(cx, ey); drawFactionMark(ctx, wt, es); ctx.restore();
   // title in your side's language, settling in from wide letter spacing
   const ta = ease((a - 0.45) / 0.6), fs = Math.min(W * 0.11, 120);
-  const word = END_WORDS[side][won ? 'win' : 'lose'];
+  const word = ((SET.bannerLang === 'english' ? null : END_WORDS[myNation(side)]) || END_WORDS.us)[won ? 'win' : 'lose'];
   ctx.globalAlpha = ta;
   ctx.font = `600 ${fs}px Oswald, Impact, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   if ('letterSpacing' in ctx) ctx.letterSpacing = `${(1 - ta) * 30 + 6}px`;
@@ -870,14 +1411,17 @@ function drawEndScreen(myTeam) {
   // English, then a rule that wipes out from the centre
   const english = !myTeam ? `${TEAMS[wt].name.toUpperCase()} VICTORIOUS` : won ? 'VICTORY' : 'DEFEAT';
   ctx.globalAlpha = ease((a - 0.8) / 0.5);
-  hudText(english, cx, cy + fs * 0.85, Math.max(14, fs * 0.17), '#e8e0c0', 'center', 400);
+  if (english !== word) hudText(english, cx, cy + fs * 0.85, Math.max(14, fs * 0.17), '#e8e0c0', 'center', 400);
   const lw = Math.min(W * 0.55, 620) * ease((a - 0.9) / 0.6);
   ctx.globalAlpha = 1; ctx.fillStyle = accent; ctx.fillRect(cx - lw / 2, cy + fs * 1.08, lw, 2);
   // how it was won, and your battle
   const by = cy + fs * 1.08 + 28;
   ctx.globalAlpha = ease((a - 1.2) / 0.5);
-  hudText(phase[2] === 1 ? `Time runs out — ${TEAMS[wt].name} holds the line`
-    : wt === ATTACKER ? `${TEAMS[wt].name} breaks through to ${CAP_POINTS[O_IDX].name}` : `${TEAMS[wt].name} holds the line`,
+  hudText(phase[2] === 3 ? `${TEAMS[enemyOfSide(wt)].name} has run out of tickets`
+    : phase[2] === 4 ? `Time — ${TEAMS[wt].name} has more tickets left`
+    : phase[2] === 2 ? `Sudden death — ${TEAMS[wt].name} retakes the last objective`
+    : phase[2] === 1 ? `Time runs out — ${TEAMS[wt].name} holds the line`
+    : wt === ATTACKER ? `${TEAMS[wt].name} ${MAP.attackerWins || 'takes every objective'}` : `${TEAMS[wt].name} holds the line`,
     cx, by, 17, '#d9cf9f', 'center', 400);
   if (you) {
     ctx.globalAlpha = ease((a - 1.5) / 0.5);
@@ -893,7 +1437,7 @@ function drawEndScreen(myTeam) {
   const total = Z.ROUND_END || 30, f = clamp(secs / total, 0, 1), cw = Math.min(W * 0.4, 420), cy2 = H - bar - 30;
   ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(cx - cw / 2, cy2, cw, 3);
   ctx.fillStyle = accent; ctx.fillRect(cx - cw / 2, cy2, cw * f, 3);
-  hudText(`Next battle in ${secs}s  ·  T — switch sides`, cx, cy2 - 14, 13, '#b9b195', 'center', 400);
+  hudText(`Next battle${phase[3] ? ': ' + phase[3] : ''} in ${secs}s  ·  T — switch sides`, cx, cy2 - 14, 13, '#b9b195', 'center', 400);
   ctx.restore();
 }
 // coalition shields pre-rendered once (drawCoalitionBadge clears the canvas it's given)
@@ -907,10 +1451,11 @@ function coalitionBadgeImage(coal) {
   return coalBadgeCache[coal];
 }
 function battleIntro(team) {
+  if (isSide(team)) team = myNation(team);   // the intro is in your own nation's language
   if (!TEAMS[team] || !INTRO_TEXT[team]) return;
   intro = { team, t: now };
   msg = { text: '', t: 0, dur: 0 };   // clear any pending banner so it doesn't sit under the intro
-  Sound.play('boom', 0.55, 0.45, 1.5);          // distant artillery rolling across the steppe
+  if (you) Sound.play('boom', 0.55, 0.45, 1.5);  // distant artillery rolling across the steppe
 }
 function drawIntro() {
   if (!intro) return;
@@ -918,7 +1463,7 @@ function drawIntro() {
   if (a > INTRO_LEN) { intro = null; return; }
   const ease = x => 1 - Math.pow(1 - clamp(x, 0, 1), 3);
   const out = clamp((INTRO_LEN - a) / 0.8, 0, 1);              // everything fades over the last 0.8 s
-  const T = INTRO_TEXT[intro.team], col = TEAMS[intro.team].mini;
+  const T = SET.bannerLang === 'english' ? { head: INTRO_TEXT.us.head, sub: TEAMS[intro.team].name.toUpperCase() } : INTRO_TEXT[intro.team], col = TEAMS[intro.team].mini;
   const cx = W / 2, cy = H * 0.44;
   ctx.save();
   // dim the field and slide in letterbox bars
@@ -1095,7 +1640,8 @@ function handleEvent(e) {
       const near = clamp(1 - Math.hypot(e.x - cam.x, e.y - cam.y) / 1500, 0, 1);
       if (kind === 'mg') {
         addP(e.x, e.y, Math.cos(e.a) * 60, Math.sin(e.a) * 60, 0.06, r * 0.25, '#ffe9a8', 'flash');
-        soundAt('mg', e.x, e.y, mine ? 0.8 : 0.6, 1, mine);
+        const mgBy = vTanks.find(q => q.id === e.id), mount = mgBy && mgBy.cls && mgBy.cls.mgs && mgBy.cls.mgs[-1 - e.g];
+        soundAt('mg', e.x, e.y, mine ? 0.8 : 0.6, 1, mine, { a: e.a, mgt: mount ? mount.t : '', cal: mount ? mount.cal : 7.9 });
       } else if (kind === 'rocket') {
         for (let k = 0; k < 4; k++) addP(e.x, e.y, -Math.cos(e.a) * rand(40, 120) + rand(-30, 30), -Math.sin(e.a) * rand(40, 120) + rand(-30, 30), rand(0.5, 1), r * 0.3, '#cfcabd', 'smoke');
         soundAt('rocket', e.x, e.y, mine ? 0.8 : 0.65, 1, mine);
@@ -1109,7 +1655,8 @@ function handleEvent(e) {
         }
         // weight from the actual calibre when the server sends it, else the old light/medium/heavy class
         const S = e.mm ? clamp(Math.pow(e.mm / 75, 0.55), 0.45, 1.75) : [0.8, 1, 1.4][cal];
-        soundAt('cannon', e.x, e.y, (mine ? 1 : 0.9) * clamp(0.3 + 0.65 * S, 0.6, 1.25), S, mine, { mm: e.mm, v: e.v });
+        const shooter = vTanks.find(q => q.id === e.id), gun = shooter && shooter.cls && shooter.cls.guns[e.g];
+        soundAt('cannon', e.x, e.y, (mine ? 1 : 0.9) * clamp(0.3 + 0.65 * S, 0.6, 1.25), S, mine, { mm: e.mm, v: e.v, a: e.a, brake: !!(gun && gun.brake) });
         if (mine) cam.shake = Math.min(18, cam.shake + [4, 7, 11][cal]);
         else cam.shake = Math.min(18, cam.shake + [1.5, 3, 6][cal] * near * near);
       }
@@ -1164,13 +1711,34 @@ function handleEvent(e) {
       battleIntro(you ? you.team : playerTeam);
       if (!(you && Music.play('intro', you.team))) Music.fadeOut();
       break;
+    // an objective was neutralized (or taken): the defender's points still held on the lines into it went neutral
+    case 'cut': {
+      const ids = e.p.map(i => CAP_POINTS[i].id).join(', '), g = CAP_POINTS[e.g];
+      feed.push({ kn: TEAMS[DEFENDER].name, kt: DEFENDER, vn: `${ids} cut off`, vt: null, sym: '⊘', t: now });
+      if (feed.length > 6) feed.shift();
+      // after the capture banner has had its moment
+      setTimeout(() => { if (you) bigMessage(`${g.name} is lost to ${TEAMS[DEFENDER].name} — cut off at ${ids} · now neutral`, 4); }, 3000);
+      break;
+    }
+    // time added for a first capture
+    case 'tb':
+      clockBonus = { s: e.s, t: now };
+      break;
+    // sudden death starts (on: 1) or ends because new ground was taken (on: 0)
+    case 'sd':
+      if (e.on) {
+        bigMessage(`Sudden death — ${TEAMS[ATTACKER].name} must hold an objective`, 4);
+        if (you) Sound.tone(you.team === ATTACKER ? [523, 392, 523] : [392, 523, 659], 0.14, 0.07);
+      } else bigMessage('New ground taken — back on the clock', 3);
+      break;
     case 'ld':
       bigMessage(`Line ${e.l} defeated — ${TEAMS[DEFENDER].name} retook ${e.l}5 · its reserves are lost`, 4);
       if (you) Sound.tone(you.team === DEFENDER ? [392, 523, 659] : [440, 349, 262], 0.16, 0.08);
       feed.push({ kn: TEAMS[DEFENDER].name, kt: DEFENDER, vn: `Line ${e.l}`, vt: null, sym: '✖', t: now });
       if (feed.length > 6) feed.shift();
       break;
-    case 'rd': Sound.play('reload', 0.9); break;
+    case 'rd': loadDone(); break;
+    case 'kit': Sound.kit(); break;
     case 'd': {
       const type = OB_TYPES[e.o], col = OB_COLORS[type];
       for (let i = 0; i < 8 + e.r / 4; i++) {
@@ -1206,7 +1774,8 @@ function handleEvent(e) {
 
 // ---------- particles ----------
 function addP(x, y, vx, vy, life, size, color, type) {
-  if (particles.length > 1500) return;
+  const fx = FX_DETAIL[SET.effectsDetail] || FX_DETAIL.high;
+  if (particles.length > fx.cap || (fx.keep < 1 && Math.random() > fx.keep)) return;
   particles.push({ x, y, vx, vy, life, max: life, size, color, type, rot: rand(0, TAU) });
 }
 function explosionFx(x, y, size) {
@@ -1241,7 +1810,17 @@ function addMarks(t) {
 // =====================================================================
 // Decor (purely cosmetic, generated locally)
 // =====================================================================
-const decor = { fields: [], craters: [], bushes: [], roads: [], gardens: [], trees: [] };
+// The land's colours: the Eastern Front's dry steppe by default, the map's front's palette over it
+// (shared/fronts.js), then the map's own palette over that.
+const PALETTE = Object.assign({
+  ground: '#b8ae79', fields: ['#c3b679', '#aeab6d', '#bfae6a', '#b3a76b', '#c9bc84'], fieldRows: 'rgba(80,65,30,0.08)',
+  road: '#a99a6b', roadEdge: 'rgba(120,100,60,0.25)', grid: 'rgba(70,58,25,0.07)',
+  forestFloor: 'rgba(78,86,46,0.75)', forestTrees: ['#4d5c2c', '#56662f', '#465428', '#5d6b35', '#3f4c24'],
+  trees: ['#5d6b35', '#66733a', '#56632f'], bushes: '#6d7440', gardens: ['#8e8f4f', '#9c9156', '#7f8748'], lawn: 'rgba(112,128,70,0.85)',
+  craterA: 'rgba(95,80,45,0.35)', craterB: 'rgba(60,50,28,0.35)',
+  mapBg: '#8e865a', mapGround: '#a39a68', mapForest: 'rgba(70,90,45,0.75)', minimap: 'rgba(184,174,121,0.85)',
+}, ((window.ZFRONTS || []).find(f => f.id === MAP.front) || {}).palette, MAP.palette);
+const decor = { fields: [], craters: [], bushes: [], roads: [], gardens: [], trees: [], lawns: [] };
 const rpickC = arr => arr[Math.floor(Math.random() * arr.length)];
 (function genDecor() {
   // seeded so every player sees the same steppe
@@ -1249,24 +1828,42 @@ const rpickC = arr => arr[Math.floor(Math.random() * arr.length)];
   const rnd = (a, b) => { seed = (seed * 16807) % 2147483647; return a + (seed / 2147483647) * (b - a); };
   const rpick = arr => arr[Math.floor(rnd(0, arr.length))];
   const nearHouse = (x, y, m) => BUILDINGS.some(b => Math.hypot(b.x - x, b.y - y) < b.br + m);
-  const cols = ['#c3b679', '#aeab6d', '#bfae6a', '#b3a76b', '#c9bc84'];
-  for (let i = 0; i < 110; i++) decor.fields.push({ x: rnd(0, WORLD), y: rnd(0, WORLD), w: rnd(300, 700), h: rnd(220, 560), a: rnd(-0.4, 0.4), c: rpick(cols), rows: rnd(0, 1) < 0.7 });
-  // shell craters cluster along the front line (the bottom-left/top-right diagonal)
-  for (let i = 0; i < 360; i++) {
-    const t = rnd(0, 1), off = rnd(-1, 1) * rnd(0, 1) * 1800;
-    const x = WORLD * t + off / Math.SQRT2, y = WORLD * (1 - t) + off / Math.SQRT2;
+  const cols = PALETTE.fields;
+  const city = MAP.city, inTown = (x, y, m = 0) => !!city && Math.hypot(x - city.x, y - city.y) < city.r + m;
+  const area = (WORLD / 8000) ** 2;   // scenery counts scale with the size of the map
+  for (let i = 0; i < 110 * area; i++) {
+    const f = { x: rnd(0, WORLD), y: rnd(0, WORLD), w: rnd(300, 700), h: rnd(220, 560), a: rnd(-0.4, 0.4), c: rpick(cols), rows: rnd(0, 1) < 0.7 };
+    if (!inTown(f.x, f.y, 350) && !WATER.hit(f.x, f.y, Math.max(f.w, f.h) / 2) && !WOODS.inside(f.x, f.y)) decor.fields.push(f);   // farmland stops at the town and the river
+  }
+  // shell craters where the map says the fighting is: along a line (the front), or in a ring
+  const cr = MAP.craters || {};
+  for (let i = 0; i < (cr.count || 360 * area); i++) {
+    let x, y;
+    if (cr.ring) {
+      const a = rnd(0, TAU), d = rnd(cr.ring.r0, cr.ring.r1);
+      x = cr.ring.x + Math.cos(a) * d; y = cr.ring.y + Math.sin(a) * d;
+    } else {
+      const [[ax, ay], [bx, by]] = cr.along || [[0, WORLD], [WORLD, 0]], t = rnd(0, 1), off = rnd(-1, 1) * rnd(0, 1) * (cr.spread || 1800);
+      const len = Math.hypot(bx - ax, by - ay) || 1, nx = -(by - ay) / len, ny = (bx - ax) / len;
+      x = ax + (bx - ax) * t + nx * off; y = ay + (by - ay) * t + ny * off;
+    }
     decor.craters.push({ x, y, r: rnd(14, 46) });
   }
-  for (let i = 0; i < 170; i++) {
+  for (let i = 0; i < 170 * area; i++) {
     const x = rnd(0, WORLD), y = rnd(0, WORLD), n = 3 + Math.floor(rnd(0, 4)), blobs = [];
-    if (nearHouse(x, y, 60)) continue;
+    if (nearHouse(x, y, 60) || inTown(x, y, city ? -city.r * 0.4 : 0) || WATER.hit(x, y, 40) || WOODS.inside(x, y)) continue;   // no scrub in the town centre or the river
     for (let k = 0; k < n; k++) blobs.push([rnd(-30, 30), rnd(-30, 30), rnd(14, 30)]);
     decor.bushes.push({ x, y, blobs });
   }
-  // the main road: rear area -> every objective in order -> enemy rear, as smooth curves
-  const defRear = REARS.find(r => r.team === DEFENDER);
-  const chains = LINES.map(L => [REARS.find(r => r.line === L), ...CAP_POINTS.filter(p => p.line === L), CAP_POINTS[O_IDX]])
-    .concat([[CAP_POINTS[O_IDX], defRear]]);
+  // the main roads: each line's rear area -> its points in order -> its goal; each goal -> the defender's nearest rear
+  const goalOf = L => CAP_POINTS[CAP_POINTS.find(p => p.line === L && p.k === NPT - 1).next];
+  const defRears = REARS.filter(r => r.team === DEFENDER);
+  const nearestDefRear = p => defRears.reduce((a, b) => (Math.hypot(b.x - p.x, b.y - p.y) < Math.hypot(a.x - p.x, a.y - p.y) ? b : a));
+  const chains = LINES.map(L => [REARS.find(r => r.line === L), ...CAP_POINTS.filter(p => p.line === L), goalOf(L)])
+    .concat(GOALS.map(i => [CAP_POINTS[i], nearestDefRear(CAP_POINTS[i])]))
+    // roads joining objectives side by side (the map's links)
+    .concat((MAP.links || []).map(ids => ids.map(id => GOALS.map(i => CAP_POINTS[i]).find(p => p.id === id))).filter(([a, b]) => a && b))
+    .map(nodes => nodes.filter((p, k) => !(k && inTown(p.x, p.y) && inTown(nodes[k - 1].x, nodes[k - 1].y))));   // in town the streets do it
   for (const nodes of chains) for (let i = 0; i < nodes.length - 1; i++) {
     const a = nodes[i], b = nodes[i + 1], dx = b.x - a.x, dy = b.y - a.y;
     decor.roads.push([a.x, a.y, a.x + dx * 0.33 + rnd(-200, 200), a.y + dy * 0.33 + rnd(-200, 200),
@@ -1286,20 +1883,35 @@ const rpickC = arr => arr[Math.floor(Math.random() * arr.length)];
   // a fenced kitchen garden behind most houses, orchard trees around the villages
   const hamletOf = b => HAMLETS.find(h => BUILDINGS.indexOf(b) >= h.b0 && BUILDINGS.indexOf(b) < h.b1);
   for (const b of BUILDINGS) {
-    if (b.kind === 'church' || rnd(0, 1) < 0.25) continue;
+    if (b.kind === 'church' || b.urban || rnd(0, 1) < 0.25) continue;
     const h = hamletOf(b);
     // "behind" = away from the street the house faces
     const nx = -Math.sin(b.a), ny = Math.cos(b.a);
-    const sd = h && ((b.x - h.x) * nx + (b.y - h.y) * ny) < 0 ? -1 : 1;
+    const sd = b.gs || (h && ((b.x - h.x) * nx + (b.y - h.y) * ny) < 0 ? -1 : 1);   // town houses know which side is the street
     const gd = rnd(70, 130), gw = b.w * rnd(0.9, 1.3);
-    decor.gardens.push({ x: b.x + nx * sd * (b.h / 2 + gd / 2 + 6), y: b.y + ny * sd * (b.h / 2 + gd / 2 + 6), w: gw, h: gd, a: b.a, c: rpick(['#8e8f4f', '#9c9156', '#7f8748']) });
+    decor.gardens.push({ x: b.x + nx * sd * (b.h / 2 + gd / 2 + 6), y: b.y + ny * sd * (b.h / 2 + gd / 2 + 6), w: gw, h: gd, a: b.a, c: rpick(PALETTE.gardens) });
+  }
+  // woods: a canopy of crowns over each forest, packed tight, thinning at the edge
+  for (const f of FORESTS) {
+    f.trees = [];
+    const n = Math.round(Math.PI * f.r * f.r / 2300);
+    for (let i = 0; i < n; i++) {
+      const a = rnd(0, TAU), d = Math.sqrt(rnd(0, 1)) * f.r * 1.2, x = f.x + Math.cos(a) * d, y = f.y + Math.sin(a) * d;
+      if (!WOODS.inside(x, y)) continue;
+      f.trees.push({ x, y, r: rnd(24, 42), c: rpick(PALETTE.forestTrees) });
+    }
+    f.trees.sort((p, q) => p.r - q.r);   // big crowns on top
+  }
+  for (const pk of PARKS) {   // town parks: a few trees on a lawn
+    decor.lawns.push(pk);
+    for (let i = 0; i < 4; i++) decor.trees.push({ x: pk.x + rnd(-pk.s / 3, pk.s / 3), y: pk.y + rnd(-pk.s / 3, pk.s / 3), r: rnd(16, 26), c: rpick(PALETTE.trees) });
   }
   for (const h of HAMLETS) {
     const n = h.big ? 14 : 6;
     for (let i = 0; i < n; i++) {
       const a = rnd(0, TAU), d = rnd(h.len * 0.35, h.len * 0.75), x = h.x + Math.cos(a) * d, y = h.y + Math.sin(a) * d;
       if (nearHouse(x, y, 45)) continue;
-      decor.trees.push({ x, y, r: rnd(16, 28), c: rpick(['#5d6b35', '#66733a', '#56632f']) });
+      decor.trees.push({ x, y, r: rnd(16, 28), c: rpick(PALETTE.trees) });
     }
   }
 })();
@@ -1346,6 +1958,10 @@ function drawGun(c, g, r, rec, T) {
   c.restore();
 }
 function drawFactionMark(c, team, s) {   // hull marking: Balkenkreuz or red star, centred on the origin
+  if (isSide(team)) {
+    if (SIDE_NATIONS[team] && SIDE_NATIONS[team].length > 1) { c.drawImage(coalitionBadgeImage(SIDES[team]), -s * 0.9, -s, s * 1.8, s * 2.02); return; }
+    team = leadNation(team);
+  }
   if (team === 'de') {
     c.fillStyle = '#f2f2ea';
     c.beginPath(); c.rect(-s, -s * 0.32, s * 2, s * 0.64); c.rect(-s * 0.32, -s, s * 0.64, s * 2); c.fill();
@@ -1380,6 +1996,7 @@ function drawFactionMark(c, team, s) {   // hull marking: Balkenkreuz or red sta
 }
 
 function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgRel) {
+  if (isSide(teamId)) teamId = cls.faction;
   const T = TEAMS[teamId];
   const body = flash > 0 ? mix(T.body, '#ffffff', flash * 0.6) : T.body;
   const top = flash > 0 ? mix(T.top, '#ffffff', flash * 0.6) : T.top;
@@ -1492,6 +2109,7 @@ function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgR
 // mgRel = per-mount angles relative to their frame, from the server (undefined in previews: rest bearing).
 function drawMgs(c, cls, teamId, r, hullA, turA, mgRel, frame) {
   if (!cls.mgs) return;
+  if (isSide(teamId)) teamId = cls.faction;
   const cas = cls.style === 'casemate', T = TEAMS[teamId], wreck = teamId === 'wreck';
   cls.mgs.forEach((m, i) => {
     if ((m.f === 'hull') !== (frame === 'hull')) return;
@@ -1534,15 +2152,70 @@ function drawPreview(cv, clsId, team, t = 0) {
   drawTankModel(c, cls, team, r, -0.55, -0.55 + Math.sin(t) * 0.12, null, t * 20, 0);
 }
 
+// a vehicle pointing right, as big as fits: the research tree's cards
+function drawTechIcon(cv, clsId, team) {
+  const c = cv.getContext('2d'), cls = CLASSES[clsId];
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.clearRect(0, 0, cv.width, cv.height);
+  const back = cls.hull[0] / 2 + 0.1, front = Math.max(cls.hull[0] / 2, ...cls.guns.map(g => (cls.style === 'casemate' ? cls.caseX : cls.turretX) + g.len)) + 0.1;
+  const half = cls.hull[1] / 2 + 0.15;
+  const r = Math.min(cv.width * 0.92 / (back + front), cv.height * 0.92 / (2 * half));
+  c.translate(cv.width / 2 + (back - front) * r / 2, cv.height / 2);
+  drawTankModel(c, cls, team, r, 0, 0, null, 0, 0);
+}
+
 // =====================================================================
 // Rendering — world
 // =====================================================================
 let view = { x0: 0, y0: 0, x1: 0, y1: 0 };
 const inView = (x, y, m) => x > view.x0 - m && x < view.x1 + m && y > view.y0 - m && y < view.y1 + m;
 
+// a built-up area (maps with a city): paving that fades out into the fields, park lawns, then the streets
+function drawTown(c) {
+  const city = MAP.city;
+  if (!city || !inView(city.x, city.y, city.r + 400)) return;
+  const g = c.createRadialGradient(city.x, city.y, city.core * 0.5, city.x, city.y, city.r + 300);
+  g.addColorStop(0, 'rgba(150,143,128,0.9)'); g.addColorStop(0.6, 'rgba(160,150,120,0.55)'); g.addColorStop(1, 'rgba(160,150,120,0)');
+  c.fillStyle = g; c.beginPath(); c.arc(city.x, city.y, city.r + 300, 0, TAU); c.fill();
+  c.fillStyle = PALETTE.lawn;
+  for (const l of decor.lawns) if (inView(l.x, l.y, l.s)) { c.beginPath(); c.arc(l.x, l.y, l.s * 0.6, 0, TAU); c.fill(); }
+  c.lineCap = 'round'; c.lineJoin = 'round';
+  for (const [dw, col] of [[0, 'rgba(110,104,92,0.55)'], [-24, 'rgba(132,126,112,0.8)']]) {
+    c.strokeStyle = col;
+    for (const st of STREETS) {
+      c.lineWidth = st.w + dw; c.beginPath();
+      st.pts.forEach(([x, y], k) => (k ? c.lineTo(x, y) : c.moveTo(x, y)));
+      c.stroke();
+    }
+  }
+  c.lineCap = 'butt'; c.lineJoin = 'miter';
+}
+// rivers: banks, water, then the bridges
+function drawRiver(c) {
+  if (!RIVER) return;
+  c.lineCap = 'round'; c.lineJoin = 'round';
+  for (const [w, col] of [[RIVER.hw * 2 + 34, 'rgba(96,88,60,0.55)'], [RIVER.hw * 2, '#4f6f7c'], [RIVER.hw * 1.1, 'rgba(90,128,142,0.6)']]) {
+    c.strokeStyle = col; c.lineWidth = w; c.beginPath();
+    RIVER.pts.forEach(([x, y], k) => (k ? c.lineTo(x, y) : c.moveTo(x, y)));
+    c.stroke();
+  }
+  c.lineCap = 'butt'; c.lineJoin = 'miter';
+  for (const b of RIVER.bridges) {
+    if (!inView(b.x, b.y, RIVER.hw + 120)) continue;
+    const len = RIVER.hw * 2 + 70;
+    c.save(); c.translate(b.x, b.y); c.rotate(b.a);
+    c.fillStyle = 'rgba(30,25,15,0.35)'; c.fillRect(-b.hw + 8, -len / 2 + 10, b.hw * 2, len);   // shadow
+    c.fillStyle = '#8f7a5a'; c.fillRect(-b.hw, -len / 2, b.hw * 2, len);                       // deck
+    c.strokeStyle = 'rgba(60,45,25,0.35)'; c.lineWidth = 2; c.beginPath();
+    for (let y = -len / 2 + 12; y < len / 2; y += 14) { c.moveTo(-b.hw, y); c.lineTo(b.hw, y); }
+    c.stroke();
+    c.fillStyle = '#5d4c35'; c.fillRect(-b.hw - 6, -len / 2, 10, len); c.fillRect(b.hw - 4, -len / 2, 10, len);   // rails
+    c.restore();
+  }
+}
 function drawGround() {
   const c = ctx;
-  c.fillStyle = '#b8ae79';
+  c.fillStyle = PALETTE.ground;
   c.fillRect(0, 0, WORLD, WORLD);
   for (const f of decor.fields) {
     if (!inView(f.x, f.y, 700)) continue;
@@ -1550,7 +2223,7 @@ function drawGround() {
     c.fillStyle = f.c; c.globalAlpha = 0.55;
     c.fillRect(-f.w / 2, -f.h / 2, f.w, f.h);
     if (f.rows) {
-      c.globalAlpha = 1; c.strokeStyle = 'rgba(80,65,30,0.08)'; c.lineWidth = 3;
+      c.globalAlpha = 1; c.strokeStyle = PALETTE.fieldRows; c.lineWidth = 3;
       c.beginPath();
       for (let y = -f.h / 2 + 8; y < f.h / 2; y += 16) { c.moveTo(-f.w / 2, y); c.lineTo(f.w / 2, y); }
       c.stroke();
@@ -1558,15 +2231,21 @@ function drawGround() {
     c.restore();
   }
   c.globalAlpha = 1;
+  drawTown(c);
+  drawRiver(c);
+  for (const f of FORESTS) {   // forest floor, under the canopy
+    if (!inView(f.x, f.y, f.r * 1.3)) continue;
+    c.fillStyle = PALETTE.forestFloor; c.beginPath(); f.pts.forEach(([x, y], k) => (k ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath(); c.fill();
+  }
   c.lineCap = 'round';
   for (const r of decor.roads) {
     c.beginPath(); c.moveTo(r[0], r[1]); c.bezierCurveTo(r[2], r[3], r[4], r[5], r[6], r[7]);
-    c.strokeStyle = 'rgba(120,100,60,0.25)'; c.lineWidth = 58; c.stroke();
-    c.strokeStyle = '#a99a6b'; c.lineWidth = 44; c.stroke();
+    c.strokeStyle = PALETTE.roadEdge; c.lineWidth = 58; c.stroke();
+    c.strokeStyle = PALETTE.road; c.lineWidth = 44; c.stroke();
   }
   c.lineCap = 'butt';
   const step = 64;
-  c.strokeStyle = 'rgba(70,58,25,0.07)'; c.lineWidth = 1.5;
+  c.strokeStyle = PALETTE.grid; c.lineWidth = 1.5;
   c.beginPath();
   const gx0 = Math.max(0, Math.floor(view.x0 / step) * step), gx1 = Math.min(WORLD, view.x1);
   const gy0 = Math.max(0, Math.floor(view.y0 / step) * step), gy1 = Math.min(WORLD, view.y1);
@@ -1575,9 +2254,9 @@ function drawGround() {
   c.stroke();
   for (const cr of decor.craters) {
     if (!inView(cr.x, cr.y, cr.r)) continue;
-    c.fillStyle = 'rgba(95,80,45,0.35)';
+    c.fillStyle = PALETTE.craterA;
     c.beginPath(); c.arc(cr.x, cr.y, cr.r, 0, TAU); c.fill();
-    c.fillStyle = 'rgba(60,50,28,0.35)';
+    c.fillStyle = PALETTE.craterB;
     c.beginPath(); c.arc(cr.x + cr.r * 0.12, cr.y + cr.r * 0.12, cr.r * 0.62, 0, TAU); c.fill();
   }
   for (const g of decor.gardens) {
@@ -1599,24 +2278,28 @@ function drawGround() {
     c.fillStyle = 'rgba(30,30,25,0.14)'; c.font = '600 54px Oswald, Impact, sans-serif';
     c.textAlign = 'center'; c.textBaseline = 'middle';
     c.fillText(TEAMS[r.team].label, r.x, r.y - 20);
+    const glns = r.line && lineNations(r.line);
+    if (glns) { c.save(); c.globalAlpha = 0.55; drawNationRow(c, glns, r.x, r.y - 110, 64, 80); c.restore(); }
     c.font = '600 26px Oswald, Impact, sans-serif';
-    c.fillText(lost ? `LINE ${r.line} — LOST` : r.line ? `LINE ${r.line} ASSEMBLY AREA` : 'ASSEMBLY AREA', r.x, r.y + 26);
+    c.fillText(lost ? `LINE ${r.line} — LOST` : r.line ? `LINE ${r.line} ASSEMBLY AREA` : Z.RANGE ? 'FIRING LINE' : Z.HOLD ? 'HEADQUARTERS' : 'ASSEMBLY AREA', r.x, r.y + 26);
   }
   c.strokeStyle = 'rgba(40,35,20,0.5)'; c.lineWidth = 8;
   c.strokeRect(0, 0, WORLD, WORLD);
 }
 
 // capture-point colours: steel grey-blue for Germany, red for the Soviet Union
-const PT_COL = { de: '#8fa6b8', su: '#c4553f', none: '#d8cfa8' };
+const PT_COL = { axis: '#8fa6b8', allies: '#c4553f', none: '#d8cfa8' };
 const ptColor = owner => PT_COL[owner || 'none'];
 
 // the attack route: a dashed track from point to point, in the attacker's order
 function drawRoute(c, k, ox, oy, w) {
   c.lineWidth = w; c.setLineDash([w * 3, w * 2]);
   for (const L of LINES) {
+    if (isLineClosed(L)) continue;   // not part of this battle
     c.strokeStyle = isLineDead(L) ? 'rgba(150,40,30,0.35)' : 'rgba(70,58,38,0.45)';
     c.beginPath();
-    CAP_POINTS.filter(p => p.line === L).concat([CAP_POINTS[O_IDX]])
+    const pts = CAP_POINTS.filter(p => p.line === L);
+    pts.concat([CAP_POINTS[pts[pts.length - 1].next]])
       .forEach((p, i) => (i ? c.lineTo(ox + p.x * k, oy + p.y * k) : c.moveTo(ox + p.x * k, oy + p.y * k)));
     c.stroke();
   }
@@ -1645,7 +2328,7 @@ function drawPoints() {
     c.setLineDash([]); c.lineDashOffset = 0;
     // capture progress arc, drawn in the colour of whoever the needle leans toward
     if (Math.abs(prog) > 0.01 && Math.abs(prog) < 0.999) {
-      c.strokeStyle = ptColor(prog > 0 ? 'de' : 'su'); c.lineWidth = 12;
+      c.strokeStyle = ptColor(prog > 0 ? 'axis' : 'allies'); c.lineWidth = 12;
       c.beginPath(); c.arc(p.x, p.y, p.r - 14, -Math.PI / 2, -Math.PI / 2 + TAU * Math.abs(prog)); c.stroke();
     }
     // letter + name painted on the ground
@@ -1695,7 +2378,8 @@ function drawMarks() {
 }
 
 // top-down houses: shadow, two-pitch roof with a ridge, thatch/plank texture; ruins are roofless shells
-const ROOFS = { house: [['#bba366', '#9d874f'], ['#c7b27a', '#a8925c'], ['#a7905a', '#8a7545']], barn: [['#7d6a52', '#635341']], church: [['#7f9a86', '#62796a']] };
+const ROOFS = { house: [['#bba366', '#9d874f'], ['#c7b27a', '#a8925c'], ['#a7905a', '#8a7545']], barn: [['#7d6a52', '#635341']], church: [['#7f9a86', '#62796a']],
+  block: [['#a0624c', '#83503e'], ['#8f8a80', '#76716a'], ['#a87a5a', '#8a6248'], ['#7e6f62', '#665a50']] };   // town: tiled and slate roofs
 function drawBuilding(c, b) {
   const hw = b.w / 2, hh = b.h / 2;
   c.save(); c.translate(b.x + 9, b.y + 11); c.rotate(b.a);
@@ -1718,7 +2402,7 @@ function drawBuilding(c, b) {
   }
   const set = ROOFS[b.kind] || ROOFS.house, [lt, dk] = set[Math.floor(b.s * set.length) % set.length];
   // whitewashed wall edge peeking out under the eaves
-  c.fillStyle = b.kind === 'barn' ? '#5a4a38' : '#e4dcc4'; c.fillRect(-hw, -hh, b.w, b.h);
+  c.fillStyle = b.kind === 'barn' ? '#5a4a38' : b.kind === 'block' ? '#b5aa96' : '#e4dcc4'; c.fillRect(-hw, -hh, b.w, b.h);
   const e = 3;
   c.fillStyle = lt; c.fillRect(-hw + e, -hh + e, b.w - 2 * e, hh - e);
   c.fillStyle = dk; c.fillRect(-hw + e, 0, b.w - 2 * e, hh - e);
@@ -1742,6 +2426,32 @@ function drawBuilding(c, b) {
 function drawBuildings() {
   for (const b of BUILDINGS) if (inView(b.x, b.y, b.br + 20)) drawBuilding(ctx, b);
 }
+// the woods' canopy goes over vehicles, so what's under the trees is hidden, except a clearing round your own tank
+function drawCanopy() {
+  if (!FORESTS.length) return;
+  const me = state === 'play' ? myTank() : null;
+  ctx.save();
+  if (me && WOODS.inside(me.x, me.y)) {
+    ctx.beginPath(); ctx.rect(view.x0 - 100, view.y0 - 100, view.x1 - view.x0 + 200, view.y1 - view.y0 + 200);
+    ctx.arc(me.x, me.y, me.r * 3.2, 0, TAU); ctx.clip('evenodd');
+  }
+  for (const f of FORESTS) {
+    if (!inView(f.x, f.y, f.r * 1.3)) continue;
+    ctx.fillStyle = 'rgba(30,32,15,0.3)';
+    for (const t of f.trees) if (inView(t.x, t.y, t.r + 20)) { ctx.beginPath(); ctx.arc(t.x + 8, t.y + 10, t.r, 0, TAU); ctx.fill(); }
+    for (const t of f.trees) {
+      if (!inView(t.x, t.y, t.r + 10)) continue;
+      ctx.fillStyle = t.c; ctx.beginPath(); ctx.arc(t.x, t.y, t.r, 0, TAU); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,200,0.08)'; ctx.beginPath(); ctx.arc(t.x - t.r * 0.25, t.y - t.r * 0.3, t.r * 0.55, 0, TAU); ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+// the woods on the minimap and the battle map (scale k, offset ox/oy)
+function drawForestMap(c, k, ox, oy) {
+  c.fillStyle = PALETTE.mapForest;
+  for (const f of FORESTS) { c.beginPath(); f.pts.forEach(([x, y], i) => (i ? c.lineTo(ox + x * k, oy + y * k) : c.moveTo(ox + x * k, oy + y * k))); c.closePath(); c.fill(); }
+}
 function drawTrees() {
   for (const t of decor.trees) {
     if (!inView(t.x, t.y, t.r + 20)) continue;
@@ -1757,7 +2467,7 @@ function drawTrees() {
 function drawBushes() {
   for (const b of decor.bushes) {
     if (!inView(b.x, b.y, 60)) continue;
-    ctx.fillStyle = '#6d7440';
+    ctx.fillStyle = PALETTE.bushes;
     ctx.beginPath();
     for (const [dx, dy, r] of b.blobs) { ctx.moveTo(b.x + dx + r, b.y + dy); ctx.arc(b.x + dx, b.y + dy, r, 0, TAU); }
     ctx.fill();
@@ -1876,9 +2586,9 @@ function drawBullet(b) {
     const len = trailLen(b, 26 + b.r * 4), ca = Math.cos(b.a), sa = Math.sin(b.a);
     if (len < 1) return;
     ctx.lineCap = 'round';
-    ctx.strokeStyle = b.team === 'su' ? 'rgba(255,90,60,0.35)' : 'rgba(255,200,90,0.35)'; ctx.lineWidth = b.r * 2.6;
+    ctx.strokeStyle = b.team === 'allies' ? 'rgba(255,90,60,0.35)' : 'rgba(255,200,90,0.35)'; ctx.lineWidth = b.r * 2.6;
     ctx.beginPath(); ctx.moveTo(b.x - ca * len, b.y - sa * len); ctx.lineTo(b.x, b.y); ctx.stroke();
-    ctx.strokeStyle = b.team === 'su' ? '#ffb09a' : '#fff0b8'; ctx.lineWidth = Math.max(1.5, b.r * 0.9);
+    ctx.strokeStyle = b.team === 'allies' ? '#ffb09a' : '#fff0b8'; ctx.lineWidth = Math.max(1.5, b.r * 0.9);
     ctx.beginPath(); ctx.moveTo(b.x - ca * len * 0.7, b.y - sa * len * 0.7); ctx.lineTo(b.x, b.y); ctx.stroke();
     ctx.lineCap = 'butt';
     return;
@@ -1886,7 +2596,7 @@ function drawBullet(b) {
   // tank shell: a long, fading tracer trail (red for Soviet rounds, white-yellow for German), a hot
   // glowing core and the projectile itself at the head
   const ca = Math.cos(b.a), sa = Math.sin(b.a), full = 70 + b.r * 9, len = Math.max(0.5, trailLen(b, full)), w = Math.max(2.2, b.r * 0.9);
-  const su = b.team === 'su', tx = b.x - ca * len, ty = b.y - sa * len;
+  const su = b.team === 'allies', tx = b.x - ca * len, ty = b.y - sa * len;
   const grad = ctx.createLinearGradient(tx, ty, b.x, b.y);
   grad.addColorStop(0, su ? 'rgba(240,50,25,0)' : 'rgba(255,160,40,0)');
   grad.addColorStop(1, su ? 'rgba(240,60,30,0.7)' : 'rgba(255,165,45,0.7)');
@@ -1951,12 +2661,14 @@ function drawTankWorld(t) {
 
 function drawLabels(t) {
   const isMe = you && t.id === you.id;
+  if (isMe && armorView && state === 'play') return;   // the x-ray labels the faces instead
   const ally = you && t.team === you.team;
   const y0 = t.y - t.r * 1.45 - 6;
-  if (!you || ally) {   // enemy crews stay anonymous
+  const tags = Z.RANGE && !isMe ? true : SET.nameTags === 'allies' ? !you || ally : SET.nameTags === 'self' && isMe;
+  if (tags) {   // enemy crews stay anonymous
     const fs = Math.round(15 + t.r * 0.12);
     // you and your allies: the vehicle as a small subtitle under the name (the name moves up to make room)
-    const sub = you && ally && t.cls ? t.cls.name : null, ss = Math.round(fs * 0.62);
+    const sub = you && ally && t.cls && !(Z.RANGE && t.name === t.cls.name) ? t.cls.name : null, ss = Math.round(fs * 0.62);
     const y = sub ? y0 - ss - 1 : y0;
     if (sub) {
       ctx.font = `400 ${ss}px Oswald, Impact, sans-serif`;
@@ -1973,7 +2685,7 @@ function drawLabels(t) {
     ctx.strokeText(t.name, tx, y);
     ctx.fillStyle = isMe ? '#ffffff' : !you ? '#f0ead2' : '#e6f2d8';
     ctx.fillText(t.name, tx, y);
-    drawInsignia(ctx, t.team, t.rank, tx - tw / 2 - 10, y - fs * 0.5, fs * 1.05);
+    drawInsignia(ctx, t.cls.faction, t.rank, tx - tw / 2 - 10, y - fs * 0.5, fs * 1.05);
   }
   if (t.hp < 0.999 || isMe) hpBar(t.x, t.y + t.r * 1.3 + 8, t.r * 2.2, t.hp, !you || ally ? '#86c25a' : '#d6553f');
 }
@@ -2017,10 +2729,10 @@ function updateCamera(dt) {
   }
   const k = 1 - Math.exp(-dt * rate);
   cam.x += (tx - cam.x) * k; cam.y += (ty - cam.y) * k;
-  const zoom = view2.sight ? view2.sightZoom : state === 'play' ? view2.zoom : 1;
+  const zoom = view2.sight ? view2.sightZoom : state === 'play' ? (armorView ? Math.max(view2.zoom, SET.xrayZoom) : view2.zoom) : 1;   // F leans in on your tank
   const target = Math.max(W, H * 16 / 9) / (VIEW_W * fov) * zoom;
   cam.scale += (target - cam.scale) * (1 - Math.exp(-dt * (view2.sight ? 9 : 5)));
-  cam.shake = Math.max(0, cam.shake - dt * 30);
+  cam.shake = SET.shake ? Math.max(0, cam.shake - dt * 30) : 0;
 }
 
 // gunner's sight: dark scope vignette and a German-style triangle reticle at the cursor
@@ -2082,11 +2794,14 @@ function renderWorld() {
   for (const t of vTanks) if (inView(t.x, t.y, t.r * 4)) drawTankWorld(t);
   drawBushes();
   drawTrees();
+  drawCanopy();
   drawParticles('top');
+  xrayA = clamp(xrayA + ((armorView && state === 'play' && !escOpen()) ? 1 : -1) * 0.12, 0, 1);   // ~150 ms in, ~150 ms out
+  if (xrayA > 0 && you && state === 'play') drawArmorXray();
   for (const t of vTanks) if (inView(t.x, t.y, t.r * 4)) drawLabels(t);
 
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
-  for (const tx of texts) {
+  for (const tx of SET.floatText ? texts : []) {
     const age = now - tx.t;
     ctx.globalAlpha = clamp(1.4 - age, 0, 1);
     ctx.font = `600 ${tx.size}px Oswald, Impact, sans-serif`;
@@ -2201,6 +2916,123 @@ function hudText(s, x, y, size, color, align = 'center', weight = 600) {
   ctx.strokeText(s, x, y);
   ctx.fillStyle = color; ctx.fillText(s, x, y);
 }
+// ---- armour and components x-ray (hold F) ----
+// Drawn over your own tank in the world, turning with the hull, over everything (trees and canopy too). Each hull
+// face carries a plate as thick as its armour, coloured like the armour card (armorColor: red thin .. green thick),
+// with a chip just outside it in mm (the front: the thickness a shot meets head-on, and the plate and its slope). Inside the hull each
+// component is tinted in the zone where hits reach it (the same zones as hitParts in server/game.js), by its
+// health; a destroyed one blinks red with its repair countdown. Sizes are in screen pixels, whatever the zoom.
+const ARMOR_ZONES = {   // [u0, u1, v0, v1]: u along the hull, rear (-1) .. front (1); v out from the centre line (0 .. 1), both sides
+  tracks: [-1, 1, 0.78, 1],
+  ammo:   [-0.35, 0.35, 0, 0.78],
+  engine: [-1, -0.35, 0, 0.5],
+  fuel:   [-1, -0.35, 0.5, 0.78],
+};
+// a component's colour by health: calm x-ray cyan when whole, amber when hurt, red when nearly gone
+function xrayHealthCol(f, alpha) {
+  const stops = [[0, [215, 70, 50]], [0.5, [230, 160, 60]], [1, [140, 210, 225]]];
+  const i = f > 0.5 ? 2 : 1, [f0, c0] = stops[i - 1], [f1, c1] = stops[i], t = clamp((f - f0) / (f1 - f0), 0, 1);
+  return `rgba(${c0.map((v, k) => Math.round(v + (c1[k] - v) * t)).join(',')},${alpha})`;
+}
+let xrayA = 0;   // fades in while F is held, out after
+function drawArmorXray() {
+  const A = window.ZARMOR, me = myTank();
+  if (!A || !me || !me.cls) return;
+  const cls = me.cls, px = 1 / cam.scale;   // px: one screen pixel in world units
+  const arm = A.armorOf(cls.id) || [50, 30, 20], slope = A.slopeOf(cls.id);
+  const eff = Math.round(arm[0] / Math.cos(slope * Math.PI / 180));
+  const ids = A.COMPONENT_IDS, pt = Array.isArray(you.pt) ? you.pt : ids.map(() => 0), ph = Array.isArray(you.ph) ? you.ph : ids.map(() => 1);
+  const hl = cls.hull[0] * me.r / 2, hw = cls.hull[1] * me.r / 2;
+  const fade = xrayA, blink = 0.55 + 0.45 * Math.sin(now * 9);
+  ctx.save();
+  ctx.globalAlpha = fade;
+  ctx.translate(me.x, me.y); ctx.rotate(me.hullA);   // hull frame: +x the front, y across
+  // the hull's shell: a dark see-through plate with a pale blueprint edge and faint scan lines
+  const rr = Math.min(hl, hw) * 0.12;
+  ctx.beginPath(); ctx.roundRect(-hl, -hw, hl * 2, hw * 2, rr);
+  ctx.fillStyle = 'rgba(10,22,28,0.62)'; ctx.fill();
+  ctx.save(); ctx.clip();
+  ctx.strokeStyle = 'rgba(150,215,230,0.07)'; ctx.lineWidth = px;
+  for (let y = -hw + 3 * px; y < hw; y += 4 * px) { ctx.beginPath(); ctx.moveTo(-hl, y); ctx.lineTo(hl, y); ctx.stroke(); }
+  ctx.restore();
+  ctx.beginPath(); ctx.roundRect(-hl, -hw, hl * 2, hw * 2, rr);
+  ctx.strokeStyle = 'rgba(170,225,235,0.85)'; ctx.lineWidth = 1.5 * px; ctx.stroke();
+  // components: rounded cells inside the hull, outlined and lightly filled by health
+  const named = [];
+  const inset = 2.5 * px, cr = 3 * px;
+  ids.forEach((k, i) => {
+    const z = ARMOR_ZONES[k];
+    if (A.COMPONENTS[k].disabled || !z) return;
+    const [u0, u1, v0, v1] = z, down = pt[i] > 0, hp = down ? 0 : ph[i];
+    const x0 = u0 * hl + inset, w = (u1 - u0) * hl - 2 * inset;
+    const cells = v0 === 0 ? [[-v1 * hw, 2 * v1 * hw]] : [[-v1 * hw, (v1 - v0) * hw], [v0 * hw, (v1 - v0) * hw]];
+    for (const [y0, h] of cells) {
+      ctx.beginPath(); ctx.roundRect(x0, y0 + inset, w, h - 2 * inset, cr);
+      ctx.fillStyle = down ? `rgba(215,70,50,${0.35 + 0.3 * blink})` : xrayHealthCol(hp, 0.16 + (1 - hp) * 0.3);
+      ctx.fill();
+      ctx.strokeStyle = down ? `rgba(255,110,80,${0.6 + 0.4 * blink})` : xrayHealthCol(hp, 0.85);
+      ctx.lineWidth = 1.2 * px; ctx.stroke();
+    }
+    // every cell named: the centre ones across the screen, the narrow side pairs (tracks, fuel tanks) along the hull
+    if (v0 === 0) named.push([k, down ? pt[i] : 0, hp, (u0 + u1) / 2 * hl, 0, false]);
+    else for (const sd of [-1, 1]) named.push([k, down ? pt[i] : 0, hp, (u0 + u1) / 2 * hl, sd * (v0 + v1) / 2 * hw, true]);
+  });
+  // armour: a plate along each face, as thick as the plate (rounded ends, dark edge), coloured like the armour card
+  const bar = mm => (2.5 + clamp(mm / 150, 0, 1) * 7) * px, gap = 3 * px;
+  const plate = (x1, y1, x2, y2, t, mm) => {
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.lineWidth = t + 2 * px;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    ctx.strokeStyle = armorColor(mm); ctx.lineWidth = t;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  };
+  const fb = bar(eff), sb = bar(arm[1]), rb = bar(arm[2]), e = hw * 0.82, s2 = hl * 0.88;
+  plate(hl + gap + fb / 2, -e, hl + gap + fb / 2, e, fb, eff);
+  plate(-hl - gap - rb / 2, -e, -hl - gap - rb / 2, e, rb, arm[2]);
+  plate(-s2, -hw - gap - sb / 2, s2, -hw - gap - sb / 2, sb, arm[1]);
+  plate(-s2, hw + gap + sb / 2, s2, hw + gap + sb / 2, sb, arm[1]);
+  ctx.restore();
+  // labels: small dark chips that stay upright and the same size whatever the zoom
+  const c = Math.cos(me.hullA), sn = Math.sin(me.hullA);
+  const at = (u, v) => [me.x + u * c - v * sn, me.y + u * sn + v * c];
+  // a chip sits just off its face, pushed out along (ux, uy) by its own half-size in that direction so it never
+  // overlaps the plate, whichever way the hull is turned
+  const chip = ([ax, ay], [ux, uy], main, col, sub = null, size = 13) => {
+    ctx.font = `600 ${size}px Oswald, Impact, sans-serif`;
+    const w1 = ctx.measureText(main).width;
+    ctx.font = '400 10px Oswald, Impact, sans-serif';
+    const w2 = sub ? ctx.measureText(sub).width : 0, w = Math.max(w1, w2) + 14, h = sub ? size + 17 : size + 8;
+    const push = (6 + w / 2 * Math.abs(ux) + h / 2 * Math.abs(uy)) * px, x = ax + ux * push, y = ay + uy * push;
+    ctx.save(); ctx.translate(x, y); ctx.scale(px, px); ctx.globalAlpha = fade;
+    ctx.beginPath(); ctx.roundRect(-w / 2, -h / 2, w, h, 4);
+    ctx.fillStyle = 'rgba(14,16,14,0.82)'; ctx.fill();
+    ctx.strokeStyle = col; ctx.globalAlpha = fade * 0.55; ctx.lineWidth = 1; ctx.stroke(); ctx.globalAlpha = fade;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = `600 ${size}px Oswald, Impact, sans-serif`; ctx.fillStyle = col;
+    ctx.fillText(main, 0, sub ? -h / 2 + size / 2 + 4 : 0.5);
+    if (sub) { ctx.font = '400 10px Oswald, Impact, sans-serif'; ctx.fillStyle = '#a99f78'; ctx.fillText(sub, 0, h / 2 - 8); }
+    ctx.restore();
+  };
+  // along the hull, but never upside down
+  const alongA = Math.cos(me.hullA) >= 0 ? me.hullA : me.hullA + Math.PI;
+  const tag = ([x, y], txt, col, along = false) => {   // component names: plain letter-spaced caps, no box, inside the hull
+    ctx.save(); ctx.translate(x, y); if (along) ctx.rotate(alongA); ctx.scale(px, px); ctx.globalAlpha = fade;
+    ctx.font = `600 ${along ? 8 : 9}px Oswald, Impact, sans-serif`; ctx.letterSpacing = along ? '1px' : '1.5px';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(5,12,16,0.9)'; ctx.strokeText(txt, 0, 0);
+    ctx.fillStyle = col; ctx.fillText(txt, 0, 0);
+    ctx.restore();
+  };
+  // front: the thickness a shot meets head-on, with the plate and its slope underneath
+  chip(at(hl + gap + fb, 0), [c, sn], `${eff} mm`, armorColor(eff), slope ? `${arm[0]} mm @ ${slope}°` : null, 14);
+  chip(at(-hl - gap - rb, 0), [-c, -sn], `${arm[2]} mm`, armorColor(arm[2]));
+  chip(at(0, -hw - gap - sb), [sn, -c], `${arm[1]} mm`, armorColor(arm[1]));
+  chip(at(0, hw + gap + sb), [-sn, c], `${arm[1]} mm`, armorColor(arm[1]));
+  for (const [k, secs, hp, u, v, along] of named) {
+    const name = PART_SHORT[k] || k.toUpperCase();
+    tag(at(u, v), secs ? `${name} ${mmss(secs)}` : name, secs ? '#ffb4a0' : xrayHealthCol(hp, 1), along);
+  }
+}
 function pill(x, y, w, h, f, color) {
   ctx.fillStyle = 'rgba(0,0,0,0.6)';
   rrect(ctx, x, y, w, h, h / 2); ctx.fill();
@@ -2238,7 +3070,7 @@ function drawPointIcon(i, x, y, R) {
   ctx.fillStyle = owner ? ptColor(owner) : '#59553f';
   ctx.beginPath(); ctx.arc(x, y, R, 0, TAU); ctx.fill();
   if (Math.abs(prog) > 0.01 && Math.abs(prog) < 0.999) {
-    ctx.strokeStyle = ptColor(prog > 0 ? 'de' : 'su'); ctx.lineWidth = 3;
+    ctx.strokeStyle = ptColor(prog > 0 ? 'axis' : 'allies'); ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(x, y, R + 1.5, -Math.PI / 2, -Math.PI / 2 + TAU * Math.abs(prog)); ctx.stroke();
   }
   if (contested) {
@@ -2256,34 +3088,90 @@ function drawPointIcon(i, x, y, R) {
 function drawHUD() {
   const cx = W / 2;
   rsvDrops = rsvDrops.filter(d => now - d.t < 1.2);
-  // ---- battle status: both attack lines converging on O1, and both sides' reserves ----
+  // ---- battle status: one group per goal with its attack lines converging on it, and both sides' reserves ----
   const myTeam = you ? you.team : null;
-  {
-    const step = 40, rowY = [24, 62], midY = 43;
-    const x0 = cx - (5 * step + 20) / 2;
-    const iconX = k => x0 + k * step;
-    const ox = x0 + 5 * step + 40;          // O1, with room before it for the elbow
-    const ex = x0 + 4 * step + 40;          // where both lines bend toward O1
-    LINES.forEach((L, li) => {
-      const y = rowY[li], dead = isLineDead(L);
-      ctx.strokeStyle = dead ? 'rgba(220,70,50,0.6)' : 'rgba(230,220,190,0.4)'; ctx.lineWidth = 2;
-      // elbow connector: along the row, a right angle to O1's height, then straight into O1
-      ctx.beginPath(); ctx.moveTo(iconX(0), y); ctx.lineTo(ex, y); ctx.lineTo(ex, midY); ctx.lineTo(ox, midY); ctx.stroke();
-      CAP_POINTS.forEach((p, i) => { if (p.line === L) drawPointIcon(i, iconX(p.k), y, 14); });
-      if (dead) {
-        ctx.strokeStyle = 'rgba(230,70,50,0.9)'; ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.moveTo(iconX(0) - 18, y); ctx.lineTo(iconX(4) + 18, y); ctx.stroke();
-        hudText('DEFEATED', iconX(2), y, 13, '#ff8a6a');
-      }
+  if (Z.RANGE) {
+    hudText(MAP.name.toUpperCase(), cx, 30, 24, '#e8e0c0', 'center', 600);
+    hudText('TEST RANGE · DUMMIES RESET WHEN LEFT ALONE', cx, 52, 11, '#a99f78', 'center', 400);
+  } else {
+    const step = 40, rowY = [24, 62], midY = 43, gap = 26, chainStep = 56;
+    // a group per objective that attack lines lead into; an objective behind it (Elbe: O2 behind O1) follows
+    // in the same group, joined to it
+    const groups = GOALS.filter(gi => CAP_POINTS[gi].prev.some(j => CAP_POINTS[j].line)).map(gi => {
+      const chain = [];
+      for (let j = CAP_POINTS[gi].next; j >= 0 && !CAP_POINTS[j].line && !chain.includes(j); j = CAP_POINTS[j].next) chain.push(j);
+      return { gi, chain, lines: CAP_POINTS[gi].prev.filter(j => CAP_POINTS[j].line).map(j => CAP_POINTS[j].line) };
     });
-    drawPointIcon(O_IDX, ox, midY, 17);
+    const longest = Math.max(0, ...groups.map(g => g.chain.length));
+    // one group: its lines' points, the elbow, the goal and what's behind it (and room to clear it)
+    const gw = NPT * step + 20 + longest * chainStep + (groups.length > 1 ? 40 : 0);
+    const holdW = Z.HOLD ? (CAP_POINTS.length - 1) * 64 + 2 * 130 : 0;
+    const natPad = LINES.some(lineNations) ? 40 : 0;   // room before each line's row for its nations' emblems
+    const x0 = Z.HOLD ? cx - holdW / 2 : cx - (groups.length * gw + (groups.length - 1) * gap + natPad) / 2;
+    let ox = 0;                            // the last goal's x: the clock goes just right of it
+    if (Z.HOLD) {
+      // capture and hold: the points in a row, each side's tickets either side (the one being drained pulses red)
+      const px0 = x0 + 130, held = [0, 0, 0];
+      for (const c of cps) held[c[1] || 0]++;
+      const drained = held[1] * 2 > CAP_POINTS.length ? 'allies' : held[2] * 2 > CAP_POINTS.length ? 'axis' : null;
+      ctx.strokeStyle = 'rgba(230,220,190,0.4)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(px0, midY); ctx.lineTo(px0 + (CAP_POINTS.length - 1) * 64, midY); ctx.stroke();
+      CAP_POINTS.forEach((p, i) => drawPointIcon(i, px0 + i * 64, midY, 17));
+      const tk = tickets || [Z.TICKETS, Z.TICKETS];
+      [['axis', x0 + 58, tk[0]], ['allies', x0 + holdW - 58, tk[1]]].forEach(([side, x, n]) => {
+        const drain = drained === side, f = clamp(n / Z.TICKETS, 0, 1), bw = 96;
+        ctx.globalAlpha = drain ? 0.7 + 0.3 * Math.sin(now * 8) : 1;
+        hudText(String(n), x, midY - 6, 24, drain ? '#ff6a4a' : '#f0e8c8', 'center', 600);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(x - bw / 2, midY + 12, bw, 6);
+        ctx.fillStyle = TEAMS[side].mini; ctx.fillRect(side === 'axis' ? x + bw / 2 - bw * f : x - bw / 2, midY + 12, bw * f, 6);
+        hudText('TICKETS', x, midY + 27, 9, '#8d8668', 'center', 400);
+      });
+      ox = x0 + holdW;
+    }
+    groups.forEach((g, n) => {
+      const gx = x0 + natPad + n * (gw + gap);
+      const iconX = k => gx + k * step;
+      ox = gx + NPT * step + 40;            // the goal, with room before it for the elbow
+      const ex = gx + (NPT - 1) * step + 40; // where the lines bend toward it
+      const goalClosed = g.lines.every(isLineClosed);
+      g.lines.forEach((L, li) => {
+        const y = g.lines.length === 1 ? midY : rowY[li], dead = isLineDead(L), closed = isLineClosed(L);
+        if (closed) ctx.globalAlpha = 0.3;   // not part of this battle
+        ctx.strokeStyle = dead ? 'rgba(220,70,50,0.6)' : 'rgba(230,220,190,0.4)'; ctx.lineWidth = 2;
+        // elbow connector: along the row, a right angle to the goal's height, then straight into it
+        ctx.beginPath(); ctx.moveTo(iconX(0), y); ctx.lineTo(ex, y); ctx.lineTo(ex, midY); ctx.lineTo(ox, midY); ctx.stroke();
+        CAP_POINTS.forEach((p, i) => { if (p.line === L) drawPointIcon(i, iconX(p.k), y, 14); });
+        const lns = lineNations(L);
+        if (lns) drawNationRow(ctx, lns, iconX(0) - 22 - (lns.length - 1) * 7, y, 14, 15);
+        if (closed) { ctx.globalAlpha = 1; hudText('CLOSED', iconX((NPT - 1) / 2), y, 12, '#c9c1a0'); }
+        else if (dead) {
+          ctx.strokeStyle = 'rgba(230,70,50,0.9)'; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.moveTo(iconX(0) - 18, y); ctx.lineTo(iconX(NPT - 1) + 18, y); ctx.stroke();
+          hudText('DEFEATED', iconX((NPT - 1) / 2), y, 13, '#ff8a6a');
+        }
+      });
+      if (goalClosed) ctx.globalAlpha = 0.3;
+      // the objectives behind this one, each joined to the one before it
+      let px = ox;
+      for (const j of g.chain) {
+        const nx = px + chainStep;
+        ctx.strokeStyle = 'rgba(230,220,190,0.4)'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(px, midY); ctx.lineTo(nx, midY); ctx.stroke();
+        drawPointIcon(j, nx, midY, 17);
+        px = nx;
+      }
+      drawPointIcon(g.gi, ox, midY, 17);
+      ox = px;                              // the clock goes past the last one
+      ctx.globalAlpha = 1;
+    });
     // reserves, one row per side, right-aligned against the objective panel: the side's emblem, then a
     // column per vehicle class with its symbol on top and the count underneath
     const colW = 30;
     // deploying as the attacker at a chosen point: its row shows that line's pool (what you'll draw from)
     const deployLine = state === 'dead' && dmap.open && dmap.sel != null && playerTeam === ATTACKER
       ? (dmap.sel >= 0 ? CAP_POINTS[dmap.sel].line : REARS[-1 - dmap.sel] && REARS[-1 - dmap.sel].line) : null;
-    ['de', 'su'].forEach((team, ti) => {
+    ['axis', 'allies'].forEach((team, ti) => {
       const lineView = team === ATTACKER && deployLine && rsvLines[LINES.indexOf(deployLine)];
       const r = lineView ? rsvLines[LINES.indexOf(deployLine)] : rsv[ti], y = rowY[ti];
       let x = x0 - 34 - colW / 2;
@@ -2311,18 +3199,33 @@ function drawHUD() {
       if (lineView) hudText(`${deployLine} RESERVES`, lx, y + 9, 9, '#b9b195', 'right', 400);
       ctx.save(); ctx.translate(lx - lw - 15, y); drawFactionMark(ctx, team, 9); ctx.restore();
     });
-    // battle clock just right of O1 (red and pulsing in the last two minutes), then ATTACK / DEFEND
+    // battle clock just right of the last goal (red and pulsing in the last two minutes), then ATTACK / DEFEND
     let tx = ox + 34;
-    if (!phase && battleLeft > 0) {
+    if (!phase && suddenDeath) {
+      // no clock: the attacker is hanging on to an objective
+      ctx.globalAlpha = 0.7 + 0.3 * Math.sin(now * 6);
+      hudText('SUDDEN DEATH', tx, midY + 1, 24, '#ff6a4a', 'left', 600);
+      ctx.globalAlpha = 1;
+      ctx.font = '600 24px Oswald, Impact, sans-serif';
+      tx += ctx.measureText('SUDDEN DEATH').width + 22;
+    } else if (!phase && battleLeft > 0) {
       const mm = Math.floor(battleLeft / 60), ss = String(battleLeft % 60).padStart(2, '0'), late = battleLeft <= 120;
       const txt = `${mm}:${ss}`, fs = late ? 30 : 27;
       ctx.globalAlpha = late ? 0.75 + 0.25 * Math.sin(now * 6) : 1;
       hudText(txt, tx, midY + 1, fs, late ? '#ff6a4a' : '#e8e0c0', 'left', 600);
       ctx.globalAlpha = 1;
       ctx.font = `600 ${fs}px Oswald, Impact, sans-serif`;
+      // time just added: "+1:30" rising off the clock
+      if (clockBonus && now - clockBonus.t < 2.5) {
+        const a = (now - clockBonus.t) / 2.5;
+        ctx.globalAlpha = clamp((1 - a) * 2, 0, 1);
+        hudText(`+${mmss(clockBonus.s)}`, tx + ctx.measureText(txt).width / 2, midY + 26 + a * 10, 15, '#9fe0a0', 'center', 600);
+        ctx.globalAlpha = 1;
+        ctx.font = `600 ${fs}px Oswald, Impact, sans-serif`;
+      }
       tx += ctx.measureText('00:00').width + 22;              // fixed width so ATTACK/DEFEND doesn't jiggle as digits change
     }
-    if (myTeam) hudText(myTeam === ATTACKER ? 'ATTACK' : 'DEFEND', tx, midY, 20, myTeam === ATTACKER ? '#f6e27a' : '#d9e3ea', 'left');
+    if (myTeam && !Z.HOLD) hudText(myTeam === ATTACKER ? 'ATTACK' : 'DEFEND', tx, midY, 20, myTeam === ATTACKER ? '#f6e27a' : '#d9e3ea', 'left');
   }
 
   // ---- kill feed: top right, plain outlined text, newest on top ----
@@ -2371,9 +3274,10 @@ function drawHUD() {
     ctx.font = '400 12px Oswald, Impact, sans-serif';
     const ox = 28 + ctx.measureText(`${online} online`).width + 10;
     hudText(`${pm} ms`, ox, 18, 12, pc, 'left', 400);
+    if (SET.fps) hudText(`${Math.round(fpsAvg)} fps`, ox + ctx.measureText(`${pm} ms`).width + 10, 18, 12, '#e8e0c0', 'left', 400);
   }
   // logistics load, top left under the connection line: a hollow ring filling clockwise from 12 o'clock
-  if (connected && state !== 'menu') {
+  if (connected && state !== 'menu' && !Z.RANGE) {
     const load = logiLoad(), f = clamp(load / logiLimit(), 0, 1), x = 30, y = 52, R = 14, col = logiColor(f);
     drawLogiRing(ctx, x, y, R, 5, f);
     hudText('LOGISTICS', x + R + 10, y - 7, 10, '#a99f78', 'left', 400);
@@ -2383,7 +3287,6 @@ function drawHUD() {
   if (you && state === 'play') {
     const cls = clsByIdx(you.c);
     const by = H - 64;   // anchor for the capture-status readout below
-    if (autofire) hudText('AUTOFIRE', cx, H - 62, 13, '#f6e27a');
 
     const me = myTank();
     // ---- capture status while standing in a zone ----
@@ -2391,16 +3294,16 @@ function drawHUD() {
       const i = CAP_POINTS.findIndex(p => Math.hypot(me.x - p.x, me.y - p.y) < p.r);
       if (i >= 0) {
         const p = CAP_POINTS[i], [prog, ow, contested, active] = cps[i], owner = OWNER[ow];
-        const mine = you.team === 'de' ? prog : -prog;       // -1 enemy .. +1 ours
+        const mine = you.team === 'axis' ? prog : -prog;       // -1 enemy .. +1 ours
         let text, col = '#f3ead0';
         const canMe = you.team === ATTACKER ? cps[i][6] : cps[i][7];
         const need = you.team === ATTACKER ? CAP_POINTS[i].prev.map(j => CAP_POINTS[j].id).join(' or ') : CAP_POINTS[CAP_POINTS[i].next] ? CAP_POINTS[CAP_POINTS[i].next].id : '';
-        if (p.line && isLineDead(p.line)) { text = `LINE ${p.line} DEFEATED`; col = '#ff8a6a'; }
+        if (p.line && isLineDead(p.line)) { text = isLineClosed(p.line) ? `LINE ${p.line} CLOSED THIS BATTLE` : `LINE ${p.line} DEFEATED`; col = '#ff8a6a'; }
         else if (!active || (!canMe && owner !== you.team)) {
           text = owner === you.team ? `${p.id} SECURE` : `${p.id} LOCKED — hold ${need} first`;
           col = '#b9b195';
         } else if (contested) { text = `CONTESTED — ${p.id} · even strength`; col = '#ff8a6a'; }
-        else if (((you.team === 'de' ? cps[i][4] : cps[i][5]) || 0) < ((you.team === 'de' ? cps[i][5] : cps[i][4]) || 0)) {
+        else if (((you.team === 'axis' ? cps[i][4] : cps[i][5]) || 0) < ((you.team === 'axis' ? cps[i][5] : cps[i][4]) || 0)) {
           text = `OUTNUMBERED — ${p.id}`; col = '#ff8a6a';
         }
         else if (owner === you.team && mine >= 0.999) text = `HOLDING ${p.id} · ${p.name}`;
@@ -2410,12 +3313,12 @@ function drawHUD() {
         const sw = 260, sy = by - 92;
         hudText(text, cx, sy, 17, col);
         ctx.fillStyle = 'rgba(0,0,0,0.6)'; rrect(ctx, cx - sw / 2, sy + 12, sw, 10, 5); ctx.fill();
-        ctx.fillStyle = ptColor(mine >= 0 ? you.team : (you.team === 'de' ? 'su' : 'de'));
+        ctx.fillStyle = ptColor(mine >= 0 ? you.team : (you.team === 'axis' ? 'allies' : 'axis'));
         if (mine >= 0) ctx.fillRect(cx, sy + 14, (sw / 2 - 2) * mine, 6);
         else ctx.fillRect(cx + (sw / 2 - 2) * mine, sy + 14, -(sw / 2 - 2) * mine, 6);
         ctx.fillStyle = '#fff'; ctx.fillRect(cx - 1, sy + 11, 2, 12);
         // who's in the circle: your side at the right end of the bar (the way your progress grows), the enemy at the left
-        const enemy = you.team === 'de' ? 'su' : 'de', cnt = t => (t === 'de' ? cps[i][4] : cps[i][5]) || 0;
+        const enemy = you.team === 'axis' ? 'allies' : 'axis', cnt = t => (t === 'axis' ? cps[i][4] : cps[i][5]) || 0;
         [[you.team, cx + sw / 2 + 16, 'left'], [enemy, cx - sw / 2 - 16, 'right']].forEach(([t, ex, al]) => {
           const n = cnt(t);
           ctx.globalAlpha = n ? 1 : 0.45;
@@ -2467,7 +3370,7 @@ function drawHUD() {
       const dx = mx - bx, dy = my - by2, dist = Math.hypot(dx, dy);
       const off = Math.abs(angDiff(Math.atan2(dy, dx), ga));
       const onTarget = off < 0.035;
-      if (dist > 30) {
+      if (dist > 30 && SET.aimLine) {
         // only the line the barrel is actually laid on, out to the cursor's range
         const wd = dist / sc, ex = wx + Math.cos(ga) * wd, ey = wy + Math.sin(ga) * wd;
         // stopped by a house, or a crate/drum/depot in the way?
@@ -2502,17 +3405,27 @@ function setMinimapScale(v) {
   try { localStorage.setItem('zitadelle.minimap', minimapScale.toFixed(2)); } catch (e) { /* ignore */ }
 }
 const minimapSize = () => Math.min(170 * minimapScale, W * 0.45, H * 0.6);
+// the river on the minimap and the battle map (scale k, offset ox/oy)
+function drawRiverMap(c, k, ox, oy) {
+  if (!RIVER) return;
+  c.strokeStyle = 'rgba(70,105,120,0.9)'; c.lineWidth = Math.max(2, RIVER.hw * 2 * k); c.lineJoin = 'round';
+  c.beginPath(); RIVER.pts.forEach(([x, y], i) => (i ? c.lineTo(ox + x * k, oy + y * k) : c.moveTo(ox + x * k, oy + y * k))); c.stroke();
+  c.fillStyle = '#8f7a5a';
+  for (const b of RIVER.bridges) { c.beginPath(); c.arc(ox + b.x * k, oy + b.y * k, Math.max(2, 80 * k), 0, TAU); c.fill(); }
+}
 function drawMinimap() {
   const s = minimapSize(), x = W - s - 12, y = H - s - 12, k = s / WORLD;
   ctx.save();
   const MA = 0.72;   // see the battlefield through it
   ctx.globalAlpha = MA;
   ctx.fillStyle = 'rgba(40,36,22,0.7)'; ctx.fillRect(x - 3, y - 3, s + 6, s + 6);
-  ctx.fillStyle = 'rgba(184,174,121,0.85)'; ctx.fillRect(x, y, s, s);
+  ctx.fillStyle = PALETTE.minimap; ctx.fillRect(x, y, s, s);
+  drawForestMap(ctx, k, x, y);
+  drawRiverMap(ctx, k, x, y);
   ctx.fillStyle = 'rgba(70,58,38,0.6)';
   for (const b of BUILDINGS) ctx.fillRect(x + b.x * k - 1, y + b.y * k - 1, 2, 2);
   for (const r of REARS) {
-    ctx.fillStyle = r.line && isLineDead(r.line) ? 'rgba(60,40,30,0.35)' : r.team === 'de' ? 'rgba(80,95,108,0.6)' : 'rgba(160,50,35,0.5)';
+    ctx.fillStyle = r.line && isLineDead(r.line) ? 'rgba(60,40,30,0.35)' : r.team === 'axis' ? 'rgba(80,95,108,0.6)' : 'rgba(160,50,35,0.5)';
     ctx.beginPath(); ctx.arc(x + r.x * k, y + r.y * k, 380 * k, 0, TAU); ctx.fill();
   }
   drawRoute(ctx, k, x, y, 2);
@@ -2556,30 +3469,37 @@ function drawMinimap() {
 // =====================================================================
 // Player actions
 // =====================================================================
-let playerName = 'Commander', playerTeam = 'de';
+let playerName = 'Commander', playerTeam = 'axis';
 let inputT = 0;
 // chosen vehicle per side, remembered between sessions
-const selCls = { de: START_CLASS.de, su: START_CLASS.su };
+const selCls = { axis: startClass('axis', null), allies: startClass('allies', null) };
+// the vehicle you'd deploy as team at sp: your pick if it fights there, else your last pick of a nation that
+// does, else that spot's starting vehicle
+function pickFor(team, sp) {
+  if (classOk(selCls[team], team, sp)) return selCls[team];
+  for (const n of nationsAt(team, sp)) if (classOk(selCls['n:' + n], team, sp)) return selCls['n:' + n];
+  return startClass(team, sp);
+}
 function sendInput(dt) {
   inputT -= dt;
   if (inputT > 0 || state !== 'play' || !you || !you.alive) return;
   inputT = INPUT_RATE;
   // hull-relative: W/S throttle, A/D (or ←/→) steer the hull
   const k = c => (keys.has(c) ? 1 : 0);
-  const th = (k('w') || k('arrowup')) - (k('s') || k('arrowdown'));
-  const rot = (k('d') || k('arrowright')) - (k('a') || k('arrowleft'));
+  const th = (k(SET.keys.forward) || k('arrowup')) - (k(SET.keys.back) || k('arrowdown'));
+  const rot = (k(SET.keys.right) || k('arrowright')) - (k(SET.keys.left) || k('arrowleft'));
   // while the spotting wheel is open the gun stays laid where it was when Q went down
   const ax = markWheel ? markWheel.wx : cam.x + (mouse.x - W / 2) / cam.scale;
   const ay = markWheel ? markWheel.wy : cam.y + (mouse.y - H / 2) / cam.scale;
-  send({ t: 'in', th, rot, ax: Math.round(ax), ay: Math.round(ay), f: (mouse.down || autofire) && !showBoard && !markWheel ? 1 : 0, m: mouse.rdown && !showBoard ? 1 : 0, cx: Math.round(cam.x), cy: Math.round(cam.y) });
+  send({ t: 'in', th, rot, ax: Math.round(ax), ay: Math.round(ay), f: mouse.down && !showBoard && !escOpen() && !markWheel ? 1 : 0, m: mouse.rdown && !showBoard ? 1 : 0, cx: Math.round(cam.x), cy: Math.round(cam.y) });
 }
 
 // switch sides: only allowed in the break between battles
 function switchSides() {
   // still choosing where to join: just pick the other side (the server enforces the mid-battle lock)
-  if (!you) { playerTeam = playerTeam === 'de' ? 'su' : 'de'; selectFaction(playerTeam); onTeamChanged(); return; }
+  if (!you) { playerTeam = playerTeam === 'axis' ? 'allies' : 'axis'; selectFaction(playerTeam); onTeamChanged(); return; }
   if (!phase) { bigMessage('You can only switch sides between battles', 2); return; }
-  playerTeam = playerTeam === 'de' ? 'su' : 'de';
+  playerTeam = playerTeam === 'axis' ? 'allies' : 'axis';
   send({ t: 'switch', c: selCls[playerTeam] });
   try { localStorage.setItem('zitadelle.team', playerTeam); } catch (e) { /* ignore */ }
   if (state === 'dead') onTeamChanged();
@@ -2596,24 +3516,58 @@ function deploy(team) {
     if (!phase) Music.play('intro', team);
   }
   state = 'play';
-  autofire = false;
   closeDeployMap();
   document.body.classList.add('playing');
   ui.menu.classList.add('hidden');
   Sound.init();
 }
+// ---- battle menu (Esc while driving): the battle carries on underneath; your tank stops and holds fire ----
+const escEl = () => document.getElementById('escmenu');
+function escOpen() { const el = escEl(); return !!el && !el.classList.contains('hidden'); }
+function openEscMenu() {
+  const el = escEl();
+  if (!el || state !== 'play') return;
+  keys.clear(); mouse.down = mouse.rdown = false; armorView = false; markWheel = null;
+  document.body.classList.remove('playing');   // show the cursor
+  const sw = document.getElementById('escswitch');
+  sw.disabled = !phase; sw.title = phase ? 'Switch sides (T)' : 'You can only switch sides between battles';
+  el.classList.remove('hidden');
+}
+function closeEscMenu() {
+  const el = escEl();
+  document.getElementById('settings').classList.add('hidden');
+  if (!el || el.classList.contains('hidden')) return;
+  el.classList.add('hidden');
+  if (state === 'play') document.body.classList.add('playing');
+}
 function backToMenu() {
   state = 'menu';
+  closeEscMenu();
   closeDeployMap();
   document.body.classList.remove('playing');
   ui.menu.classList.remove('hidden');
 }
 function onPlayerDeath(e) {
   state = 'dead';
+  closeEscMenu();
   document.body.classList.remove('playing');
   mouse.down = false;
-  document.getElementById('dkiller').innerHTML =
-    `Knocked out by <b style="color:${e.kt ? TEAMS[e.kt].mini : '#d9b46b'}">${escapeHtml(e.kn)}</b>${e.kc ? ' &middot; ' + escapeHtml(e.kc) : ''}`;
+  // who got you: their vehicle, their nation's emblem and rank, their name and vehicle (or, if it wasn't a
+  // tank, just what happened)
+  const killer = e.ki >= 0 && clsByIdx(e.ki), lost = e.vi != null && clsByIdx(e.vi);
+  document.getElementById('dkill').classList.toggle('hidden', !killer);
+  document.getElementById('dreason').classList.toggle('hidden', !!killer);
+  if (killer) {
+    drawPreview(document.getElementById('dkcv'), killer.id, e.kt || killer.faction, 0);
+    const bc = document.getElementById('dkbadge'), c = bc.getContext('2d');
+    c.clearRect(0, 0, bc.width, bc.height);
+    c.save(); c.translate(bc.height / 2, bc.height / 2); drawFactionMark(c, killer.faction, bc.height * 0.34); c.restore();
+    if (e.kr >= 0) drawInsignia(c, killer.faction, e.kr, bc.height * 1.55, bc.height / 2, bc.height * 0.8);
+    const nm = document.getElementById('dkname');
+    nm.textContent = e.kn; nm.style.color = e.kt ? TEAMS[e.kt].mini : '#f6ecd0';
+    document.getElementById('dkveh').textContent = killer.name;
+  } else document.getElementById('dreason').textContent = e.kn;
+  document.getElementById('dlost').textContent = lost ? lost.name : '—';
   document.getElementById('dscore').textContent = fmt(e.score);
   document.getElementById('ddeaths').textContent = e.deaths;
   document.getElementById('dkills').textContent = e.kills;
@@ -2636,12 +3590,12 @@ function spawnOptions() {
     if (r.team !== playerTeam) return;
     const lost = r.line && isLineDead(r.line);
     const empty = !lost && !poolArr(playerTeam, -1 - k).some(n => n > 0);
-    out.push({ code: -1 - k, x: r.x, y: r.y, r: 380, id: r.name, name: 'Assembly area', rear: true, ok: !lost && !empty, why: lost ? 'lost' : empty ? 'out of reserves' : '' });
+    out.push({ code: -1 - k, x: r.x, y: r.y, r: 380, id: r.name, name: Z.RANGE ? 'Firing line' : Z.HOLD ? 'Headquarters' : 'Assembly area', rear: true, ok: !lost && !empty, why: lost ? (isLineClosed(r.line) ? 'line closed' : 'lost') : empty ? 'out of reserves' : '' });
   });
   CAP_POINTS.forEach((p, i) => {
     const c = cps[i] || [], owner = OWNER[c[1]];
     let why = '';
-    if (p.line && isLineDead(p.line)) why = 'line defeated';
+    if (p.line && isLineDead(p.line)) why = isLineClosed(p.line) ? 'line closed this battle' : 'line defeated';
     else if (owner !== playerTeam) why = owner ? 'enemy held' : 'not held';
     else if (c[2]) why = 'contested';
     else if (vTanks.some(t => t.team !== playerTeam && Math.hypot(t.x - p.x, t.y - p.y) < p.r + 300)) why = 'enemies nearby';
@@ -2676,6 +3630,7 @@ function chooseSpawn(o) {
   canvas.style.cursor = '';
   ui.mapbar.classList.add('hidden');
   ui.dpname.textContent = o.rear ? o.id : `${o.id} · ${o.name}`;
+  if (ui.deathPicker && ui.deathPicker.dataset.nations !== nationsAt(playerTeam, o.code).join()) buildPicker(ui.deathPicker, playerTeam, o.code);
 }
 function showDeployPanel() {
   dmap.stage = 'pick';
@@ -2752,9 +3707,10 @@ function drawDeployButton() {
   ctx.strokeStyle = ok ? (hov ? '#fff6c8' : '#f6e27a') : 'rgba(150,145,130,0.6)'; ctx.lineWidth = hov ? 3.5 : 2.5;
   ctx.beginPath(); ctx.arc(x, y, R, 0, TAU); ctx.stroke();
   ctx.globalAlpha = ok ? 1 : 0.4;
-  ctx.translate(x, y); drawFactionMark(ctx, playerTeam, R * 0.5); ctx.translate(-x, -y);
-  ctx.globalAlpha = 1;
   const cls = CLASSES[selCls[playerTeam]];
+  // the emblem of the nation you're about to deploy as (your chosen vehicle's)
+  ctx.translate(x, y); drawFactionMark(ctx, cls ? cls.faction : playerTeam, R * 0.5); ctx.translate(-x, -y);
+  ctx.globalAlpha = 1;
   if (ok) hudText(`Deploy in ${cls ? cls.name : 'vehicle'}`, x, y + R + 18, 16, hov ? '#fff6c8' : '#f0e8c8');
   else if (dmap.canDeploy) hudText(`${cls ? cls.name : 'Vehicle'} ready in ${mmss(dmap.logiWait)} — logistics load`, x, y + R + 18, 14, '#ffb86a', 'center', 400);
   else hudText(`Can't deploy — ${dmap.why}`, x, y + R + 18, 14, '#ff8a6a', 'center', 400);
@@ -2764,17 +3720,20 @@ function drawDeployMap(a) {
   const sc = cam.scale, X = x => W / 2 + (x - cam.x) * sc, Y = y => H / 2 + (y - cam.y) * sc;
   ctx.save();
   ctx.globalAlpha = a;
-  ctx.fillStyle = '#8e865a'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = PALETTE.mapBg; ctx.fillRect(0, 0, W, H);
   // the steppe, villages, the two attack routes
-  ctx.fillStyle = '#a39a68'; ctx.fillRect(X(0), Y(0), WORLD * sc, WORLD * sc);
+  ctx.fillStyle = PALETTE.mapGround; ctx.fillRect(X(0), Y(0), WORLD * sc, WORLD * sc);
   ctx.strokeStyle = '#5d5639'; ctx.lineWidth = 3; ctx.strokeRect(X(0), Y(0), WORLD * sc, WORLD * sc);
+  if (MAP.city) { ctx.fillStyle = 'rgba(130,124,108,0.55)'; ctx.beginPath(); ctx.arc(X(MAP.city.x), Y(MAP.city.y), MAP.city.r * sc, 0, TAU); ctx.fill(); }
+  drawForestMap(ctx, sc, X(0), Y(0));
+  drawRiverMap(ctx, sc, X(0), Y(0));
   ctx.fillStyle = 'rgba(70,58,38,0.55)';
   for (const b of BUILDINGS) ctx.fillRect(X(b.x) - 2, Y(b.y) - 2, 4, 4);
   drawRoute(ctx, sc, X(0), Y(0), 3);
   // the other side's rear areas, for orientation
   for (const r of REARS) {
     if (r.team === playerTeam) continue;
-    ctx.fillStyle = r.line && isLineDead(r.line) ? 'rgba(60,40,30,0.25)' : r.team === 'de' ? 'rgba(80,95,108,0.35)' : 'rgba(160,50,35,0.3)';
+    ctx.fillStyle = r.line && isLineDead(r.line) ? 'rgba(60,40,30,0.25)' : r.team === 'axis' ? 'rgba(80,95,108,0.35)' : 'rgba(160,50,35,0.3)';
     ctx.beginPath(); ctx.arc(X(r.x), Y(r.y), 380 * sc, 0, TAU); ctx.fill();
   }
   // your side's vehicles
@@ -2806,6 +3765,20 @@ function drawDeployMap(a) {
       hudText(o.ok ? 'Click to deploy here' : `Unavailable — ${o.why}`, x, y + R + 30, 12, o.ok ? '#f6e27a' : '#ff8a6a', 'center', 400);
     }
   }
+  // which nations come down which line: a tag with the line's letter and its nations' emblems, just outside each
+  // line's rear area (pushed away from the middle of the map so it clears the points)
+  for (const r of REARS) {
+    const lns = r.line && lineNations(r.line);
+    if (!lns) continue;
+    const dx = r.x - WORLD / 2, dy = r.y - WORLD / 2, dl = Math.hypot(dx, dy) || 1, off = Math.max(14, 380 * sc) + 44;
+    const w = lns.length * 26 + 36, x = clamp(X(r.x) + dx / dl * off, w / 2 + 6, W - w / 2 - 6), y = clamp(Y(r.y) + dy / dl * off, 20, H - 20);
+    ctx.globalAlpha = a * (isLineDead(r.line) ? 0.4 : 1);
+    ctx.fillStyle = 'rgba(14,14,10,0.75)'; rrect(ctx, x - w / 2, y - 16, w, 32, 6); ctx.fill();
+    ctx.strokeStyle = 'rgba(231,220,177,0.35)'; ctx.lineWidth = 1; rrect(ctx, x - w / 2, y - 16, w, 32, 6); ctx.stroke();
+    hudText(r.line, x - w / 2 + 14, y + 1, 16, '#f0e8c8', 'center', 600);
+    drawNationRow(ctx, lns, x + 10, y, 20, 26);
+    ctx.globalAlpha = a;
+  }
   if (dmap.stage === 'map') {
     hudText('CHOOSE WHERE TO DEPLOY', W / 2, 104, 24, '#e8e0c0');
     hudText(`${TEAMS[playerTeam].name} · click a highlighted point`, W / 2, 128, 13, '#b9b195', 'center', 400);
@@ -2821,7 +3794,7 @@ function drawBoard() {
   if (!showBoard || !board) return;
   // darken everything behind it
   ctx.fillStyle = 'rgba(8,8,5,0.62)'; ctx.fillRect(0, 0, W, H);
-  const teams = ['de', 'su'].map(tm => board.filter(r => TEAM_IDS[r[1]] === tm).sort((p, q) => q[3] - p[3]));
+  const teams = ['axis', 'allies'].map(tm => board.filter(r => TEAM_IDS[r[1]] === tm).sort((p, q) => q[3] - p[3]));
   const n = Math.max(1, ...teams.map(t => t.length));
   // laid out at a base size, then scaled up as far as the screen allows (rows get cut only if it still won't fit)
   const k = clamp(Math.min((W - 48) / (2 * 380 + 16), (H - 60) / (58 + n * 22 + 10)), 0.85, 1.6);
@@ -2831,7 +3804,9 @@ function drawBoard() {
   const h = head + rows * rowH + 10 * k, y0 = Math.max(30, (H - h) / 2);
   const f = v => v * k;   // font / offset sizes
   teams.forEach((list, ti) => {
-    const tm = ti ? 'su' : 'de', x0 = W / 2 + (ti ? gap : -gap - colW);
+    const tm = ti ? 'allies' : 'axis', x0 = W / 2 + (ti ? gap : -gap - colW);
+    // a side of several nations (Elbe's Allies): each row leads with its nation's emblem, then rank, then name
+    const mixed = SIDE_NATIONS[tm] && SIDE_NATIONS[tm].length > 1, rankX = x0 + f(mixed ? 36 : 22), nameX = x0 + f(mixed ? 54 : 40);
     ctx.fillStyle = 'rgba(22,21,15,0.94)'; ctx.fillRect(x0, y0, colW, h);
     ctx.strokeStyle = 'rgba(93,86,57,0.9)'; ctx.lineWidth = 2; ctx.strokeRect(x0, y0, colW, h);
     ctx.fillStyle = TEAMS[tm].mini; ctx.fillRect(x0, y0, colW, f(4));
@@ -2839,7 +3814,7 @@ function drawBoard() {
     hudText(TEAMS[tm].name.toUpperCase(), x0 + f(12), y0 + f(21), 18, '#f0e8c8', 'left');
     hudText(`${list.length} tanks · ${kills} kills`, x0 + colW - f(12), y0 + f(21), 12, '#a99f78', 'right', 400);
     const cS = x0 + colW - f(92), cK = x0 + colW - f(50), cD = x0 + colW - f(16), cL = cS - f(66);   // cL: logistics ring (allies)
-    hudText('COMMANDER', x0 + f(40), y0 + f(45), 10, '#8d8668', 'left', 400);
+    hudText('COMMANDER', nameX, y0 + f(45), 10, '#8d8668', 'left', 400);
     hudText('SCORE', cS, y0 + f(45), 10, '#8d8668', 'right', 400);
     hudText('K', cK, y0 + f(45), 10, '#8d8668', 'right', 400);
     hudText('D', cD, y0 + f(45), 10, '#8d8668', 'right', 400);
@@ -2848,10 +3823,13 @@ function drawBoard() {
       if (mine) { ctx.fillStyle = 'rgba(231,220,177,0.16)'; ctx.fillRect(x0 + 3, y - rowH / 2, colW - 6, rowH); }
       else if (i % 2) { ctx.fillStyle = 'rgba(255,255,255,0.03)'; ctx.fillRect(x0 + 3, y - rowH / 2, colW - 6, rowH); }
       ctx.globalAlpha = r[7] ? 1 : 0.5;     // knocked out: dimmed
-      drawInsignia(ctx, tm, r[6], x0 + f(22), y, f(15));
+      // ranks are per nation (Feldwebel, Starshina, Staff Sergeant...)
+      const nat = Z.FACTIONS[r[9]] ? r[9] : leadNation(tm);
+      if (mixed) { ctx.save(); ctx.translate(x0 + f(16), y); drawFactionMark(ctx, nat, f(6.5)); ctx.restore(); }
+      drawInsignia(ctx, nat, r[6], rankX, y, f(15));
       // clip long names short of the score column
-      ctx.save(); ctx.beginPath(); ctx.rect(x0 + f(34), y - rowH / 2, cL - f(12) - (x0 + f(34)), rowH); ctx.clip();
-      hudText(r[2], x0 + f(40), y, 13, mine ? '#fff6c8' : '#e8e0c0', 'left', mine ? 600 : 400);
+      ctx.save(); ctx.beginPath(); ctx.rect(nameX - f(6), y - rowH / 2, cL - f(12) - (nameX - f(6)), rowH); ctx.clip();
+      hudText(r[2], nameX, y, 13, mine ? '#fff6c8' : '#e8e0c0', 'left', mine ? 600 : 400);
       ctx.restore();
       // an ally's logistics load (the server only sends your own side's)
       if (r[8] >= 0) drawLogiRing(ctx, cL, y, f(6), f(2.5), r[8] / logiLimit());
@@ -2876,21 +3854,24 @@ const NATIVE_NAME = {
   gb: 'United Kingdom of Great Britain and Northern Ireland',
 };
 const FACTION_INFO = {
-  de: { coalition: 'Axis', desc: 'In July 1943 Germany launched Operation Citadel, a pincer attack on the northern and southern '
-    + 'faces of the Kursk salient meant to encircle the Soviet armies inside it. The offensive was delayed for months to bring up '
-    + 'new Tiger and Panther tanks and Ferdinand tank destroyers, giving the defenders time to dig in.' },
-  su: { coalition: 'Allies', desc: 'Warned of the coming attack, the Red Army turned the Kursk salient into one of the most heavily '
-    + 'fortified battlefields in history, with deep belts of minefields, anti-tank guns and dug-in tanks. Once the German '
-    + 'assault had been worn down, Soviet counter-offensives seized the initiative on the Eastern Front for the rest of the war.' },
+  de: { coalition: 'Axis', desc: 'Germany began the war with fast, lightly armoured Panzers and a doctrine built around them. '
+    + 'By 1943 it was fielding heavier, better-armed machines, the Tiger, the Panther and a family of low tank destroyers, but never '
+    + 'in the numbers it needed. At Kursk it threw them against the Soviet salient; from 1944 it fought on the defensive on every '
+    + 'front, from the hedgerows of Normandy to the Elbe, using its long 75mm and 88mm guns to make every attack costly.' },
+  su: { coalition: 'Allies', desc: 'The Soviet Union bore the heaviest share of the war against Germany. Its tanks were simple, '
+    + 'tough and built in enormous numbers: the T-34 above all, backed by heavy KVs and IS tanks and the SU self-propelled guns. '
+    + 'After stopping the German offensive at Kursk in 1943, the Red Army went over to the attack and did not stop until it '
+    + 'reached the Elbe and Berlin in the spring of 1945.' },
   it: { coalition: 'Axis', desc: 'Germany\'s main European ally. Italian armour had been designed for the deserts of North Africa '
-    + 'and was thinly protected and under-gunned by 1943. On 10 July 1943, days into Operation Citadel, the Allies landed in '
-    + 'Sicily; the threat helped persuade Hitler to call off the Kursk offensive, and Mussolini was overthrown before the month was out.' },
-  us: { coalition: 'Allies', desc: 'American factories built armour on a scale no other nation matched, nearly 50,000 Shermans '
-    + 'alone, and Lend-Lease sent thousands of tanks to Britain and the Soviet Union. In July 1943, while the battle of Kursk was '
-    + 'being fought, US troops landed in Sicily alongside the British.' },
-  gb: { coalition: 'Allies', desc: 'Britain fielded both fast cruiser tanks and slow, heavily armoured infantry tanks, and shipped '
-    + 'thousands of tanks to the Soviet Union on the Arctic convoys; British-built Churchills fought with the Red Army at Kursk. '
-    + 'In July 1943 British and Commonwealth troops landed in Sicily with the Americans.' },
+    + 'and was thinly protected and under-gunned by 1943. After the Allied landings in Sicily that July, Mussolini was overthrown '
+    + 'and Italy left the war in September, leaving its Semoventi to serve on under German command.' },
+  us: { coalition: 'Allies', desc: 'American factories out-built every other nation, nearly 50,000 Shermans alone, and supplied '
+    + 'Britain and the Soviet Union through Lend-Lease. From Normandy in June 1944 US armoured divisions drove across France and '
+    + 'into Germany, relying on numbers, reliability and fast tank destroyers like the Hellcat, until they met the Red Army on the Elbe.' },
+  gb: { coalition: 'Allies', desc: 'Britain built two kinds of tank: fast cruisers like the Cromwell and Comet, and slow, heavily '
+    + 'armoured infantry tanks like the Churchill. Its 17-pounder gun, fitted to the Sherman Firefly and the Achilles, could defeat '
+    + 'any German tank. British and Commonwealth armour landed in Normandy in 1944 and fought through the Reichswald and over the '
+    + 'Rhine into Germany.' },
 };
 // coalition badge: a shield. Axis: black with a silver rim and a gold X; Allies: olive with an olive branch.
 function drawCoalitionBadge(c, coalition, w, h) {
@@ -3007,9 +3988,69 @@ const heroOpen = () => !document.getElementById('infohero').classList.contains('
 // hums play on hover)
 function openInfo() { Sound.init(); ui.info.classList.remove('hidden'); showHero(); }
 function closeInfo() { Sound.humStop(); ui.info.classList.add('hidden'); ui.infotip.classList.add('hidden'); }
+// ---- the Axis vs Allies page: slow battlefield smoke drifting across behind the two coalitions, low and heavy,
+// with a few embers rising through it. Soft puffs, each drawn once and then scaled, turned and faded; it only runs
+// while the page is open. ----
+const heroSmoke = (() => {
+  const hero = document.getElementById('infohero'), cv = document.createElement('canvas');
+  cv.className = 'herosmoke'; cv.setAttribute('aria-hidden', 'true');
+  const panel = hero.parentElement; panel.insertBefore(cv, panel.firstChild);   // the whole page, edge to edge
+  const c = cv.getContext('2d');
+  // a soft puff in a few tones: soot, grey and dust caught by firelight
+  const puff = (r, g, b) => {
+    const p = document.createElement('canvas'); p.width = p.height = 160;
+    const pc = p.getContext('2d'), gr = pc.createRadialGradient(80, 80, 0, 80, 80, 80);
+    gr.addColorStop(0, `rgba(${r},${g},${b},1)`); gr.addColorStop(0.35, `rgba(${r},${g},${b},0.6)`); gr.addColorStop(0.7, `rgba(${r},${g},${b},0.18)`); gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
+    pc.fillStyle = gr; pc.fillRect(0, 0, 160, 160);
+    return p;
+  };
+  const tones = [puff(46, 42, 36), puff(92, 86, 74), puff(140, 128, 108), puff(150, 92, 60)];
+  let parts = [], embers = [], raf = 0, last = 0, W0 = 0, H0 = 0;
+  const smoke = (w, h, anywhere) => ({
+    x: anywhere ? Math.random() * w * 1.2 - w * 0.1 : -w * 0.15 - Math.random() * w * 0.1, y: h * (0.25 + Math.random() * 0.85),
+    r: h * (0.18 + Math.random() * 0.32), vx: w * (0.006 + Math.random() * 0.014), vy: -h * (0.002 + Math.random() * 0.008),
+    rot: Math.random() * TAU, vr: (Math.random() - 0.5) * 0.06, a: 0.08 + Math.random() * 0.12,
+    t: anywhere ? Math.random() : 0, life: 18 + Math.random() * 16,
+    tone: Math.random() < 0.12 ? 3 : Math.floor(Math.random() * 3),
+  });
+  const ember = (w, h) => ({ x: Math.random() * w, y: h * (0.9 + Math.random() * 0.2), vx: (Math.random() - 0.3) * 12, vy: -(14 + Math.random() * 26),
+    t: 0, life: 4 + Math.random() * 5, s: 1 + Math.random() * 1.6, f: Math.random() * TAU });
+  function frame(ms) {
+    const info = document.getElementById('info');
+    if (hero.classList.contains('hidden') || info.classList.contains('hidden')) { raf = 0; c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, cv.width, cv.height); return; }
+    const dt = Math.min(0.05, last ? (ms - last) / 1000 : 0); last = ms;
+    const dpr = Math.min(2, window.devicePixelRatio || 1), w = cv.clientWidth, h = cv.clientHeight;
+    if (w !== W0 || h !== H0) {
+      cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); W0 = w; H0 = h;
+      parts = Array.from({ length: 40 }, () => smoke(w, h, true)); embers = [];
+    }
+    c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      p.t += dt / p.life; p.x += p.vx * dt; p.y += p.vy * dt; p.rot += p.vr * dt; p.r *= 1 + 0.012 * dt;
+      if (p.t >= 1 || p.x - p.r > w * 1.1) { parts[i] = smoke(w, h, false); continue; }
+      const fade = Math.min(1, p.t * 4) * Math.min(1, (1 - p.t) * 3);       // in, hold, out
+      c.globalAlpha = p.a * fade;
+      c.save(); c.translate(p.x, p.y); c.rotate(p.rot); c.drawImage(tones[p.tone], -p.r, -p.r, p.r * 2, p.r * 2); c.restore();
+    }
+    // embers: a few at a time, flickering as they rise and drift
+    if (embers.length < 14 && Math.random() < dt * 3) embers.push(ember(w, h));
+    c.globalCompositeOperation = 'lighter';
+    embers = embers.filter(e => (e.t += dt / e.life) < 1);
+    for (const e of embers) {
+      e.x += (e.vx + Math.sin(e.f + e.t * 9) * 6) * dt; e.y += e.vy * dt;
+      c.globalAlpha = Math.min(1, e.t * 6) * (1 - e.t) * (0.55 + 0.45 * Math.sin(e.f + e.t * 40));
+      c.fillStyle = '#ffb35c'; c.beginPath(); c.arc(e.x, e.y, e.s, 0, TAU); c.fill();
+    }
+    c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1;
+    raf = requestAnimationFrame(frame);
+  }
+  return { start() { if (!raf) { last = 0; raf = requestAnimationFrame(frame); } } };
+})();
 function showHero() {
   const hero = document.getElementById('infohero');
   hero.classList.remove('hidden');
+  heroSmoke.start();
   document.getElementById('infonation').classList.add('hidden');
   ui.infotip.classList.add('hidden');
   // replay the entrance animation every time
@@ -3102,8 +4143,8 @@ function showInfo(team) {
   // vehicles by category; hover one for a little of its real history
   html += '<div class="infosec">Vehicles</div>';
   CATS.forEach((cat, ci) => {
-    const ids = Z.FACTIONS[team].playable ? sideClasses(team).filter(id => CLASSES[id].cat === ci)
-      : CLASS_IDS.filter(id => CLASSES[id].faction === team && CLASSES[id].cat === ci);
+    const ids = CLASS_IDS.filter(id => CLASSES[id].faction === team && CLASSES[id].cat === ci && (CLASSES[id].enabled || !Z.FACTIONS[team].playable))
+      .sort((a, b) => CLASSES[a].idx - CLASSES[b].idx);
     if (!ids.length) return;
     html += `<div class="infocat">${escapeHtml(cat.name)}</div><div class="infoveh">`;
     for (const id of ids) html += `<div data-id="${id}"><canvas width="320" height="240" data-veh="${id}"></canvas>${escapeHtml(CLASSES[id].name)}</div>`;
@@ -3154,20 +4195,23 @@ const ui = {
   chathint: document.getElementById('chathint'),
   dpname: document.getElementById('dpname'),
 };
+let lastStatus = '';   // connection trouble, shown on the menu and the theatre map
 function setStatus(text) {
+  lastStatus = text;
   ui.status.textContent = text;
   ui.deployBtn.disabled = !!text;
+  renderHomeEnter();
 }
 
 // Vehicle picker: every vehicle of the chosen side, grouped by role. Used on the menu and the death screen.
-function sideClasses(team) {
-  return CLASS_IDS.filter(id => CLASSES[id].faction === team && CLASSES[id].enabled)
+function sideClasses(team, sp = null) {
+  return CLASS_IDS.filter(id => classOk(id, team, sp))
     .sort((a, b) => CLASSES[a].cat - CLASSES[b].cat || CLASSES[a].idx - CLASSES[b].idx);
 }
 function pickerDetail(el, id) {
   const c = CLASSES[id];
   const left = poolArr(c.faction, dmap.sel)[c.cat];
-  el.querySelector('.vdetail').innerHTML = `<b>${escapeHtml(c.name)}</b> <span class="vrole">${CATS[c.cat].name} · ${left} in reserve</span>`;
+  el.querySelector('.vdetail').innerHTML = `<b>${escapeHtml(c.name)}</b> <span class="vrole">${CATS[c.cat].name} · ${Z.RANGE ? 'unlimited' : left + ' in reserve'}</span>`;
 }
 // ---- armour card: hold the mouse on a vehicle in the picker for a moment ----
 const ARMOR_TIP_DELAY = 1000;
@@ -3175,7 +4219,9 @@ const armorTip = document.getElementById('armortip');
 let armorTipT = null;
 // colour for an effective thickness: thin red -> orange -> yellow -> thick green
 function armorColor(mm) {
-  const stops = [[0, [200, 60, 45]], [40, [220, 120, 50]], [80, [225, 195, 70]], [130, [140, 200, 90]], [200, [90, 190, 120]]];
+  const stops = SET.colorblind   // orange (thin) -> pale -> blue (thick): readable without red/green
+    ? [[0, [215, 105, 25]], [40, [235, 160, 70]], [80, [225, 220, 190]], [130, [110, 170, 235]], [200, [55, 115, 225]]]
+    : [[0, [200, 60, 45]], [40, [220, 120, 50]], [80, [225, 195, 70]], [130, [140, 200, 90]], [200, [90, 190, 120]]];
   let i = 1; while (i < stops.length - 1 && mm > stops[i][0]) i++;
   const [m0, c0] = stops[i - 1], [m1, c1] = stops[i], f = clamp((mm - m0) / (m1 - m0), 0, 1);
   return `rgb(${c0.map((v, k) => Math.round(v + (c1[k] - v) * f)).join(',')})`;
@@ -3226,14 +4272,39 @@ function showArmorTip(tile, id) {
   armorTip.style.top = clamp(r.top + r.height / 2 - h / 2, 8, innerHeight - h - 8) + 'px';
 }
 
-function buildPicker(el, team) {
+function buildPicker(el, team, sp = null) {
   if (!el) return;
   armorTipHide();
-  if (!CLASSES[selCls[team]] || CLASSES[selCls[team]].faction !== team || !CLASSES[selCls[team]].enabled) selCls[team] = START_CLASS[team];
-  el.innerHTML = '<div class="vgroups"></div><div class="vdetail"></div>';
+  const nations = nationsAt(team, sp);
+  el.dataset.nations = nations.join();
+  selCls[team] = pickFor(team, sp);
+  // more than one nation here (Elbe's line A: the US and Britain): a tab for each, opening on your pick's
+  const tabs = nations.length > 1;
+  el.innerHTML = (tabs ? '<div class="vtabs">' + nations.map(n => `<button class="vtab" data-n="${n}"><canvas width="40" height="40"></canvas>${escapeHtml(Z.FACTIONS[n].name)}</button>`).join('') + '</div>' : '')
+    + '<div class="vgroups"></div><div class="vdetail"></div>';
   el.dataset.hover = '';
+  if (tabs) {
+    el.querySelectorAll('.vtab').forEach(b => {
+      const cv = b.querySelector('canvas'), c = cv.getContext('2d');
+      c.save(); c.translate(cv.width / 2, cv.height / 2); drawFactionMark(c, b.dataset.n, cv.width * 0.36); c.restore();
+      b.addEventListener('click', () => { Sound.click([0], 3600, 0.12); fillPicker(el, team, sp, b.dataset.n); });
+    });
+  }
+  fillPicker(el, team, sp, tabs ? (CLASSES[selCls[team]] && nations.includes(CLASSES[selCls[team]].faction) ? CLASSES[selCls[team]].faction : nations[0]) : null);
+}
+// the vehicle list for one nation (nat), or for everyone who fights there (null)
+function fillPicker(el, team, sp, nat) {
+  armorTipHide();
+  el.dataset.nat = nat || '';
+  el.querySelectorAll('.vtab').forEach(b => b.classList.toggle('sel', b.dataset.n === nat));
+  // on a nation's tab, your pick is one of its vehicles: the last one you chose of it, else its first
+  if (nat && (!CLASSES[selCls[team]] || CLASSES[selCls[team]].faction !== nat)) {
+    const mem = selCls['n:' + nat];
+    selCls[team] = classOk(mem, team, sp) ? mem : sideClasses(team, sp).find(id => CLASSES[id].faction === nat) || selCls[team];
+  }
   const groups = el.querySelector('.vgroups'), grids = {};
-  for (const id of sideClasses(team)) {
+  groups.innerHTML = '';
+  for (const id of sideClasses(team, sp).filter(id => !nat || CLASSES[id].faction === nat)) {
     const cat = CLASSES[id].cat;
     if (!grids[cat]) {
       const sec = document.createElement('div');
@@ -3253,7 +4324,7 @@ function buildPicker(el, team) {
     b.title = CATS[CLASSES[id].cat].name;
     b.addEventListener('click', () => {
       if (b.classList.contains('empty')) return;
-      selCls[team] = id; saveSel();
+      selCls[team] = id; selCls['n:' + CLASSES[id].faction] = id; saveSel();
       el.querySelectorAll('.veh').forEach(v => v.classList.toggle('sel', v.dataset.id === id));
       pickerDetail(el, id);
     });
@@ -3280,10 +4351,10 @@ function refreshPicker(el) {
     b.classList.toggle('empty', n <= 0);
     b.classList.toggle('wait', wait > 0);
   });
-  el.querySelectorAll('.vgrouphead').forEach(h => { h.querySelector('span').textContent = `${r[+h.dataset.cat]} in reserve`; });
+  el.querySelectorAll('.vgrouphead').forEach(h => { h.querySelector('span').textContent = Z.RANGE ? 'unlimited' : `${r[+h.dataset.cat]} in reserve`; });
   const cur = CLASSES[selCls[team]];
   if (cur && r[cur.cat] <= 0) {
-    const alt = sideClasses(team).find(id => r[CLASSES[id].cat] > 0);
+    const alt = sideClasses(team, dmap.sel).filter(id => !el.dataset.nat || CLASSES[id].faction === el.dataset.nat).find(id => r[CLASSES[id].cat] > 0);
     if (alt) { selCls[team] = alt; el.querySelectorAll('.veh').forEach(v => v.classList.toggle('sel', v.dataset.id === alt)); }
   }
   pickerDetail(el, el.dataset.hover || selCls[team]);
@@ -3394,6 +4465,28 @@ function updateMgRack(cls) {
     el.classList.toggle('on', !!((you.mb >> i) & 1));
   });
 }
+// ---- repair kit, between the components and the ammo ----
+const kitSlot = (() => {
+  const el = document.createElement('div');
+  el.className = 'aslot kit';
+  el.innerHTML = '<div class="abadge"><span class="aname">KIT</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.2 5.2L3.8 17.2a1.6 1.6 0 0 0 2.3 2.3l5.7-5.7a4 4 0 0 0 5.2-5.2l-2.5 2.5-2.1-.6-.6-2.1z" fill="currentColor"/></svg></div><span class="apen"></span><span class="akey">R</span>';
+  ammoBar.insertBefore(el, partsRack.nextSibling);
+  if (!(window.ZARMOR && ZARMOR.REPAIR_KIT && ZARMOR.REPAIR_KIT.enabled)) el.style.display = 'none';   // switched off in armor.js
+  return el;
+})();
+let kitSig = '';
+function updateKitSlot() {
+  const A = window.ZARMOR, total = (A && A.REPAIR_KIT && A.REPAIR_KIT.cooldown) || 75, cd = you.kc || 0;
+  const broken = Array.isArray(you.pt) && (you.pt.some(v => v > 0) || (Array.isArray(you.ph) && you.ph.some(v => v < 0.999)));
+  const sig = cd + '|' + broken;
+  if (sig === kitSig) return;
+  kitSig = sig;
+  kitSlot.classList.toggle('cooling', cd > 0);
+  kitSlot.classList.toggle('ready', !cd && broken);
+  kitSlot.style.setProperty('--p', cd > 0 ? 1 - cd / total : 0);
+  kitSlot.querySelector('.apen').textContent = cd > 0 ? mmss(cd) : '';
+  kitSlot.title = cd > 0 ? `Repair kit: ready in ${cd} s` : 'Repair kit (R): fix every component at once';
+}
 let partsSig = '';
 function updatePartsRack() {
   const A = window.ZARMOR;
@@ -3423,8 +4516,9 @@ function updateAmmoBar() {
   const cls = you ? clsByIdx(you.c) : null;
   const show = state === 'play' && you && you.alive && cls && cls.guns[0].kind === 'shell' && you.ap !== undefined;
   ammoBar.classList.toggle('hidden', !show);
-  if (!show) { ammoSig = ''; partsSig = ''; mgSig = ''; return; }
+  if (!show) { ammoSig = ''; partsSig = ''; mgSig = ''; kitSig = ''; return; }
   updatePartsRack();
+  updateKitSlot();
   updateMgRack(cls);
   // reload progress of the round going in (magazine guns: only while changing magazines)
   const prog = you.rl > 0 ? Math.round((1 - you.rl) * 50) / 50 : 0;
@@ -3464,12 +4558,13 @@ function updateUI(dt) {
 const nameInput = document.getElementById('name');
 try {
   nameInput.value = localStorage.getItem('zitadelle.name') || '';
-  playerTeam = localStorage.getItem('zitadelle.team') || 'de';
+  playerTeam = Z.sideOf(localStorage.getItem('zitadelle.team') || 'axis');
   Object.assign(selCls, JSON.parse(localStorage.getItem('zitadelle.cls') || '{}'));
 } catch (e) { /* storage unavailable */ }
 const factionBtns = [...document.querySelectorAll('.faction')];
 // each side's button shows its emblem: Balkenkreuz or red star
 factionBtns.forEach(b => {
+  b.querySelector('.fname').textContent = sideName(b.dataset.team);
   const cv = b.querySelector('canvas'), c = cv.getContext('2d');
   c.clearRect(0, 0, cv.width, cv.height);
   c.save(); c.translate(cv.width / 2, cv.height / 2);
@@ -3477,27 +4572,30 @@ factionBtns.forEach(b => {
   c.restore();
 });
 // =====================================================================
-// Progression (prototype): account level and a tech tree of vehicles to unlock, per nation. Every point of
-// battle score you earn becomes account XP; total XP sets your level, and unspent XP buys the next vehicle
-// in a line. Saved in this browser only, and it doesn't lock anything in battle yet.
+// Progression (prototype): account level and a research tree of vehicles to unlock, per nation. Every point of
+// battle score you earn becomes account XP; total XP sets your level, and unspent XP researches vehicles. The
+// tree (public/techtree.js) has columns by rank and rows by vehicle type; each vehicle needs the one it comes
+// from. Saved in this browser only, and it doesn't lock anything in battle yet.
 // =====================================================================
-// one line per reserve class: [vehicle id, XP to unlock]; 0 = a free starter. Each needs the one before it.
-const TECH_TREE = {
-  de: {
-    lt: [['pz2c', 0], ['pz38t', 800], ['luchs', 1500]],
-    mt: [['pz3', 0], ['pz4', 1500], ['panther', 4000]],
-    td: [['hetzer', 0], ['stug', 1500], ['jgpz4', 3000], ['nashorn', 4500]],
-    ht: [['tiger', 3500], ['tiger2', 8000]],
-    htd: [['brummbaer', 3000], ['jagdpanther', 5000], ['ferdinand', 7000], ['jagdtiger', 10000]],
-  },
-  su: {
-    lt: [['t26', 0], ['bt7', 800], ['t70', 1500]],
-    mt: [['t28', 0], ['t34', 0], ['t3485', 4000]],
-    td: [['su76', 0], ['su85', 2500]],
-    ht: [['kv1s', 2500], ['kv85', 5000], ['is2', 8000]],
-    htd: [['su122', 3000], ['su100', 5000], ['su152', 7000], ['isu152', 10000]],
-  },
-};
+const TECH = window.ZTECH || { RANKS: [], NATIONS: [], TREES: {} };
+const TYPE_ORDER = ['lt', 'mt', 'ht', 'td', 'htd'];
+// a nation's tree laid out: each vehicle's row (by type: carrying on along its parent's row where it can) and
+// the type bands down the left
+function techLayout(nation) {
+  const nodes = (TECH.TREES[nation] || []).filter(n => CLASSES[n.id]).map(n => ({ ...n, cat: CLASSES[n.id].cat }));
+  const byId = Object.fromEntries(nodes.map(n => [n.id, n]));
+  const bands = [];
+  let rows = 0;
+  for (const key of TYPE_ORDER) {
+    const k = CATS.findIndex(c => c.key === key), r0 = rows;
+    for (const n of nodes.filter(q => q.cat === k)) {
+      const p = byId[n.from];
+      if (p && p.cat === k && p.row != null && !p.cont) { n.row = p.row; p.cont = true; } else n.row = rows++;
+    }
+    if (rows > r0) bands.push({ cat: k, r0, r1: rows });
+  }
+  return { nodes, byId, bands, rows };
+}
 const PROG_KEY = 'zitadelle.progress';
 // XP needed to go from level n to n + 1
 const levelCost = n => 500 + 250 * (n - 1);
@@ -3510,8 +4608,10 @@ let prog = { xp: 0, spent: 0, owned: [] };
 try { Object.assign(prog, JSON.parse(localStorage.getItem(PROG_KEY) || '{}')); } catch (e) { /* storage unavailable */ }
 const saveProg = () => { try { localStorage.setItem(PROG_KEY, JSON.stringify({ xp: prog.xp, spent: prog.spent, owned: prog.owned })); } catch (e) { /* ignore */ } };
 const progFree = () => prog.xp - prog.spent;
-const progOwns = (id, cost) => cost === 0 || prog.owned.includes(id);
-let progNation = 'de', progLastScore = null, progLastTeam = null;
+const techOwns = n => !!n && (n.cost === 0 || prog.owned.includes(n.id));
+// 'owned' | 'next' (its parent is owned) | 'locked'; short: researchable but not enough XP
+const techState = (L, n) => (techOwns(n) ? 'owned' : !n.from || techOwns(L.byId[n.from]) ? 'next' : 'locked');
+let progNation = 'de', progSel = null, progLastScore = null, progLastTeam = null;
 // battle score -> account XP (called with each snapshot's "you"; score drops back to 0 each battle)
 function progTrackScore(y) {
   if (!y || typeof y.score !== 'number') return;
@@ -3523,60 +4623,138 @@ function progTrackScore(y) {
 }
 const progEl = document.getElementById('progress');
 const progOpen = () => !progEl.classList.contains('hidden');
+// the grid: card size, column and row pitch, the type labels on the left and the rank headers on top
+const RT = { cw: 164, ch: 96, col: 204, row: 120, lbl: 124, head: 44 };
+const ROMAN = r => TECH.RANKS[r - 1] || String(r);
 function renderProgress() {
   const L = levelOf(prog.xp);
   document.getElementById('plevel').textContent = L.level;
   document.getElementById('pbar').style.width = `${(L.into / L.need) * 100}%`;
-  document.getElementById('pxptext').textContent = `${fmt(L.into)} / ${fmt(L.need)} XP to level ${L.level + 1}  \u00b7  ${fmt(prog.xp)} XP earned in all`;
+  document.getElementById('pxptext').textContent = `${fmt(L.into)} / ${fmt(L.need)} XP to level ${L.level + 1}`;
   document.getElementById('pfree').textContent = fmt(progFree());
-  progEl.querySelectorAll('.pnat').forEach(b => b.classList.toggle('sel', b.dataset.n === progNation));
-  const tree = TECH_TREE[progNation], box = document.getElementById('ptree');
-  box.innerHTML = '';
-  CATS.forEach(cat => {
-    const line = tree[cat.key];
-    if (!line) return;
-    const row = document.createElement('div');
-    row.className = 'prow';
-    row.innerHTML = `<div class="plbl">${escapeHtml(cat.name)}</div>`;
-    line.forEach(([id, cost], i) => {
-      if (i) row.insertAdjacentHTML('beforeend', '<span class="parrow">\u203a</span>');
-      const prevOwned = i === 0 || progOwns(line[i - 1][0], line[i - 1][1]);
-      const owned = progOwns(id, cost), next = !owned && prevOwned, short = next && progFree() < cost;
-      const node = document.createElement('button');
-      node.className = 'pnode' + (owned ? ' owned' : next ? ' next' + (short ? ' short' : '') : ' locked');
-      node.dataset.id = id;
-      const state = owned ? (cost === 0 ? 'Starter' : 'Owned') : next ? `Unlock \u00b7 ${fmt(cost)} XP` : `Needs ${CLASSES[line[i - 1][0]].name}`;
-      node.innerHTML = `<canvas width="160" height="120"></canvas><span class="pname">${escapeHtml(CLASSES[id].name)}</span><span class="pstate">${escapeHtml(state)}</span>`;
-      node.title = CLASSES[id].desc || '';
-      if (next && !short) node.addEventListener('click', () => {
-        prog.spent += cost; prog.owned.push(id); saveProg();
-        Sound.tone([523, 659, 784], 0.09, 0.06);
-        renderProgress();
-        const n2 = box.querySelector(`.pnode[data-id="${id}"]`); if (n2) n2.classList.add('flash');
-      });
-      row.appendChild(node);
-      drawPreview(node.querySelector('canvas'), id, progNation, 0);
-    });
-    box.appendChild(row);
+  // nation tabs: emblem, name, vehicles owned of the tree
+  const tabs = document.getElementById('rnations');
+  tabs.innerHTML = TECH.NATIONS.filter(n => TECH.TREES[n]).map(n => {
+    const T = techLayout(n), own = T.nodes.filter(techOwns).length;
+    return `<button class="rnat${n === progNation ? ' sel' : ''}" data-n="${n}"><canvas width="44" height="44"></canvas><span>${escapeHtml(Z.FACTIONS[n].name)}<small>${own} / ${T.nodes.length}</small></span></button>`;
+  }).join('');
+  tabs.querySelectorAll('.rnat').forEach(b => {
+    const c = b.querySelector('canvas').getContext('2d');
+    c.save(); c.translate(22, 22); drawFactionMark(c, b.dataset.n, 13); c.restore();
+    b.addEventListener('click', () => switchProgNation(b.dataset.n));
   });
+  renderTree();
+  renderTechDetail();
+}
+function renderTree() {
+  const T = techLayout(progNation), box = document.getElementById('ptree'), free = progFree();
+  if (!progSel || !T.byId[progSel]) progSel = (T.nodes.find(n => techState(T, n) === 'next') || T.nodes[0] || {}).id || null;
+  const ranks = Math.max(1, ...T.nodes.map(n => n.rank));
+  const W = RT.lbl + ranks * RT.col, Hh = RT.head + T.rows * RT.row + 8;
+  const X = n => RT.lbl + (n.rank - 1) * RT.col + (RT.col - RT.cw) / 2, Y = n => RT.head + n.row * RT.row + (RT.row - RT.ch) / 2;
+  box.style.width = W + 'px'; box.style.height = Hh + 'px';
+  // branches: out of the parent's right side, across to just before the child's column, then in
+  let lines = '';
+  for (const n of T.nodes) {
+    const p = T.byId[n.from];
+    if (!p) continue;
+    const x1 = X(p) + RT.cw, y1 = Y(p) + RT.ch / 2, x2 = X(n), y2 = Y(n) + RT.ch / 2, xm = x2 - (RT.col - RT.cw) / 2;
+    const st = techState(T, n);
+    lines += `<path class="rl ${st}" d="${y1 === y2 ? `M${x1} ${y1}H${x2 - 6}` : `M${x1} ${y1}H${xm}V${y2}H${x2 - 6}`}" marker-end="url(#rarrow-${st})"/>`;
+  }
+  const arrow = st => `<marker id="rarrow-${st}" viewBox="0 0 8 8" refX="2" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" class="ra ${st}"/></marker>`;
+  box.innerHTML = `
+    <div class="rcols">${Array.from({ length: ranks }, (_, i) => `<span style="left:${RT.lbl + i * RT.col}px;width:${RT.col}px">Rank ${ROMAN(i + 1)}</span>`).join('')}</div>
+    ${T.bands.map((b, i) => `<div class="rband${i % 2 ? ' alt' : ''}" style="top:${RT.head + b.r0 * RT.row}px;height:${(b.r1 - b.r0) * RT.row}px"><span class="rbandlbl"><canvas width="40" height="40" data-cat="${b.cat}"></canvas>${escapeHtml(CATS[b.cat].name)}</span></div>`).join('')}
+    <svg class="rlines" width="${W}" height="${Hh}"><defs>${['owned', 'next', 'locked'].map(arrow).join('')}</defs>${lines}</svg>
+    ${T.nodes.map(n => {
+      const st = techState(T, n), short = st === 'next' && free < n.cost;
+      const foot = st === 'owned' ? `<span class="rnok">${n.cost === 0 ? 'Starter' : 'Owned'}</span>`
+        : st === 'next' ? `<span class="rncost${short ? ' short' : ''}">${fmt(n.cost)} XP</span>`
+        : `<span class="rnlock"><svg viewBox="0 0 16 16"><path d="M4 7V5a4 4 0 0 1 8 0v2h1v8H3V7Zm2 0h4V5a2 2 0 0 0-4 0Z"/></svg>${fmt(n.cost)} XP</span>`;
+      return `<button class="rnode ${st}${short ? ' short' : ''}${n.id === progSel ? ' sel' : ''}" data-id="${n.id}" style="left:${X(n)}px;top:${Y(n)}px;width:${RT.cw}px;height:${RT.ch}px">
+        <span class="rnrank">${ROMAN(n.rank)}</span><span class="rnname">${escapeHtml(CLASSES[n.id].name)}</span>
+        <canvas class="rnimg" width="304" height="100"></canvas>
+        <span class="rnfoot">${foot}</span></button>`;
+    }).join('')}`;
+  box.querySelectorAll('canvas[data-cat]').forEach(cv => drawCatIcon(cv.getContext('2d'), +cv.dataset.cat, 20, 20, 9, '#d9cf9f'));
+  box.querySelectorAll('.rnode').forEach(b => {
+    drawTechIcon(b.querySelector('canvas'), b.dataset.id, progNation);
+    b.addEventListener('click', () => { progSel = b.dataset.id; Sound.click([0], 3600, 0.12); box.querySelectorAll('.rnode').forEach(x => x.classList.toggle('sel', x === b)); renderTechDetail(); });
+    b.addEventListener('dblclick', () => researchTech(b.dataset.id));
+  });
+}
+// the selected vehicle: picture, what it is, how it compares, and the research button
+function renderTechDetail() {
+  const el = document.getElementById('rdetail'), T = techLayout(progNation), n = T.byId[progSel];
+  if (!n) { el.innerHTML = ''; return; }
+  const c = CLASSES[n.id], A = window.ZARMOR, st = techState(T, n), free = progFree();
+  const arm = (A && A.armorOf(n.id)) || [0, 0, 0], pen = A ? A.penOf(n.id) : 0, apcr = A && A.apcrPenOf ? A.apcrPenOf(n.id) : 0;
+  const g = c.guns[0];
+  const reload = 0.5 * g.reload * Z.RELOAD_MULT[g.kind], dmg = Math.round(13 * g.dmg * Z.DMG_MULT[g.kind]);
+  // bars against the best in the whole tree, so they mean the same on every nation
+  const all = Object.values(TECH.TREES).flat().map(q => q.id).filter(id => CLASSES[id]);
+  const best = f => Math.max(...all.map(f));
+  const bar = (label, val, txt, max) => `<div class="rstat"><span>${label}</span><b>${txt}</b><i><u style="width:${Math.min(100, val / max * 100)}%"></u></i></div>`;
+  const parent = T.byId[n.from];
+  let action;
+  if (st === 'owned') action = `<button class="btn rbtn owned" disabled>${n.cost === 0 ? 'Starter vehicle' : 'Researched'}</button>`;
+  else if (st === 'locked') action = `<button class="btn rbtn" disabled>Research the ${escapeHtml(CLASSES[parent.id].name)} first</button>`;
+  else if (free < n.cost) action = `<button class="btn rbtn" disabled>Need ${fmt(n.cost - free)} more XP</button>`;
+  else action = `<button class="btn rbtn go" id="rresearch">Research · ${fmt(n.cost)} XP</button>`;
+  el.innerHTML = `
+    <div class="rdimg"><canvas width="560" height="300"></canvas><span class="rdrank">Rank ${ROMAN(n.rank)}</span></div>
+    <div class="rdkind"><canvas width="36" height="36" class="rdflag"></canvas>${escapeHtml(Z.FACTIONS[c.faction].name)} · ${escapeHtml(c.role || CATS[c.cat].name)}</div>
+    <h2>${escapeHtml(c.name)}</h2>
+    ${c.desc ? `<p class="rddesc">${escapeHtml(c.desc)}</p>` : ''}
+    <div class="rdsec">Armour</div>
+    ${bar('Front', arm[0], `${arm[0]} mm`, best(id => (A ? A.armorOf(id) || [0] : [0])[0]))}
+    ${bar('Side', arm[1], `${arm[1]} mm`, best(id => (A ? A.armorOf(id) || [0, 0] : [0, 0])[1]))}
+    <div class="rdsec">Firepower</div>
+    ${bar('Penetration', pen, `${pen} mm${apcr ? ` · ${apcr} APCR` : ''}`, best(id => (A ? A.penOf(id) : 0)))}
+    ${bar('Damage', dmg, `${dmg} · ${g.mm || '?'} mm`, best(id => 13 * CLASSES[id].guns[0].dmg * Z.DMG_MULT[CLASSES[id].guns[0].kind]))}
+    ${bar('Reload', 1 / reload, `${reload.toFixed(1)} s`, best(id => 1 / (0.5 * CLASSES[id].guns[0].reload * Z.RELOAD_MULT[CLASSES[id].guns[0].kind])))}
+    <div class="rdsec">Mobility and survival</div>
+    ${bar('Health', c.hp, `${Math.round(c.hp * 100)}`, best(id => CLASSES[id].hp))}
+    ${bar('Speed', c.speed, `${Math.round(c.speed * 100)}%`, best(id => CLASSES[id].speed))}
+    ${parent ? `<div class="rdfrom">Researched from <b>${escapeHtml(CLASSES[parent.id].name)}</b></div>` : ''}
+    ${action}`;
+  drawPreview(el.querySelector('.rdimg canvas'), n.id, progNation, 0);
+  const f = el.querySelector('.rdflag').getContext('2d');
+  f.save(); f.translate(18, 18); drawFactionMark(f, c.faction, 11); f.restore();
+  const go = document.getElementById('rresearch');
+  if (go) go.addEventListener('click', () => researchTech(n.id));
+}
+function researchTech(id) {
+  const T = techLayout(progNation), n = T.byId[id];
+  if (!n || techState(T, n) !== 'next' || progFree() < n.cost) return;
+  prog.spent += n.cost; prog.owned.push(id); saveProg();
+  Sound.tone([523, 659, 784], 0.09, 0.06);
+  const wrap = document.getElementById('rtreewrap'), sx = wrap.scrollLeft, sy = wrap.scrollTop;
+  renderProgress();
+  wrap.scrollLeft = sx; wrap.scrollTop = sy;
+  const b = document.querySelector(`.rnode[data-id="${id}"]`);
+  if (b) b.classList.add('flash');
+}
+function switchProgNation(to) {
+  if (to === progNation) return;
+  Sound.click([0], 3600, 0.12);
+  const dir = Math.sign(TECH.NATIONS.indexOf(to) - TECH.NATIONS.indexOf(progNation)) || 1;
+  progNation = to; progSel = null;
+  document.querySelectorAll('.rnat').forEach(x => x.classList.toggle('sel', x.dataset.n === to));   // tab lights at once
+  const wrap = document.getElementById('rtreewrap');
+  swapContent(wrap, dir, () => { renderProgress(); wrap.scrollLeft = 0; });
 }
 function openProgress() {
   Sound.init();
-  progNation = playerTeam === 'su' ? 'su' : 'de';
+  progNation = TECH.TREES[myNation(playerTeam)] ? myNation(playerTeam) : 'de';
+  progSel = null;
   progEl.classList.remove('hidden');
   renderProgress();
 }
 function closeProgress() { progEl.classList.add('hidden'); }
 document.getElementById('progbtn').addEventListener('click', openProgress);
 document.getElementById('pclose').addEventListener('click', closeProgress);
-progEl.querySelectorAll('.pnat').forEach(b => b.addEventListener('click', () => {
-  const to = b.dataset.n, order = ['de', 'su'];
-  if (to === progNation) return;
-  const dir = Math.sign(order.indexOf(to) - order.indexOf(progNation)) || 1;
-  progNation = to;
-  progEl.querySelectorAll('.pnat').forEach(x => x.classList.toggle('sel', x.dataset.n === to));   // tab lights at once
-  swapContent(document.getElementById('ptree'), dir, renderProgress);
-}));
 // prototype tools
 document.getElementById('pgive').addEventListener('click', () => { prog.xp += 1000; saveProg(); renderProgress(); });
 document.getElementById('preset').addEventListener('click', () => { prog = { xp: 0, spent: 0, owned: [] }; saveProg(); renderProgress(); });
@@ -3587,7 +4765,7 @@ function selectFaction(team) {
   factionBtns.forEach(b => b.classList.toggle('sel', b.dataset.team === team));
 }
 factionBtns.forEach(b => b.addEventListener('click', () => selectFaction(b.dataset.team)));
-selectFaction(playerTeam === 'su' ? 'su' : 'de');
+selectFaction(playerTeam === 'allies' ? 'allies' : 'axis');
 function startGame() {
   if (!connected || rosterMismatch) return;
   playerName = (nameInput.value.trim() || 'Commander').slice(0, 16);
@@ -3597,6 +4775,204 @@ function startGame() {
 }
 ui.deployBtn.addEventListener('click', startGame);
 nameInput.addEventListener('keydown', e => { if (e.key === 'Enter') startGame(); });
+
+// =====================================================================
+// Home: a theatre map of Europe. Pick a front (shared/fronts.js), then the menu above picks a name and a side.
+// A front is a battle rotation: this server runs one front and plays its maps in turn (ZFRONT / ZROTATION
+// come with the map in /map.js). The fronts it isn't running show as coming soon.
+// =====================================================================
+// ready: the front has maps, but this server is running another one
+const FRONTS = (window.ZFRONTS || []).map(f => ({ ...f, live: f.id === window.ZFRONT, ready: !!(window.ZFRONT_MAPS || {})[f.id] }));
+// a map that belongs to no front (one being made in the editor) still gets a marker, so it can be played
+if (!FRONTS.some(f => f.live)) {
+  const th = MAP.theatre || {};
+  FRONTS.unshift({ id: MAP_ID, name: MAP.name, date: th.date || '', live: true,
+    lon: th.lon != null ? th.lon : 24, lat: th.lat != null ? th.lat : 50, sides: [SIDE_NATIONS.axis, SIDE_NATIONS.allies],
+    desc: th.desc || (Z.RANGE ? 'A test range: every vehicle parked as a dummy, for trying out your guns against their armour.' : `${TEAMS[ATTACKER].name} attacks; ${TEAMS[DEFENDER].name} defends.`) });
+}
+const ROTATION = window.ZROTATION && window.ZROTATION.length ? window.ZROTATION : [{ id: MAP_ID, name: MAP.name }];
+const homeEl = document.getElementById('home'), euSvg = document.getElementById('eumap'), briefEl = document.getElementById('brief');
+const EU = window.EUROPE;
+const euProj = (lon, lat) => [(lon - EU.lon0) * EU.c * EU.k, (EU.lat1 - lat) * EU.k];
+const SVGNS = 'http://www.w3.org/2000/svg';
+const svgEl = (tag, attrs, parent) => {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+};
+let homeSel = (FRONTS.find(f => f.live) || FRONTS[0]).id;
+const homeOpen = () => !homeEl.classList.contains('hidden');
+// labels and markers live in screen pixels: each sits in a group counter-scaled by the map's zoom
+const pinned = [];
+function pin(lon, lat, parent) {
+  const [x, y] = euProj(lon, lat), g = svgEl('g', {}, parent);
+  pinned.push({ g, x, y });
+  return g;
+}
+function buildHomeMap() {
+  const ns = { 'vector-effect': 'non-scaling-stroke' };
+  svgEl('rect', { x: 0, y: 0, width: EU.w, height: EU.h, fill: '#11130d' }, euSvg);
+  svgEl('path', { class: 'land', d: EU.land, ...ns }, euSvg);
+  const over = svgEl('g', {}, euSvg);
+  FRONTS.forEach(b => {
+    const g = pin(b.lon, b.lat, over);
+    g.setAttribute('class', 'bt ' + (b.live ? 'live' : 'planned'));
+    g.dataset.id = b.id;
+    svgEl('rect', { class: 'hit', x: b.left ? -254 : -16, y: -18, width: 270, height: 40 }, g);
+    if (b.live) {
+      const p = svgEl('circle', { r: 10, fill: 'none', stroke: '#d9573f', 'stroke-width': 2 }, g);
+      svgEl('animate', { attributeName: 'r', values: '10;30', dur: '2.2s', repeatCount: 'indefinite' }, p);
+      svgEl('animate', { attributeName: 'opacity', values: '.8;0', dur: '2.2s', repeatCount: 'indefinite' }, p);
+      svgEl('circle', { r: 12, fill: 'rgba(217,87,63,.18)', stroke: '#d9573f', 'stroke-width': 1.5 }, g);
+      svgEl('circle', { r: 5, fill: '#d9573f' }, g);
+    } else {
+      svgEl('rect', { x: -5, y: -5, width: 10, height: 10, transform: 'rotate(45)', fill: '#1b1c14', stroke: '#8d8668', 'stroke-width': 1.5 }, g);
+    }
+    svgEl('circle', { class: 'ring', r: b.live ? 17 : 11 }, g);
+    const x = (b.live ? 22 : 15) * (b.left ? -1 : 1), anchor = b.left ? 'end' : 'start';   // left: label on the marker's west side
+    const nm = svgEl('text', { class: 'name', x, y: b.live ? 0 : 1, 'text-anchor': anchor }, g); nm.textContent = b.name;
+    const dt = svgEl('text', { class: 'date', x, y: 15, 'text-anchor': anchor }, g); dt.textContent = b.live ? b.date + ' · live' : b.ready ? b.date : 'Coming soon';
+    g.addEventListener('click', () => selectFront(b.id));
+    g.addEventListener('mouseenter', () => Sound.click([0], 3600, 0.12));
+  });
+}
+// The view: s = screen pixels per map unit, (vx, vy) = map point at the screen's top-left corner.
+// The overview frames the core of the theatre in the part of the screen the briefing panel doesn't cover;
+// clicking a front flies in on it, and clicking the empty map (or Esc) flies back out.
+const hv = { s: 1, vx: 0, vy: 0, focus: null, anim: 0 };
+function homeFrame() {
+  const W = innerWidth, H = innerHeight, narrow = W <= 820, top = 64;
+  const left = narrow ? 0 : Math.min(620, W * 0.4), bottom = narrow ? Math.min(H * 0.52, briefEl.offsetHeight || H * 0.45) : 0;
+  const aw = W - left, ah = Math.max(160, H - top - bottom);
+  return { W, H, aw, ah, cx: left + aw / 2, cy: top + ah / 2 };
+}
+// target view: { s, mx, my } = scale and the map point shown at the centre of the free area
+function homeTarget() {
+  const f = homeFrame(), [x0, y0] = euProj(-10, 61.5), [x1, y1] = euProj(47, 36);
+  const fitS = Math.min(f.aw / (x1 - x0), f.ah / (y1 - y0));
+  if (!hv.focus) return { s: fitS, mx: (x0 + x1) / 2, my: (y0 + y1) / 2 };
+  const [mx, my] = euProj(hv.focus.lon, hv.focus.lat);
+  return { s: fitS * 3, mx, my };
+}
+function setHomeView(t) {
+  const f = homeFrame();
+  hv.s = t.s; hv.vx = t.mx - f.cx / t.s; hv.vy = t.my - f.cy / t.s;
+  const vw = f.W / hv.s, vh = f.H / hv.s;
+  euSvg.setAttribute('viewBox', `${hv.vx} ${hv.vy} ${vw} ${vh}`);
+  pinned.forEach(p => p.g.setAttribute('transform', `translate(${p.x} ${p.y}) scale(${1 / hv.s})`));
+}
+function fitHomeMap() { cancelAnimationFrame(hv.anim); setHomeView(homeTarget()); }
+// glide from the current view to the target: scale eases in log space, the centre point slides across
+function flyHome() {
+  cancelAnimationFrame(hv.anim);
+  const f = homeFrame(), a = { s: hv.s, mx: hv.vx + f.cx / hv.s, my: hv.vy + f.cy / hv.s }, b = homeTarget();
+  const t0 = performance.now(), dur = 750;
+  const step = ms => {
+    const u = Math.min(1, (ms - t0) / dur), e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+    setHomeView({ s: Math.exp(lerp(Math.log(a.s), Math.log(b.s), e)), mx: lerp(a.mx, b.mx, e), my: lerp(a.my, b.my, e) });
+    if (u < 1) hv.anim = requestAnimationFrame(step);
+  };
+  hv.anim = requestAnimationFrame(step);
+}
+function focusBattle(b) { hv.focus = b; flyHome(); }
+function homeOverview() { if (hv.focus) { hv.focus = null; flyHome(); } }
+homeEl.addEventListener('pointerdown', () => Sound.init());   // audio can only start from a click
+euSvg.addEventListener('click', e => { if (!e.target.closest('.bt')) homeOverview(); });
+// a coalition's nations, short, for the matchup row
+const NATION_SHORT = { de: 'Germany', it: 'Italy', su: 'USSR', us: 'US', gb: 'UK' };
+function renderBrief() {
+  const b = FRONTS.find(q => q.id === homeSel);
+  euSvg.querySelectorAll('.bt').forEach(g => g.classList.toggle('sel', g.dataset.id === b.id));
+  const i = FRONTS.indexOf(b), pad = n => String(n).padStart(2, '0');
+  const side = (teams, label) => `<div class="bside">
+      <span class="bmarks">${teams.map(t => `<canvas width="64" height="64" data-t="${t}"></canvas>`).join('')}</span>
+      <span class="bsname">${teams.length > 1 ? label : escapeHtml(Z.FACTIONS[teams[0]].name)}<small>${teams.length > 1 ? teams.map(t => NATION_SHORT[t] || t).join(' · ') : label}</small></span></div>`;
+  // the live front lists its rotation, with the map being fought on now
+  const rot = b.live ? `<div class="brot"><div class="brothead">Battle rotation</div>${ROTATION.map(m =>
+    `<div class="${m.id === MAP_ID ? 'now' : ''}"><span>${escapeHtml(m.name)}</span>${m.id === MAP_ID ? '<small>Now</small>' : ''}</div>`).join('')}</div>` : '';
+  briefEl.innerHTML = `
+    <div class="btop">
+      <span class="bstat ${b.live ? 'live' : ''}">${b.live ? 'Live' : b.ready ? 'Not running' : 'Coming soon'}</span>
+      ${FRONTS.length > 1 ? `<span class="bnav"><button data-d="-1" aria-label="Previous front"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg></button><span>${pad(i + 1)} / ${pad(FRONTS.length)}</span><button data-d="1" aria-label="Next front"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></button></span>` : ''}
+    </div>
+    <h2>${escapeHtml(b.name)}</h2>
+    ${b.date ? `<div class="bkind">${escapeHtml(b.date)}</div>` : ''}
+    <div class="bvs">${side(b.sides[0], 'Axis')}<span class="bvsx">vs</span>${side(b.sides[1], 'Allies')}</div>
+    <p class="bdesc">${escapeHtml(b.desc)}</p>
+    ${rot}
+    <button class="btn enter" id="enterbtn">Play <span aria-hidden="true">&rsaquo;</span></button>
+    <div class="bnote" id="bnote"></div>`;
+  briefEl.querySelectorAll('canvas[data-t]').forEach(cv => {
+    const c = cv.getContext('2d');
+    c.save(); c.translate(cv.width / 2, cv.height / 2); drawFactionMark(c, cv.dataset.t, cv.width * 0.34); c.restore();
+  });
+  briefEl.querySelectorAll('.bnav button').forEach(el => el.addEventListener('click', () => stepFront(+el.dataset.d)));
+  document.getElementById('enterbtn').addEventListener('click', () => enterFront(b.id));
+  renderHomeEnter();
+}
+// cycle through the fronts (the arrows in the panel, or ← / → on the map)
+function stepFront(d) {
+  const i = FRONTS.findIndex(q => q.id === homeSel), n = FRONTS.length;
+  Sound.click([0], 3600, 0.12);
+  selectFront(FRONTS[(i + d + n) % n].id);
+}
+function renderHomeEnter() {
+  const btn = document.getElementById('enterbtn');
+  if (!btn) return;
+  const b = FRONTS.find(q => q.id === homeSel);
+  btn.disabled = !b.live || !!lastStatus;
+  document.getElementById('bnote').textContent = b.live ? lastStatus : b.ready ? 'This server is running another front.' : 'This front is not yet available.';
+}
+function selectFront(id) {
+  homeSel = id;
+  renderBrief();
+  focusBattle(FRONTS.find(q => q.id === id));
+}
+function showHome() {
+  if (ON_RANGE_PAGE) { location.href = '/'; return; }   // the range's way back is the battle's theatre map
+  state = 'menu';
+  ui.menu.classList.add('hidden');
+  homeEl.classList.remove('hidden');
+  renderBrief(); fitHomeMap();
+}
+function enterFront(id) {
+  const b = FRONTS.find(q => q.id === id);
+  if (!b || !b.live || lastStatus) return;
+  Sound.init();
+  document.getElementById('menusub').textContent = b.name === MAP.name ? MAP.name : `${b.name} · ${MAP.name}`;
+  homeEl.classList.add('hidden');
+  ui.menu.classList.remove('hidden');
+  nameInput.focus();
+}
+buildHomeMap();
+renderBrief();
+fitHomeMap();
+// the test range page skips the theatre map: straight to picking a side
+if (ON_RANGE_PAGE) {
+  document.getElementById('menusub').textContent = `${MAP.name} · Test range`;
+  document.getElementById('tohome').innerHTML = '&larr; Back to the war';
+  homeEl.classList.add('hidden');
+  ui.menu.classList.remove('hidden');
+}
+addEventListener('resize', () => { if (homeOpen()) fitHomeMap(); });
+document.getElementById('tohome').addEventListener('click', showHome);
+window.ZUI = {
+  Sound, escapeHtml, drawFactionMark, fmt, openProgress, openInfo, openSettings, homeOpen,
+  level: () => levelOf(prog.xp), xp: () => prog.xp, owned: () => prog.owned.length,
+  getName: () => nameInput.value.trim(),
+  setName: n => { nameInput.value = n; try { localStorage.setItem('zitadelle.name', n); } catch (e) { /* ignore */ } },
+  team: () => playerTeam, onRange: ON_RANGE_PAGE,
+};
+document.getElementById('homeinfo').addEventListener('click', openInfo);
+document.getElementById('homeprog').addEventListener('click', openProgress);
+addEventListener('keydown', e => {
+  if (infoOpen() || progOpen()) return;
+  if (homeOpen() && e.key === 'Enter') enterFront(homeSel);
+  else if (homeOpen() && e.key === 'Escape') homeOverview();
+  else if (homeOpen() && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) stepFront(e.key === 'ArrowLeft' ? -1 : 1);
+  else if (e.key === 'Escape' && state === 'menu' && !ui.menu.classList.contains('hidden')) showHome();
+});
 document.getElementById('tohq').addEventListener('click', switchSides);
 document.getElementById('infobtn').addEventListener('click', openInfo);
 document.getElementById('mapinfo').addEventListener('click', openInfo);
@@ -3617,6 +4993,21 @@ ui.info.querySelectorAll('canvas[data-coalhead]').forEach(cv => drawCoalitionBad
 addEventListener('keydown', e => {
   if (e.key === 'Escape' && infoOpen()) { e.stopImmediatePropagation(); if (heroOpen()) closeInfo(); else showHero(); }
 }, true);
+// the battle menu: Esc opens and closes it (nation info and progression take Esc first while they're open)
+addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || e.target.tagName === 'INPUT' || infoOpen() || progOpen()) return;
+  if (escOpen()) closeEscMenu(); else if (state === 'play' && !showBoard) openEscMenu();
+});
+document.getElementById('escresume').addEventListener('click', closeEscMenu);
+document.getElementById('escinfo').addEventListener('click', openInfo);
+document.getElementById('escprog').addEventListener('click', openProgress);
+document.getElementById('escsettings').addEventListener('click', openSettings);
+document.getElementById('escswitch').addEventListener('click', () => { switchSides(); closeEscMenu(); });
+document.getElementById('escleave').addEventListener('click', () => {
+  closeEscMenu();
+  if (you) { send({ t: 'leave' }); you = null; }
+  backToMenu();
+});
 document.getElementById('tomenu').addEventListener('click', () => {
   if (you) { send({ t: 'leave' }); you = null; }
   backToMenu();
@@ -3628,19 +5019,22 @@ canvas.addEventListener('click', () => {
   else backToMap();   // zoomed in on a point: clicking anywhere else off the vehicle panel pulls back out
 });
 addEventListener('keydown', e => {
-  if (e.key === 'Tab' && e.target.tagName !== 'INPUT') {
-    // the board takes over the mouse: stop firing until Tab is released (driving carries on)
-    e.preventDefault(); showBoard = true; document.body.classList.add('board-open');
+  if (isKey(e.key.toLowerCase(), 'board') && e.target.tagName !== 'INPUT') {
+    // the board takes over the mouse: stop firing until it's put away (driving carries on). Hold, or toggle (settings)
+    e.preventDefault();
+    if (SET.boardMode !== 'toggle' || !e.repeat) showBoard = SET.boardMode === 'toggle' ? !showBoard : true;
+    document.body.classList.toggle('board-open', showBoard);
     mouse.down = mouse.rdown = false;
+    if (SET.boardMode === 'toggle') return;
   }
   if (showBoard) return;
   if (state !== 'dead' || !dmap.open || e.target.tagName === 'INPUT') return;
   if (e.key === 'Enter' && dmap.stage === 'pick' && dmap.go) deploy(playerTeam);
   if (e.key === 'Escape') { if (dmap.stage !== 'map') backToMap(); else if (!you) backToMenu(); }
-  if (e.key.toLowerCase() === 't' && !e.repeat) switchSides();
+  if (isKey(e.key.toLowerCase(), 'switch') && !e.repeat) switchSides();
 });
 addEventListener('keydown', e => { if (devMode && e.key === 'F9') { e.preventDefault(); send({ t: 'dev_end', w: you ? you.team : playerTeam }); } });
-addEventListener('keyup', e => { if (e.key === 'Tab') { showBoard = false; document.body.classList.remove('board-open'); } });
+addEventListener('keyup', e => { if (isKey(e.key.toLowerCase(), 'board') && SET.boardMode !== 'toggle') { showBoard = false; document.body.classList.remove('board-open'); } });
 addEventListener('blur', () => { showBoard = false; document.body.classList.remove('board-open'); });
 
 // =====================================================================
@@ -3661,11 +5055,14 @@ resize();
 connect();
 let last = performance.now();
 function frame(ms) {
-  const dt = Math.min(0.05, (ms - last) / 1000);
+  const raw = (ms - last) / 1000, dt = Math.min(0.05, raw);
+  if (raw > 0) fpsAvg += (1 / raw - fpsAvg) * 0.05;
   last = ms;
   now = ms / 1000;
   Sound.tick();
+  Sound.muffle(escOpen() || settingsOpen());
   interpolate();
+  if (you) warmGunSounds(dt);
   updateLocal(dt);
   updateCamera(dt);
   sendInput(dt);

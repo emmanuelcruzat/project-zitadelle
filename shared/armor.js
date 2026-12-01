@@ -447,8 +447,8 @@ const ammoOf = id => (VEHICLES[id] ? { total: VEHICLES[id].ammo || 60, apcr: VEH
 
 // ---- components: hidden health pools inside every vehicle ----
 // disabled: switched off (never damaged, not shown, bots ignore it); delete the flag to bring it back.
-// hp: share of the vehicle's max hp; repair: seconds until a destroyed one works again (twice as fast inside
-// a capture zone your side holds or at your rear area). Where they sit and what hits them is in game.js (hitParts).
+// hp: share of the vehicle's max hp; repair: seconds until a destroyed one works again (the same anywhere).
+// Where they sit and what hits them is in game.js (hitParts).
 const COMPONENTS = {
   tracks: { name: 'Tracks',     hp: 0.25, repair: 10 },   // destroyed: immobilised (the turret still works)
   engine: { name: 'Engine',     hp: 0.25, repair: 20 },   // destroyed: ENGINE_SPEED top speed, ENGINE_TURN hull turning
@@ -456,6 +456,10 @@ const COMPONENTS = {
   fuel:   { name: 'Fuel tank',  hp: 0.20, repair: 15, burst: 0.12, fx: 4 },
 };
 const COMPONENT_IDS = Object.keys(COMPONENTS);
+// Repair kit (R): fixes every component at once, destroyed or damaged; then it needs cooldown seconds before it
+// can be used again. Every vehicle deploys with one ready. It isn't used up if nothing needs fixing.
+// enabled: false switches it off everywhere (R does nothing, bots don't use it, the HUD slot is hidden).
+const REPAIR_KIT = { enabled: false, cooldown: 75 };
 const ENGINE_SPEED = 0.3, ENGINE_TURN = 0.5;
 // burst: share of the vehicle's max hp dealt once, on the hit that destroys the component (no damage over
 // time). fx: seconds of effect after it's destroyed: a fuel tank burns on the side that was hit, an ammo rack
@@ -465,7 +469,7 @@ const ENGINE_SPEED = 0.3, ENGINE_TURN = 0.5;
 const LOGI_LIMIT = 600;
 const logiOf = id => (VEHICLES[id] ? VEHICLES[id].logi || 0 : 0);
 
-const ARMOR = { VEHICLES, MGS, COMPONENTS, COMPONENT_IDS, ENGINE_SPEED, ENGINE_TURN, VEHICLE_DEFAULTS, GUN_DEFAULTS, statsOf, armorOf, penOf, slopeOf, APCR_PEN, apcrPenOf, ammoOf, LOGI_LIMIT, logiOf };
+const ARMOR = { VEHICLES, MGS, COMPONENTS, COMPONENT_IDS, REPAIR_KIT, ENGINE_SPEED, ENGINE_TURN, VEHICLE_DEFAULTS, GUN_DEFAULTS, statsOf, armorOf, penOf, slopeOf, APCR_PEN, apcrPenOf, ammoOf, LOGI_LIMIT, logiOf };
 if (typeof module !== 'undefined' && module.exports) module.exports = ARMOR;
 else root.ZARMOR = ARMOR;
 })(typeof self !== 'undefined' ? self : this);

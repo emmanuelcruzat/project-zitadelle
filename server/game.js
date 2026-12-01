@@ -5,8 +5,9 @@ const {
   TAU, rand, pick, clamp, lerp, angDiff, turnToward,
   WORLD, CENTER, REARS, TEAM_SIZE, enemyOf, viewSize, bldCollide, bldHit, bldLine,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, TEAM_IDS, KINDS,
-  RANKS, rankForScore, ATTACKER, DEFENDER, CAP_R, CAP_POINTS, O_IDX, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CATS, RESERVES,
-  RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, CASEMATE_ARC,
+  RANKS, rankForScore, ATTACKER, DEFENDER, CAP_R, CAP_POINTS, GOALS, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, HOLD, RANGE, TICKETS, TICKET_DRAIN, CATS, RESERVES,
+  RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, CASEMATE_ARC, WATER, OPEN_LINES, WOODS,
+  SIDE_NATIONS, LINE_NATIONS, nationsAt, sideName, classOk, startClass,
 } = Z;
 // armour / penetration data lives in its own file, keyed by vehicle id
 const ARMOR = require('../shared/armor.js');
@@ -25,11 +26,16 @@ const APCR_DMG = 0.75;
   if (missing.length) console.warn('armor.js has no entry for playable vehicles:', missing.join(', '));
 }
 
+// bot names, per nation; the prefix is a rank from RANKS (shown as an insignia)
 const BOT_NAMES = {
   de: ['Lt. Brandt', 'Fw. Kraus', 'Uffz. Vogel', 'Hptm. Lange', 'Ogfr. Becker', 'Lt. Hartmann', 'Fw. Seidel',
        'Uffz. Roth', 'Oblt. Keller', 'Gfr. Winter', 'Fw. Engel', 'Lt. Kuhn', 'Uffz. Busch', 'Fw. Albrecht'],
   su: ['Lt. Petrov', 'Sgt. Ivanova', 'Kpt. Sokolov', 'Lt. Orlov', 'Sgt. Morozov', 'Lt. Volkova', 'Sgt. Pavlov',
        'Kpt. Belov', 'Sgt. Kuznetsov', 'Lt. Lebedev', 'Sgt. Popova', 'Kpt. Egorov', 'Lt. Fedorov', 'Sgt. Gromov'],
+  us: ['Sgt. Miller', 'Cpl. Walsh', '2nd Lt. Hayes', 'S/Sgt. Kowalski', 'Sgt. Ramirez', '1st Lt. Porter', 'Cpl. Dunn',
+       'Capt. Whitaker', 'Sgt. Brennan', 'Pfc. Novak', 'S/Sgt. Jensen', 'Cpl. Russo', 'Sgt. Becker', '2nd Lt. Grady'],
+  gb: ['Sgt. Hollis', 'Cpl. Pryce', 'Lt. Ashworth', 'S/Sgt. MacLeod', 'Sgt. Dawson', 'Capt. Fairfax', 'L/Cpl. Bain',
+       'Cpl. Thornton', '2nd Lt. Ellery', 'Sgt. Pickering', 'Cpl. Rhodes', 'Lt. Carver', 'Sgt. Whitlock', 'L/Cpl. Venn'],
 };
 // The old diep-style pickups (crates, fuel drums, supply depots, pillbox) are switched off: the villages are the only cover.
 const OB_CAP = { crate: 0, drum: 0, depot: 0, bunker: 0 };
@@ -38,7 +44,8 @@ const r1 = v => Math.round(v * 10) / 10;
 const r2 = v => Math.round(v * 100) / 100;
 const r3 = v => Math.round(v * 1000) / 1000;
 // a requested vehicle is only valid for its own side
-const validClass = (id, team) => (CLASSES[id] && CLASSES[id].faction === team && CLASSES[id].enabled ? id : START_CLASS[team]);
+// a requested vehicle must be one its side can field where it deploys (sp: spawn code, null: anywhere)
+const validClass = (id, team, sp) => (classOk(id, team, sp) ? id : startClass(team, sp));
 // score awards
 // kill: Armor Destroyed; assist: Armor Destroyed Assist (dealt >= ASSIST_SHARE of the tank's health in the
 // last ASSIST_WINDOW s); damage: Armor Damaged, paid in DAMAGE_STEP chunks, worth this much per whole tank's health
@@ -57,19 +64,31 @@ function createGame(opts = {}) {
   const obCount = { crate: 0, drum: 0, depot: 0, bunker: 0 };
 
   // attack-line state
-  // prog runs from -1 (Soviet Union) to +1 (Germany); owner flips at ±1 and is lost when prog crosses 0.
+  // prog runs from -1 (Allies) to +1 (Axis); owner flips at ±1 and is lost when prog crosses 0.
   const points = CAP_POINTS.map((p, i) => ({ i, id: p.id, name: p.name, x: p.x, y: p.y, r: p.r, capScale: p.capScale, line: p.line, k: p.k,
     prev: p.prev, next: p.next, prog: 0, owner: null, contested: false, active: false, canAtt: false, canDef: false, nd: 0, ns: 0 }));
-  const sgn = team => (team === 'de' ? 1 : -1);
-  const lineDead = { A: false, B: false };
-  // Reserve pools. The attacker has one per attack line (its RESERVES split evenly); a defeated line's
+  const sgn = team => (team === 'axis' ? 1 : -1);
+  const lineDead = Object.fromEntries(LINES.map(L => [L, false]));
+  // Each battle only some lines may be open (the map's OPEN_LINES, [min, max]). A closed line is out of the
+  // battle: its points are neutral and locked, its rear is unavailable, and it counts as defeated. A goal
+  // whose lines are all closed is out of the battle too; the attacker only has to take the open goals.
+  const lineClosed = Object.fromEntries(LINES.map(L => [L, false]));
+  function pickOpenLines() {
+    const [lo, hi] = OPEN_LINES, n = clamp(lo + Math.floor(Math.random() * (hi - lo + 1)), 1, LINES.length);
+    const order = LINES.slice();
+    for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+    for (const L of LINES) lineClosed[L] = !order.slice(0, n).includes(L);
+  }
+  const goalOpen = i => points[i].prev.some(j => !lineClosed[points[j].line]);
+  // Reserve pools. The attacker has one per open attack line (its RESERVES split evenly); a defeated line's
   // pool is lost with it. The defender has a single pool.
   let reserves = null;
   function resetReserves() {
     reserves = {};
-    for (const team of ['de', 'su']) {
-      reserves[team] = team === ATTACKER
-        ? Object.fromEntries(LINES.map(L => [L, RESERVES[team].map(n => Math.floor(n / LINES.length))]))
+    for (const team of ['axis', 'allies']) {
+      reserves[team] = RANGE ? { all: RESERVES[team].map(() => 999) }   // the range: unlimited
+        : team === ATTACKER && !HOLD
+        ? Object.fromEntries(LINES.map(L => [L, RESERVES[team].map(n => (lineClosed[L] ? 0 : Math.floor(n / LINES.filter(l => !lineClosed[l]).length)))]))
         : { all: RESERVES[team].slice() };
     }
   }
@@ -86,10 +105,19 @@ function createGame(opts = {}) {
     return live[0] || null;
   }
   const poolFor = (team, sp) => { const L = poolLine(team, sp); return L ? reserves[team][L] : null; };
-  let phase = 'play', phaseEnd = 0, winner = null, winWhy = 0, battleEnd = BATTLE_TIME;   // winWhy 1 = time ran out
+  let phase = 'play', phaseEnd = 0, winner = null, winWhy = 0, battleEnd = BATTLE_TIME;   // winWhy 1 = time ran out, 2 = lost sudden death
+  // points the attacker has taken this battle (each earns CAP_BONUS once), and whether it's sudden death
+  const taken = new Set();
+  let suddenDeath = false;
+  // capture and hold: each side's tickets
+  const tickets = { axis: TICKETS, allies: TICKETS };
+  // the next battle's map, { id, name }: chosen when a battle ends (opts.pickNext), so the break can announce it.
+  // If it's another map, the server rebuilds the game on it when the break is over (opts.onSwitch).
+  let nextMap = null, switching = false;
   // Who may fight for each point: the attacker next to a point it holds (working up from X5), the defender
   // next to one it holds (working down from O1). Each side can always retake its own starting points.
   function updateAccess() {
+    if (HOLD || RANGE) { for (const p of points) { p.canAtt = p.canDef = true; p.active = true; } return; }
     for (const p of points) {
       if (p.line && lineDead[p.line]) { p.canAtt = p.canDef = false; }
       else {
@@ -101,11 +129,15 @@ function createGame(opts = {}) {
     }
   }
   function resetPoints() {
-    lineDead.A = lineDead.B = false;
+    taken.clear(); suddenDeath = false;
+    pickOpenLines();
+    for (const L of LINES) lineDead[L] = lineClosed[L];
     for (const p of points) {
-      p.owner = p.line && p.k === 0 ? ATTACKER : !p.line ? DEFENDER : null;
+      p.owner = HOLD ? null : p.line && lineClosed[p.line] ? null : p.line && p.k === 0 ? ATTACKER : !p.line ? DEFENDER : null;
       p.prog = p.owner ? sgn(p.owner) : 0; p.contested = false;
     }
+    tickets.axis = tickets.allies = TICKETS;
+    for (const p of points) if (p.owner === ATTACKER) taken.add(p.i);   // where the attacker starts doesn't count
     resetReserves();
     updateAccess();
   }
@@ -120,7 +152,7 @@ function createGame(opts = {}) {
   // Spotting: light tanks scout, marking enemies they see. Human teammates get the marker; allied bots can
   // engage a marked enemy out to SPOT_REACH times their own sight for SPOT_TIME seconds.
   const SPOT_TIME = 8, SPOT_REACH = 1.3, SCOUT_MARK_EVERY = 2.5;
-  const spotted = { de: new Map(), su: new Map() };          // enemy tank -> time the mark runs out
+  const spotted = { axis: new Map(), allies: new Map() };          // enemy tank -> time the mark runs out
   const isSpotted = (team, e) => (spotted[team].get(e) || 0) > time;
   const isScout = c => !!CATS[c.cat] && CATS[c.cat].key === 'lt';
   resetPoints();
@@ -141,12 +173,12 @@ function createGame(opts = {}) {
       this.team = team; this.name = name;
       this.client = client || null; this.isBot = !client;
       this.input = { th: 0, rot: 0, ax: 0, ay: 0, fire: false, mg: false };
-      this.clsId = START_CLASS[team];
+      this.clsId = startClass(team, null);
       this.score = 0; this.kills = 0; this.deaths = 0;
       this.reset();
     }
     reset(spawn) {
-      this.clsId = validClass(this.clsId, this.team);
+      this.clsId = validClass(this.clsId, this.team, spawn);
       this.cls = CLASSES[this.clsId];
       this.alive = true;
       this.spawnTime = time; this.hp = undefined; this.maxHp = 0;
@@ -163,7 +195,11 @@ function createGame(opts = {}) {
     placeAt(spawn) {
       const p = spawn != null && spawn >= 0 ? points[spawn] : null;
       let rk = spawn != null && spawn < 0 ? -1 - spawn : -1;
-      if (!p && !rearOk(rk, this.team)) { const ok = rearsOf(this.team); rk = ok.length ? pick(ok) : REARS.findIndex(r => r.team === this.team); }
+      if (!p && !rearOk(rk, this.team)) {
+        // no rear given: one of the side's live rears where this vehicle's nation fights (Elbe: its own line's)
+        const ok = rearsOf(this.team), mine = this.cls ? ok.filter(k => nationsAt(this.team, -1 - k).includes(this.cls.faction)) : ok;
+        rk = mine.length ? pick(mine) : ok.length ? pick(ok) : REARS.findIndex(r => r.team === this.team);
+      }
       const c = p || REARS[rk], spread = p ? p.r * 0.6 : 320;
       for (let i = 0; i < 30; i++) {
         const a = rand(0, TAU), d = Math.sqrt(Math.random()) * spread;
@@ -179,8 +215,21 @@ function createGame(opts = {}) {
     }
     // components (armor.js COMPONENTS): full health, all working
     resetParts() {
+      this.kitAt = 0;                                       // a fresh vehicle has its repair kit ready
       this.parts = {};
       for (const k of ARMOR.COMPONENT_IDS) { const max = this.maxHp * ARMOR.COMPONENTS[k].hp; this.parts[k] = { hp: max, max, down: 0, side: 1, fxT: 0 }; }
+    }
+    // Repair kit: every component back to full and working, then the kit cools down. Returns whether it was used
+    // (not if it's still cooling down, or if nothing needs fixing).
+    useKit() {
+      if (!ARMOR.REPAIR_KIT.enabled || !this.alive || time < (this.kitAt || 0)) return false;
+      const ks = ARMOR.COMPONENT_IDS.filter(k => !ARMOR.COMPONENTS[k].disabled && (this.parts[k].down > 0 || this.parts[k].hp < this.parts[k].max * 0.999));
+      if (!ks.length) return false;
+      for (const k of ks) { const p = this.parts[k]; p.down = 0; p.hp = p.max; p.fxT = 0; }
+      this.kitAt = time + ARMOR.REPAIR_KIT.cooldown;
+      pev(this, { e: 'kit' });
+      pev(this, { e: 't', x: r1(this.x), y: r1(this.y - 30), text: 'REPAIRED', c: '#9fe0a0', s: 16 });
+      return true;
     }
     // what others see of its components: for a few seconds after one goes, 1 fuel tank burning (+4 on the
     // right-hand side) and 2 ammo cooking off (+8 out of the right-hand side); 16 engine smoking, for as long
@@ -348,14 +397,14 @@ function createGame(opts = {}) {
     update(dt) {
       const inp = this.input, c = this.cls;
       if (this.invuln > 0) this.invuln -= dt;
-      // components: destroyed ones come back after their repair time (twice as fast at a friendly point);
+      // components: destroyed ones come back after their repair time, wherever you are;
       // damaged ones heal gradually at the same rate as the hull (faster once out of contact)
-      const fast = atFriendlyRepair(this) ? 2 : 1, heal = 0.012 * dt * (time - this.lastHit > 9 ? 3.5 : 1);
+      const heal = 0.012 * dt * (time - this.lastHit > 9 ? 3.5 : 1);
       for (const k of ARMOR.COMPONENT_IDS) {
         const p = this.parts[k];
         if (p.fxT > 0) p.fxT -= dt;
         if (p.down <= 0 && p.hp < p.max) p.hp = Math.min(p.max, p.hp + p.max * heal);
-        if (p.down > 0 && (p.down -= dt * fast) <= 0) {
+        if (p.down > 0 && (p.down -= dt) <= 0) {
           p.down = 0; p.hp = p.max;
           pev(this, { e: 't', x: r1(this.x), y: r1(this.y - 30), text: `${ARMOR.COMPONENTS[k].name.toUpperCase()} REPAIRED`, c: '#9fe0a0', s: 14 });
         }
@@ -410,6 +459,7 @@ function createGame(opts = {}) {
       // a clutch-brake pivot drives one track while the other is locked, so the hull creeps forward
       if (c.steer === 'clutch' && rot && !th) want = this.speed * 0.12;
       if (engineDown) want *= ARMOR.ENGINE_SPEED;
+      want *= WOODS.speed(this.x, this.y);                            // woods are slow going
       if (tracksDown) want = 0;                                        // immobilised
       const speeding = Math.abs(want) > Math.abs(fwd) && (fwd === 0 || Math.sign(want) === Math.sign(fwd));
       const rate = speeding ? this.accel : 1.8;                     // engines build up slowly, brakes bite harder
@@ -419,6 +469,7 @@ function createGame(opts = {}) {
       this.x = clamp(this.x + this.vx * dt, this.r, WORLD - this.r);
       this.y = clamp(this.y + this.vy * dt, this.r, WORLD - this.r);
       bldCollide(this, this.r);                                       // houses and barns are solid
+      WATER.collide(this, this.r);                                    // rivers: only bridges cross
 
       if (this.hp < this.maxHp) {
         const boost = time - this.lastHit > 9 ? 3.5 : 1;               // crews patch up once out of contact
@@ -491,9 +542,11 @@ function createGame(opts = {}) {
     t.dmgBy.clear();
     ev({ e: 'k', kn, kt, kc, kr: src && src.kind === 'tank' ? src.rank : -1, vn: t.name, vt: t.team, vc: t.cls.name, vr: t.rank });
     if (t.client) {
-      pev(t, { e: 'die', kn, kt, kc, score: t.score, kills: t.kills, deaths: t.deaths, secs: Math.floor(time - t.spawnTime) });
+      pev(t, { e: 'die', kn, kt, kc, score: t.score, kills: t.kills, deaths: t.deaths, secs: Math.floor(time - t.spawnTime),
+        ki: src && src.kind === 'tank' ? src.cls.idx : -1, kr: src && src.kind === 'tank' ? src.rank : -1, vi: t.cls.idx });
     }
-    if (t.isBot) t.respawnAt = time + rand(3, 7);
+    if (t.dummy) t.respawnAt = time + (Z.MAP.respawn || 3);
+    else if (t.isBot) t.respawnAt = time + rand(3, 7);
   }
 
   // =====================================================================
@@ -511,7 +564,7 @@ function createGame(opts = {}) {
     for (const p of points) {
       // each vehicle counts its capture weight (light tanks 2, see armor.js), not just 1
       let nd = 0, ns = 0;
-      for (const t of tanks) if (t.alive && inZone(t, p)) { if (t.team === 'de') nd += t.cls.capture; else ns += t.cls.capture; }
+      for (const t of tanks) if (t.alive && inZone(t, p)) { if (t.team === 'axis') nd += t.cls.capture; else ns += t.cls.capture; }
       p.nd = nd; p.ns = ns;
       if (!p.active) {
         // locked: nobody can fight for it until a neighbouring point changes hands
@@ -524,7 +577,7 @@ function createGame(opts = {}) {
       p.contested = nd > 0 && ns > 0 && nd === ns;
       if (p.contested || phase !== 'play') continue;
       // the bigger side pushes, but only if it's allowed to fight for this point (or is defending its own)
-      const big = nd > ns ? 'de' : nd < ns ? 'su' : null;
+      const big = nd > ns ? 'axis' : nd < ns ? 'allies' : null;
       const may = big && (big === p.owner || (big === ATTACKER ? p.canAtt : p.canDef));
       if (may) {
         p.prog = clamp(p.prog + sgn(big) * capRate(Math.abs(nd - ns), p) * dt, -1, 1);
@@ -538,10 +591,11 @@ function createGame(opts = {}) {
         p.owner = null;
         ev({ e: 'cp', i: p.i, t: by, n: 1 });
         rewardZone(p, by, SCORE.neutral, 'Point Neutralized');
+        if (!p.line && by === ATTACKER) cutOff(p);
         updateAccess();
       }
       if (!p.owner && Math.abs(p.prog) >= 1) {
-        p.owner = p.prog > 0 ? 'de' : 'su';
+        p.owner = p.prog > 0 ? 'axis' : 'allies';
         ev({ e: 'cp', i: p.i, t: p.owner, n: 0 });
         rewardZone(p, p.owner, SCORE.capture, 'Point Captured');
         // the defender reaching an attack line's start point defeats that line
@@ -549,24 +603,60 @@ function createGame(opts = {}) {
           lineDead[p.line] = true;
           ev({ e: 'ld', l: p.line });
         }
+        if (!p.line && p.owner === ATTACKER) cutOff(p);
+        // the attacker taking a point for the first time this battle: more time (out of sudden death, back on the clock)
+        if (p.owner === ATTACKER && !taken.has(p.i) && CAP_BONUS > 0 && phase === 'play') {
+          taken.add(p.i);
+          battleEnd = Math.max(battleEnd, time) + CAP_BONUS;
+          if (suddenDeath) { suddenDeath = false; ev({ e: 'sd', on: 0 }); }
+          ev({ e: 'tb', s: CAP_BONUS, i: p.i });
+        }
         updateAccess();
       }
     }
   }
 
+  // The attacker neutralizing an objective (or capturing it) cuts off whatever the defender still holds on the
+  // lines leading into it: those points go neutral (lines already defeated stay as they are). A line leads into a goal if its last
+  // point's next goal is that one, or a goal in front of it (O2 is behind O1, so taking O2 also counts O1's lines).
+  function leadsInto(L, gi) {
+    const last = points.filter(q => q.line === L).reduce((a, q) => (q.k > a.k ? q : a));
+    for (let j = last.next; j >= 0; j = points[j].next) if (j === gi) return true;
+    return false;
+  }
+  function cutOff(g) {
+    const cut = [];
+    for (const L of LINES) {
+      if (lineDead[L] || !leadsInto(L, g.i)) continue;
+      for (const q of points) if (q.line === L && q.owner === DEFENDER) { q.owner = null; q.prog = 0; q.contested = false; cut.push(q.i); }
+    }
+    if (cut.length) ev({ e: 'cut', g: g.i, p: cut });
+  }
+
   function updateBattle(dt) {
+    if (RANGE) return;                       // the range never ends
+    if (phase === 'play' && HOLD) { updateHold(dt); return; }
     if (phase === 'play') {
-      // O1 taken, both lines defeated, or one side out of reserves with nothing left on the field
+      // every goal held by the attacker, every line defeated, or one side out of reserves with nothing left on the field
       const spent = team => reserveLeft(team) <= 0 && !tanks.some(k => k.alive && k.team === team);
       let w = null;
-      if (points[O_IDX].owner === ATTACKER) w = ATTACKER;
+      if (GOALS.filter(goalOpen).every(i => points[i].owner === ATTACKER)) w = ATTACKER;
       else if (LINES.every(L => lineDead[L])) w = DEFENDER;
       else if (spent(ATTACKER)) w = DEFENDER;
       else if (spent(DEFENDER)) w = ATTACKER;
       if (w) forceWin(w);
-      else if (time >= battleEnd) forceWin(DEFENDER, 1);       // the clock ran out: the defenders held
+      else if (time >= battleEnd) {
+        // the clock's out: holding a key objective keeps the attacker in it (sudden death); holding none, it's over
+        const holds = GOALS.some(i => goalOpen(i) && points[i].owner === ATTACKER);
+        if (holds && !suddenDeath) { suddenDeath = true; ev({ e: 'sd', on: 1 }); }
+        else if (!holds) forceWin(DEFENDER, suddenDeath ? 2 : 1);
+      }
     } else if (time >= phaseEnd) {
-      phase = 'play'; winner = null; winWhy = 0;
+      if (nextMap && nextMap.id !== Z.MAP_ID && opts.onSwitch) {
+        if (!switching) { switching = true; opts.onSwitch(nextMap.id); }
+        return;
+      }
+      phase = 'play'; winner = null; winWhy = 0; nextMap = null;
       battleEnd = time + BATTLE_TIME;
       resetPoints();
       bullets.length = 0;
@@ -582,10 +672,32 @@ function createGame(opts = {}) {
     }
   }
 
+  // Capture and hold: the majority holder drains the other side's tickets; out of tickets loses (why 3); when
+  // the clock runs out, more tickets wins (why 4; level: more points, then the side that's been draining).
+  let drainAcc = 0;
+  function updateHold(dt) {
+    const held = { axis: 0, allies: 0 };
+    for (const p of points) if (p.owner) held[p.owner]++;
+    const lead = held.axis * 2 > points.length ? 'axis' : held.allies * 2 > points.length ? 'allies' : null;
+    if (lead) {
+      const foe = enemyOf(lead), rate = TICKET_DRAIN * (held[lead] === points.length ? 2 : 1);
+      tickets[foe] = Math.max(0, tickets[foe] - rate * dt);
+      if (tickets[foe] <= 0) { forceWin(lead, 3); return; }
+    }
+    const spent = team => reserveLeft(team) <= 0 && !tanks.some(k => k.alive && k.team === team);
+    if (spent('axis')) { forceWin('allies'); return; }
+    if (spent('allies')) { forceWin('axis'); return; }
+    if (time >= battleEnd) {
+      const w = tickets.axis !== tickets.allies ? (tickets.axis > tickets.allies ? 'axis' : 'allies')
+        : held.axis !== held.allies ? (held.axis > held.allies ? 'axis' : 'allies') : (lead || 'allies');
+      forceWin(w, 4);
+    }
+  }
   function forceWin(w, why = 0) {
     winner = w; winWhy = why;
     phase = 'end'; phaseEnd = time + ROUND_END;
-    ev({ e: 're', w: winner, why });
+    nextMap = opts.pickNext ? opts.pickNext() : null;
+    ev({ e: 're', w: winner, why, nx: nextMap ? nextMap.name : '' });
   }
 
   // The chosen point is under attack: walk back along the line toward your own side (attackers toward
@@ -633,7 +745,7 @@ function createGame(opts = {}) {
     // attackers with no spawn given go to the rear of the line they draw from, so the two match
     if (sp == null && t.team === ATTACKER) { const L = poolLine(t.team, null), k = REARS.findIndex(q => q.line === L); if (k >= 0) sp = -1 - k; }
     r = r || [0, 0, 0, 0, 0];
-    const inStock = id => CLASSES[id] && CLASSES[id].faction === t.team && CLASSES[id].enabled && r[CLASSES[id].cat] > 0;
+    const inStock = id => classOk(id, t.team, sp) && r[CLASSES[id].cat] > 0;
     const ok = id => inStock(id) && logiWait(t, id) <= 0;
     let id = ok(want) ? want : null;
     if (!id) {
@@ -647,13 +759,16 @@ function createGame(opts = {}) {
         if (t.client) pev(t, { e: 'die', kn: loaded ? 'Logistics overloaded' : 'No reserves left', kt: null, kc: '', score: t.score, kills: t.kills, deaths: t.deaths, secs: 0 });
         return false;
       }
-      id = ok(START_CLASS[t.team]) ? START_CLASS[t.team] : pick(alt);
+      const st = startClass(t.team, sp);
+      id = ok(st) ? st : pick(alt);
       if (t.client && inStock(want)) pev(t, { e: 'm', text: `Logistics load too high for the ${CLASSES[want].name} (${Math.ceil(logiWait(t, want))} s) — deploying a ${CLASSES[id].name}`, d: 3.5 });
-      else if (t.client && CLASSES[want] && CLASSES[want].faction === t.team && CLASSES[want].enabled) pev(t, { e: 'm', text: `No ${CATS[CLASSES[want].cat].name.toLowerCase()} left in reserve — deploying a ${CLASSES[id].name}`, d: 3.5 });
+      else if (t.client && classOk(want, t.team, sp)) pev(t, { e: 'm', text: `No ${CATS[CLASSES[want].cat].name.toLowerCase()} left in reserve — deploying a ${CLASSES[id].name}`, d: 3.5 });
     }
-    r[CLASSES[id].cat]--;
-    const lo = logiHolder(t);
-    lo.logiEnd = Math.max(lo.logiEnd || 0, time) + ARMOR.logiOf(id);
+    if (!RANGE) {                            // the range: no reserves used, no logistics load
+      r[CLASSES[id].cat]--;
+      const lo = logiHolder(t);
+      lo.logiEnd = Math.max(lo.logiEnd || 0, time) + ARMOR.logiOf(id);
+    }
     t.clsId = id;
     t.reset(sp);
     return true;
@@ -699,7 +814,7 @@ function createGame(opts = {}) {
   function explode(x, y, rad, dmg, team, src, self) {
     ev({ e: 'x', x: r1(x), y: r1(y), s: r1(rad * 0.55) });
     for (const t of tanks) {
-      if (!t.alive || (team && t.team === team)) continue;
+      if (!t.alive || (team && t.team === team && !t.dummy)) continue;
       const d = Math.hypot(t.x - x, t.y - y) - t.r;
       if (d < rad) t.damage(dmg * (1 - Math.max(0, d) / rad * 0.6), src);
     }
@@ -761,11 +876,16 @@ function createGame(opts = {}) {
     return points.filter(p => (att ? p.canAtt : p.canDef) || (p.owner === team && (att ? p.canDef : p.canAtt)));
   }
   // bots spawn as close as safely possible to somewhere their side needs them
-  function botSpawn(team) {
-    const opts = points.filter(p => spawnOk(p.i, team)).map(p => ({ c: p.i, x: p.x, y: p.y }))
+  function botSpawn(t) {
+    const team = t.team;
+    let opts = points.filter(p => spawnOk(p.i, team)).map(p => ({ c: p.i, x: p.x, y: p.y }))
       .concat(rearsOf(team).map(k => ({ c: -1 - k, x: REARS[k].x, y: REARS[k].y })))
       .filter(o => { const r = poolFor(team, o.c); return r && poolSum(r) > 0; });     // only where there's stock
     if (!opts.length) return null;
+    // only where the bot's nation fights; if that's nowhere now (its line closed or lost), it changes nation
+    const mine = opts.filter(o => nationsAt(team, o.c).includes(t.nation));
+    if (mine.length) opts = mine;
+    else { const o = pick(opts); botIdentity(t, pick(nationsAt(team, o.c))); return o.c; }
     const want = wantedPoints(team);
     if (!want.length || Math.random() < 0.2) return pick(opts).c;
     const g = pick(want);
@@ -786,10 +906,14 @@ function createGame(opts = {}) {
       let sc = -d / 1600 + rand(0, 1.2) - allies * 0.4 - lineAllies * 0.12;
       if (mine) sc += enemies > 0 || Math.abs(p.prog) < 0.999 ? 2.4 : ai.defender ? 0.8 : -0.2;   // under threat
       else sc += p.owner ? 1.4 : 2;                                                              // neutral first
-      if (!p.line) sc += att ? 1.5 : 1;                                                          // O1 matters most
+      if (!p.line) sc += att ? 1.5 : 1;                                                          // the goals matter most
       if (sc > bs) { bs = sc; best = p.i; }
     }
-    if (best < 0) best = att ? O_IDX : points.find(p => p.k === 0 && !lineDead[p.line]) ? points.find(p => p.k === 0 && !lineDead[p.line]).i : O_IDX;
+    if (best < 0 && HOLD) best = points.reduce((a, p) => (Math.hypot(p.x - t.x, p.y - t.y) < Math.hypot(a.x - t.x, a.y - t.y) ? p : a)).i;
+    if (best < 0) {   // nothing open: attackers head for a goal they don't hold, defenders for a live line's start
+      const goal = GOALS.find(i => goalOpen(i) && points[i].owner !== ATTACKER) ?? GOALS.find(goalOpen) ?? GOALS[0], start = points.find(p => p.k === 0 && !lineDead[p.line]);
+      best = att ? goal : start ? start.i : goal;
+    }
     const a = rand(0, TAU), r = Math.sqrt(Math.random()) * points[best].r * 0.55;
     ai.ox = Math.cos(a) * r; ai.oy = Math.sin(a) * r;
     return best;
@@ -800,7 +924,7 @@ function createGame(opts = {}) {
   function botClass(t, sp) {
     const team = t.team, r = poolFor(team, sp);
     if (!r) return null;
-    const ids = CLASS_IDS.filter(id => CLASSES[id].faction === team && CLASSES[id].enabled && r[CLASSES[id].cat] > 0 && logiWait(t, id) <= 0);
+    const ids = CLASS_IDS.filter(id => classOk(id, team, sp) && CLASSES[id].faction === t.nation && r[CLASSES[id].cat] > 0 && logiWait(t, id) <= 0);
     if (!ids.length) return null;
     let tot = 0; for (const id of ids) tot += r[CLASSES[id].cat] / ids.filter(j => CLASSES[j].cat === CLASSES[id].cat).length;
     let x = Math.random() * tot;
@@ -808,26 +932,42 @@ function createGame(opts = {}) {
     return ids[ids.length - 1];
   }
   function respawnBot(t) {
-    const sp = botSpawn(t.team), id = botClass(t, sp);
+    const sp = botSpawn(t), id = botClass(t, sp);
     if (!id || !deploy(t, id, sp)) { t.alive = false; t.respawnAt = time + 5; return; }
     t.ai = newAi();
     t.ai.scout = isScout(t.cls); t.ai.markT = 0;      // light tanks scout and mark enemies
   }
-  function spawnBot(team) {
-    const used = new Set(tanks.map(t => t.fullName));
-    const full = BOT_NAMES[team].find(n => !used.has(n)) || pick(BOT_NAMES[team]);
-    // "Lt. Brandt" -> name "Brandt", rank Leutnant (shown as an insignia instead of text)
+  // A bot belongs to one nation (its name, rank and vehicles). New bots go to whichever group of nations has
+  // the fewest: on Elbe the Allied bots split between the Anglo-American line and the Soviet one.
+  function botNation(team) {
+    const groups = [];
+    const add = ns => { if (ns && ns.length && !groups.some(g => g.join() === ns.join())) groups.push(ns); };
+    if (team === ATTACKER) for (const L of LINES) if (!lineDead[L]) add(LINE_NATIONS[L]);
+    if (!groups.length) add(SIDE_NATIONS[team]);
+    const count = n => tanks.filter(o => o.team === team && o.isBot && o.nation === n).length;
+    const g = groups.map(ns => ({ ns, n: ns.reduce((a, x) => a + count(x), 0) })).sort((a, b) => a.n - b.n)[0];
+    return g.ns.slice().sort((a, b) => count(a) - count(b))[0];
+  }
+  // "Lt. Brandt" -> name "Brandt", rank Leutnant (shown as an insignia instead of text)
+  function botIdentity(t, nation) {
+    const pool = BOT_NAMES[nation] || BOT_NAMES.de, used = new Set(tanks.map(o => o.fullName));
+    const full = pool.find(n => !used.has(n)) || pick(pool);
     const m = full.match(/^(.*\.)\s+(\S+)$/);
-    const ri = m ? RANKS[team].findIndex(r => r[0] === m[1]) : -1;
-    const t = new Tank(team, m && ri >= 0 ? m[2] : full, null);
+    const ri = m && RANKS[nation] ? RANKS[nation].findIndex(r => r[0] === m[1]) : -1;
+    t.nation = nation; t.name = m && ri >= 0 ? m[2] : full;
     t.fullName = full; t.botRank = ri >= 0 ? ri : 2;
+  }
+  function spawnBot(team) {
+    const t = new Tank(team, '', null);
+    botIdentity(t, botNation(team));
     respawnBot(t);
     tanks.push(t);
     return t;
   }
   // keep each side at TEAM_SIZE vehicles by adding/removing bots around the humans
   function balanceBots() {
-    for (const team of ['de', 'su']) {
+    if (RANGE) return;                       // the range has its dummies instead (see Test range)
+    for (const team of ['axis', 'allies']) {
       const humans = tanks.filter(t => !t.isBot && t.team === team).length;
       const bots = tanks.filter(t => t.isBot && t.team === team);
       const want = Math.max(0, TEAM_SIZE - humans);
@@ -882,7 +1022,10 @@ function createGame(opts = {}) {
   function steerAround(t, mx, my) {
     const ai = t.ai, a0 = Math.atan2(my, mx), ml = Math.hypot(mx, my);
     const clear = a => {
-      for (const d of [t.r + 25, t.r + 80, t.r + 150]) if (bldHit(t.x + Math.cos(a) * d, t.y + Math.sin(a) * d, t.r * 0.95)) return false;
+      for (const d of [t.r + 25, t.r + 80, t.r + 150]) {
+        const x = t.x + Math.cos(a) * d, y = t.y + Math.sin(a) * d;
+        if (bldHit(x, y, t.r * 0.95) || WATER.hit(x, y, t.r * 0.95)) return false;
+      }
       return true;
     };
     if (clear(a0)) return [mx, my];
@@ -933,6 +1076,7 @@ function createGame(opts = {}) {
   const isHeavy = c => !!CATS[c.cat] && (CATS[c.cat].key === 'ht' || CATS[c.cat].key === 'htd');
   function botThink(t, dt) {
     const ai = t.ai, c = t.cls;
+    if (ARMOR.REPAIR_KIT.enabled && phase === 'play' && time >= (t.kitAt || 0) && ARMOR.COMPONENT_IDS.some(k => t.parts[k].down > 4)) t.useKit();
     const sight = 900 * t.fov;
     ai.timer -= dt;
     if (ai.timer <= 0) {
@@ -948,7 +1092,8 @@ function createGame(opts = {}) {
         const tracksTarget = ws.ratio < 1 && isHeavy(e.cls);
         const d = Math.hypot(e.x - t.x, e.y - t.y) * (bldLine(t.x, t.y, e.x, e.y) ? 1.6 : 1)
           * (ws.ratio >= 1 ? 1 : tracksTarget ? 1.3 : ws.ratio >= 0.7 ? 1.6 : 2.6)
-          / (isSpotted(t.team, e) ? SPOT_REACH : 1);
+          / (isSpotted(t.team, e) ? SPOT_REACH : 1)
+          * (WOODS.inside(e.x, e.y) && !isSpotted(t.team, e) ? WOODS.HIDE : 1);   // hard to pick out among the trees
         if (d < bd) { bd = d; best = e; }
       }
       ai.tgt = best;
@@ -1023,7 +1168,8 @@ function createGame(opts = {}) {
       }
     }
     if (ai.retreat) {
-      const rx = rear.x - t.x, ry = rear.y - t.y, rd = Math.hypot(rx, ry) || 1;
+      const via = WATER.route(t.x, t.y, rear.x, rear.y) || rear;      // over a bridge if there's water in the way
+      const rx = via.x - t.x, ry = via.y - t.y, rd = Math.hypot(rx, ry) || 1;
       mx = rx / rd; my = ry / rd;
       if (e) fire = aimAt(spot.x, spot.y, e.vx, e.vy) && Math.hypot(e.x - t.x, e.y - t.y) < reach * 0.8;
     } else {
@@ -1031,7 +1177,8 @@ function createGame(opts = {}) {
       const p = points[ai.obj];
       let onObj = false;
       if (p) {
-        const gx = p.x + ai.ox, gy = p.y + ai.oy;
+        const via = WATER.route(t.x, t.y, p.x + ai.ox, p.y + ai.oy);    // over a bridge if there's water in the way
+        const gx = via ? via.x : p.x + ai.ox, gy = via ? via.y : p.y + ai.oy;
         const dx = gx - t.x, dy = gy - t.y, d = Math.hypot(dx, dy);
         onObj = Math.hypot(p.x - t.x, p.y - t.y) < p.r * 0.8;
         if (d > 60) { mx = dx / d; my = dy / d; }
@@ -1098,13 +1245,67 @@ function createGame(opts = {}) {
   }
 
   // =====================================================================
+  // Test range (a map with mode: 'range'): one dummy of every vehicle, parked in rows (MAP.dummies). Dummies
+  // never move, turn or shoot, and don't regenerate; anyone's shells hit them, their own side's too. One left
+  // alone for MAP.reset seconds is put right; one knocked out is back after MAP.respawn seconds.
+  // =====================================================================
+  function spawnDummies() {
+    const L = Z.MAP.dummies || {}, cols = L.cols || 10, gap = L.gap || 320, rowGap = L.rowGap || 380;
+    const face = (L.face != null ? L.face : 90) * Math.PI / 180;
+    // by side, then nation, then class (light to heavy), each side starting on a fresh row
+    const rows = [];
+    for (const side of ['axis', 'allies']) {
+      const ns = SIDE_NATIONS[side];
+      const list = CLASS_IDS.filter(id => CLASSES[id].enabled && ns.includes(CLASSES[id].faction))
+        .sort((a, b) => ns.indexOf(CLASSES[a].faction) - ns.indexOf(CLASSES[b].faction) || CLASSES[a].cat - CLASSES[b].cat || CLASSES[a].idx - CLASSES[b].idx);
+      for (let i = 0; i < list.length; i += cols) rows.push(list.slice(i, i + cols).map(id => [side, id]));
+    }
+    rows.forEach((row, ri) => row.forEach(([side, id], ci) => {
+      const t = new Tank(side, CLASSES[id].name, null);
+      t.dummy = true; t.nation = CLASSES[id].faction; t.botRank = 2;
+      t.clsId = id;
+      t.homeX = clamp(L.x + (ci - (row.length - 1) / 2) * gap, 100, WORLD - 100);
+      t.homeY = clamp(L.y + (ri - (rows.length - 1) / 2) * rowGap, 100, WORLD - 100);
+      t.homeA = face;
+      placeDummy(t);
+      tanks.push(t);
+    }));
+  }
+  // (re)place a dummy on its spot, whole and facing the way the map says
+  function placeDummy(t) {
+    t.reset(null);
+    t.x = t.homeX; t.y = t.homeY; t.vx = t.vy = 0;
+    t.hullA = t.turA = t.homeA; t.gunRel = 0;
+    t.invuln = 0; t.lastHit = time;
+  }
+  function updateDummy(t, dt) {
+    for (const k of ARMOR.COMPONENT_IDS) { const p = t.parts[k]; if (p.fxT > 0) p.fxT -= dt; }
+    const hurt = t.hp < t.maxHp || ARMOR.COMPONENT_IDS.some(k => t.parts[k].down > 0 || t.parts[k].hp < t.parts[k].max);
+    if (hurt && time - t.lastHit > (Z.MAP.reset || 8)) { t.hp = t.maxHp; t.resetParts(); t.dmgBy.clear(); }
+    t.x = t.homeX; t.y = t.homeY; t.vx = t.vy = 0; t.hullA = t.turA = t.homeA;
+  }
+  // what a hit on a dummy did, for whoever fired it: damage and health left, or why it didn't go in
+  function rangeReadout(b, e, hit, res, hp0) {
+    const mm = `${Math.round(b.pen)} vs ${Math.round(res.eff)} mm`, face = hit.face.toUpperCase();
+    let text, c;
+    if (res.out === 'ric') { text = `RICOCHET · ${face} · ${Math.round(res.angle)}°`; c = '#c8c8c8'; }
+    else if (res.out === 'bounce') { text = `NO PEN · ${face} · ${mm}`; c = '#c8c8c8'; }
+    else {
+      const dealt = Math.round(hp0 - Math.max(0, e.hp));
+      text = `-${dealt} HP · ${face} · ${mm} · ` + (e.alive ? `${Math.ceil(e.hp)}/${Math.round(e.maxHp)} left` : 'KNOCKED OUT');
+      c = hit.face === 'rear' ? '#ffb347' : '#ffe08a';
+    }
+    pev(b.owner, { e: 't', x: r1(e.x), y: r1(e.y - e.r * 1.6 - 34), text, c, s: 14 });
+  }
+
+  // =====================================================================
   // Step
   // =====================================================================
   function step(dt) {
     time += dt;
     gridBuild();
-    for (const t of tanks) if (t.alive && t.isBot) botThink(t, dt);
-    for (const t of tanks) if (t.alive) t.update(dt);
+    for (const t of tanks) if (t.alive && t.isBot && !t.dummy) botThink(t, dt);
+    for (const t of tanks) if (t.alive) { if (t.dummy) updateDummy(t, dt); else t.update(dt); }
 
     // tank <-> tank
     for (let i = 0; i < tanks.length; i++) {
@@ -1114,7 +1315,7 @@ function createGame(opts = {}) {
         const dx = b.x - a.x, dy = b.y - a.y, rr = a.r + b.r;
         if (dx * dx + dy * dy >= rr * rr) continue;
         const d = Math.hypot(dx, dy) || 1, ov = rr - d, nx = dx / d, ny = dy / d;
-        const sa = b.mass / (a.mass + b.mass), sb = 1 - sa;
+        const sa = a.dummy ? 0 : b.dummy ? 1 : b.mass / (a.mass + b.mass), sb = 1 - sa;   // dummies don't budge
         a.x -= nx * ov * sa; a.y -= ny * ov * sa; b.x += nx * ov * sb; b.y += ny * ov * sb;
         a.vx -= nx * ov * 3 * sa; a.vy -= ny * ov * 3 * sa; b.vx += nx * ov * 3 * sb; b.vy += ny * ov * 3 * sb;
         if (a.team !== b.team) {
@@ -1139,7 +1340,8 @@ function createGame(opts = {}) {
           if (dx * dx + dy * dy >= rr * rr) continue;
           const d = Math.hypot(dx, dy) || 1, ov = rr - d, nx = dx / d, ny = dy / d;
           const om = o.T.mass, st = om === Infinity ? 1 : om / (om + t.mass), so = 1 - st;
-          t.x -= nx * ov * st; t.y -= ny * ov * st; o.x += nx * ov * so; o.y += ny * ov * so;
+          if (!t.dummy) { t.x -= nx * ov * st; t.y -= ny * ov * st; }
+          o.x += nx * ov * so; o.y += ny * ov * so;
           t.vx -= nx * ov * 2 * st; t.vy -= ny * ov * 2 * st;
           o.vx += nx * ov * 3 * so; o.vy += ny * ov * 3 * so;
           t.damage(o.T.body * dt, o);
@@ -1154,7 +1356,7 @@ function createGame(opts = {}) {
     updatePoints(dt);
     updateBattle(dt);
 
-    for (const t of tanks) if (t.isBot && !t.alive && time >= t.respawnAt) respawnBot(t);
+    for (const t of tanks) if (t.isBot && !t.alive && time >= t.respawnAt) { if (t.dummy) placeDummy(t); else respawnBot(t); }
     for (const type of ['crate', 'drum', 'depot']) if (obCount[type] < OB_CAP[type] && Math.random() < dt * 6) spawnObstacle(type);
     if (obCount.bunker < OB_CAP.bunker && time >= bunkerRespawn) spawnObstacle('bunker');
     for (let i = obstacles.length - 1; i >= 0; i--) if (obstacles[i].dead) obstacles.splice(i, 1);
@@ -1258,11 +1460,6 @@ function createGame(opts = {}) {
     const burst = ARMOR.COMPONENTS[k].burst || 0;
     if (burst > 0) e.damage(e.maxHp * burst, src, false, true);
   }
-  // inside a capture zone your side holds, or at one of your live rear areas
-  function atFriendlyRepair(t) {
-    return points.some(p => p.owner === t.team && inZone(t, p))
-      || rearsOf(t.team).some(k => Math.hypot(REARS[k].x - t.x, REARS[k].y - t.y) < 380);
-  }
   // What a round does to the face it hit: 'ric' (ricochet), 'pen' (penetrates) or 'bounce' (fails to).
   function armourResult(b, e, hit) {
     const arm = ARMOR.armorOf(e.clsId) || [50, 30, 20];
@@ -1302,22 +1499,24 @@ function createGame(opts = {}) {
       for (const e of gridAt(b.x, b.y)) {
         if (b.hits.includes(e.id)) continue;
         if (e.kind === 'tank') {
-          if (!e.alive || e.team === b.team || e === b.owner) continue;
+          if (!e.alive || (e.team === b.team && !e.dummy) || e === b.owner) continue;   // dummies: anyone's
           const hit = hullHit(b, e);
           if (!hit) continue;
           b.hits.push(e.id);
           const res = armourResult(b, e, hit);
           b.x = hit.x; b.y = hit.y;
+          const hp0 = e.hp;
           hitParts(e, b, hit, res);
           if (res.out === 'pen') e.damage(b.dmg, b.owner);
           else if (res.out === 'bounce' && NONPEN_DMG > 0 && b.kind !== 'mg') e.damage(b.dmg * NONPEN_DMG, b.owner, false, true);
+          if (e.dummy && b.kind !== 'mg' && b.owner && b.owner.client) rangeReadout(b, e, hit, res, hp0);
           // a shell bounced off a player's tank: a distinct clang for them, and a grey direction marker
           if (res.out !== 'pen' && b.kind !== 'mg' && e.client && b.owner && b.owner.x !== undefined)
             pev(e, { e: 'dh', x: r1(b.owner.x), y: r1(b.owner.y), s: 0.2, g: 1, r: res.out === 'ric' ? 1 : 0 });
           // feedback: shooter and target see what happened (MG rounds only on a penetration of the rear)
           const lbl = res.out === 'ric' ? ['RICOCHET', '#c8c8c8'] : res.out === 'bounce' ? ['NON-PENETRATION', '#c8c8c8']
             : hit.face === 'rear' ? ['REAR HIT', '#ffb347'] : null;
-          if (lbl && b.kind !== 'mg' && b.owner && b.owner.client) pev(b.owner, { e: 't', x: r1(b.x), y: r1(b.y - 10), text: lbl[0], c: lbl[1], s: 14 });
+          if (lbl && b.kind !== 'mg' && b.owner && b.owner.client && !e.dummy) pev(b.owner, { e: 't', x: r1(b.x), y: r1(b.y - 10), text: lbl[0], c: lbl[1], s: 14 });
           if (res.out !== 'pen' && b.kind !== 'mg' && e.client) pev(e, { e: 't', x: r1(b.x), y: r1(b.y - 10), text: res.out === 'ric' ? 'RICOCHET' : 'NON-PENETRATION', c: '#9fd1ff', s: 14 });
           // (m: an MG round, so clients skip the clank when it glances off)
           if (res.out !== 'ric' || b.kind === 'mg') ev({ e: 'h', x: r1(b.x), y: r1(b.y), z: res.out === 'pen' ? (hit.face === 'rear' ? 2 : 0) : 1, vx: Math.round(b.vx), vy: Math.round(b.vy), m: b.kind === 'mg' ? 1 : undefined });
@@ -1403,7 +1602,7 @@ function createGame(opts = {}) {
     switch (m.t) {
       case 'join': {
         removeTank(client);
-        let team = m.team === 'su' ? 'su' : 'de';
+        let team = m.team === 'allies' ? 'allies' : 'axis';
         const locked = phase === 'play' && client.lockTeam && team !== client.lockTeam;
         if (locked) team = client.lockTeam;
         client.lockTeam = team;
@@ -1414,12 +1613,12 @@ function createGame(opts = {}) {
         balanceBots();
         if (locked) pev(client.tank, { e: 'm', text: 'You can only switch sides between battles', d: 4 });
         // joining a battle in progress: the client plays its side's intro (during the break it waits for the next battle)
-        if (phase === 'play') pev(client.tank, { e: 'intro', t: team });
+        if (phase === 'play' && !RANGE) pev(client.tank, { e: 'intro', t: team });
         break;
       }
       case 'respawn':
         if (t && !t.alive) {
-          let team = m.team === 'su' ? 'su' : 'de';
+          let team = m.team === 'allies' ? 'allies' : 'axis';
           if (team !== t.team && phase === 'play') {
             team = t.team;
             pev(t, { e: 'm', text: 'You can only switch sides between battles', d: 3 });
@@ -1442,9 +1641,9 @@ function createGame(opts = {}) {
         if (phase === 'play') { pev(t, { e: 'm', text: 'You can only switch sides between battles', d: 3 }); break; }
         t.team = enemyOf(t.team); client.lockTeam = t.team;
         t.score = t.kills = t.deaths = 0;
-        if (t.alive) { t.clsId = validClass(m.c, t.team); t.reset(null); }
+        if (t.alive) { t.clsId = validClass(m.c, t.team, null); t.reset(null); }
         balanceBots();
-        pev(t, { e: 'm', text: `Now fighting for ${t.team === 'de' ? 'Germany' : 'the Soviet Union'}`, d: 3 });
+        pev(t, { e: 'm', text: `Now fighting for ${SIDE_NATIONS[t.team].length > 1 ? 'the ' + sideName(t.team) : sideName(t.team)}`, d: 3 });
         break;
       case 'in':
         if (t && t.alive) {
@@ -1476,6 +1675,13 @@ function createGame(opts = {}) {
           for (const k of tanks) if (k.client && k.team === t.team) pev(k, mk);
         }
         break;
+      // repair kit (R)
+      case 'kit':
+        if (ARMOR.REPAIR_KIT.enabled && t && t.alive && phase === 'play' && !t.useKit()) {
+          if (time < (t.kitAt || 0)) pev(t, { e: 'm', text: `Repair kit ready in ${Math.ceil(t.kitAt - time)} s`, d: 1.5 });
+          else pev(t, { e: 'm', text: 'Nothing to repair', d: 1.2 });
+        }
+        break;
       case 'ammo':
         if (t && t.alive && (m.s === 'ap' || m.s === 'apcr')) {
           if (m.s === t.ammoNext && m.s !== t.ammoSel) t.forceReload();
@@ -1487,7 +1693,14 @@ function createGame(opts = {}) {
         break;
       // dev only: end the battle now with the given side winning (for testing the end-of-battle flow and music)
       case 'dev_end':
-        if (opts.dev && phase === 'play') forceWin(m.w === 'su' ? 'su' : 'de');
+        if (opts.dev && phase === 'play') forceWin(m.w === 'allies' ? 'allies' : 'axis');
+        break;
+      // dev only: knock out your own tank, credited to the nearest enemy (for testing the knocked-out card)
+      case 'dev_die':
+        if (opts.dev && t && t.alive) {
+          const foe = tanks.filter(o => o.alive && o.team !== t.team).sort((p, q) => Math.hypot(p.x - t.x, p.y - t.y) - Math.hypot(q.x - t.x, q.y - t.y))[0];
+          killTank(t, foe || null);
+        }
         break;
       case 'view':
         client.viewW = num(m.w, 320, 4000, 1600); client.viewH = num(m.h, 240, 3000, 900);
@@ -1536,22 +1749,24 @@ function createGame(opts = {}) {
 
     const snap = { t: 's', tm: r3(time), T, B, O, E };
     // conquest state is tiny, so it goes out every snapshot
-    snap.cp = points.map(p => [r2(p.prog), p.owner === 'de' ? 1 : p.owner === 'su' ? 2 : 0, p.contested ? 1 : 0, p.active ? 1 : 0, p.nd, p.ns, p.canAtt ? 1 : 0, p.canDef ? 1 : 0]);
-    snap.ln = LINES.map(L => (lineDead[L] ? 1 : 0));
-    snap.rs = [reserveTotal('de'), reserveTotal('su')];
+    snap.cp = points.map(p => [r2(p.prog), p.owner === 'axis' ? 1 : p.owner === 'allies' ? 2 : 0, p.contested ? 1 : 0, p.active ? 1 : 0, p.nd, p.ns, p.canAtt ? 1 : 0, p.canDef ? 1 : 0]);
+    snap.ln = LINES.map(L => (lineClosed[L] ? 2 : lineDead[L] ? 1 : 0));   // 2 = closed this battle, 1 = defeated
+    snap.rs = [reserveTotal('axis'), reserveTotal('allies')];
     snap.rl = LINES.map(L => (lineDead[L] ? null : reserves[ATTACKER][L]));
-    snap.ph = phase === 'play' ? 0 : [winner === 'de' ? 1 : 2, Math.ceil(phaseEnd - time), winWhy];
-    if (phase === 'play') snap.bt = Math.max(0, Math.ceil(battleEnd - time));   // battle clock
+    snap.ph = phase === 'play' ? 0 : [winner === 'axis' ? 1 : 2, Math.max(0, Math.ceil(phaseEnd - time)), winWhy, nextMap ? nextMap.name : ''];
+    if (phase === 'play' && !RANGE) snap.bt = Math.max(0, Math.ceil(battleEnd - time));   // battle clock
+    if (phase === 'play' && suddenDeath) snap.sd = 1;
+    if (HOLD) snap.tk = [Math.ceil(tickets.axis), Math.ceil(tickets.allies)];
     snap.lg = r1(Math.max(0, (client.logiEnd || 0) - time));                     // your logistics load (s)
-    // leaderboard: [id, team, name, score, kills, deaths, rank, alive, logistics load (allies only, else -1)]
+    // leaderboard: [id, team, name, score, kills, deaths, rank, alive, logistics load (allies only, else -1), nation]
     if (includeBoard) snap.on = clients.size;   // people connected (playing or on the menu)
     // last field: logistics load in seconds, only for your own side's rows (-1 for the enemy's, so it never leaves the server)
     const myTeam = t ? t.team : client.lockTeam;
-    if (includeBoard) snap.lb = tanks.map(k => [k.id, TEAM_IDS.indexOf(k.team), k.name, k.score, k.kills, k.deaths, k.rank, k.alive ? 1 : 0,
-      k.team === myTeam ? Math.round(logiLoad(k)) : -1]);
+    if (includeBoard) snap.lb = tanks.filter(k => !k.dummy).map(k => [k.id, TEAM_IDS.indexOf(k.team), k.name, k.score, k.kills, k.deaths, k.rank, k.alive ? 1 : 0,
+      k.team === myTeam ? Math.round(logiLoad(k)) : -1, k.cls ? k.cls.faction : k.nation || '']);
     if (t) {
       // per component (armor.js COMPONENT_IDS order): pt seconds until repaired (0 = working), ph health 0..1
-      snap.you = { pt: ARMOR.COMPONENT_IDS.map(k => Math.ceil(t.parts[k].down)), ph: ARMOR.COMPONENT_IDS.map(k => r2(t.parts[k].hp / t.parts[k].max)), id: t.id, alive: t.alive ? 1 : 0, score: t.score, rank: t.rank, deaths: t.deaths, c: t.cls.idx, kills: t.kills, fov: r3(t.fov), team: t.team,
+      snap.you = { pt: ARMOR.COMPONENT_IDS.map(k => Math.ceil(t.parts[k].down)), ph: ARMOR.COMPONENT_IDS.map(k => r2(t.parts[k].hp / t.parts[k].max)), id: t.id, alive: t.alive ? 1 : 0, score: t.score, rank: t.rank, deaths: t.deaths, c: t.cls.idx, kills: t.kills, fov: r3(t.fov), team: t.team, kc: Math.max(0, Math.ceil((t.kitAt || 0) - time)),
         // reload progress; a magazine gun only shows it while changing magazines (am = rounds left)
         rl: !t.alive ? 0 : t.cls.guns[0].clip ? (t.magLoad[0] ? r2(clamp(t.cds[0] / t.gunReload(0), 0, 1)) : 0) : r2(clamp(t.cds[0] / t.gunReload(0), 0, 1)),
         am: t.cls.guns[0].clip ? t.ammo[0] : undefined,
@@ -1570,10 +1785,16 @@ function createGame(opts = {}) {
   // ---------- init ----------
   for (const type in OB_CAP) for (let i = 0; i < OB_CAP[type]; i++) spawnObstacle(type);
   balanceBots();
+  if (RANGE) spawnDummies();
 
   return {
     step, handle, addClient, removeClient, snapshotFor, endSnapshotRound,
     get time() { return time; },
+    get phase() { return phase; },
+    // read-only view of the battle, for tests and tools
+    inspect: () => ({ phase, winner, closed: { ...lineClosed }, dead: { ...lineDead },
+      points: points.map(p => ({ id: p.id, owner: p.owner })),
+      tanks: tanks.map(t => ({ team: t.team, alive: t.alive, bot: !!t.isBot, x: t.x, y: t.y, vx: t.vx, vy: t.vy, r: t.r })) }),
     stats: () => ({ tanks: tanks.length, humans: tanks.filter(t => !t.isBot).length, bullets: bullets.length, obstacles: obstacles.length, clients: clients.size }),
   };
 }
