@@ -22,6 +22,9 @@
      forests?: { count, size: [min, max], gap? }   woods scattered over the countryside (radius range; gap: space
                               between neighbouring woods, default 250, small or negative runs them together), clear of the town,
                               the river, points, rears and villages
+     mode?: 'hold'             capture and hold (see shared.js): no attack lines; instead
+       caps: [{ id, name, x, y, r, capScale, church?, landmark? }]   points either side can take at any time, and
+       rears: [{ team, x, y }]   each side's headquarters (where it deploys besides the points it holds)
      city?: { x, y, r, core }  a town: winding avenues along the attack routes, ring roads and side streets, built up
                               solid in the core and thinning to houses with gardens toward r
 */
@@ -93,6 +96,8 @@ function grid(cell) {
 }
 
 function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
+  const HOLD = def.mode === 'hold';
+  if (HOLD) def = Object.assign({}, def, { lines: [], lineT: def.lineT || [0], goals: (def.caps || []).map(c => Object.assign({}, c, { after: undefined })), defRears: [] });
   const ATTACKER = sideOf(def.attacker), DEFENDER = sideOf(def.defender);
   const LINES = def.lines.map(l => l.id);
   const NPT = def.lineT.length;                       // points per line
@@ -133,10 +138,14 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     REARS.push({ team: ATTACKER, line: l.id, name: 'Rear ' + l.id, x: clamp(s.x - dx / len * 700, 450, WORLD - 450), y: clamp(s.y - dy / len * 700, 450, WORLD - 450) });
   }
   for (const r of def.defRears) REARS.push({ team: DEFENDER, line: null, name: 'Rear', x: r.x, y: r.y });
+  if (HOLD) for (const r of def.rears || []) REARS.push({ team: sideOf(r.team), line: null, name: 'HQ', x: r.x, y: r.y });
 
   // the main routes: each line's rear -> its points -> its goal; each goal -> the nearest defender rear
   const defRears = REARS.filter(r => r.team === DEFENDER);
-  const ROUTES = def.lines.map(l => [REARS.find(r => r.line === l.id), ...CAP_POINTS.filter(p => p.line === l.id), goalOf(l)].map(p => [p.x, p.y]))
+  // capture and hold: the road from cap to cap, and from each headquarters to its two nearest caps
+  const ROUTES = HOLD ? CAP_POINTS.slice(1).map((p, i) => [[CAP_POINTS[i].x, CAP_POINTS[i].y], [p.x, p.y]])
+    .concat(...REARS.map(r => CAP_POINTS.slice().sort((a, b) => Math.hypot(a.x - r.x, a.y - r.y) - Math.hypot(b.x - r.x, b.y - r.y)).slice(0, 2).map(p => [[r.x, r.y], [p.x, p.y]])))
+    : def.lines.map(l => [REARS.find(r => r.line === l.id), ...CAP_POINTS.filter(p => p.line === l.id), goalOf(l)].map(p => [p.x, p.y]))
     .concat(def.goals.map(g => {
       const r = defRears.reduce((a, b) => (Math.hypot(b.x - g.x, b.y - g.y) < Math.hypot(a.x - g.x, a.y - g.y) ? b : a));
       return [[g.x, g.y], [r.x, r.y]];
@@ -194,6 +203,13 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
       const first = inside[0] || goalOf(l), a = Math.atan2(first.y - cy, first.x - cx);
       avenueAngles.push(a);
       STREETS.push({ pts: wobbly([atR(a, R + 150), ...inside.map(p => [p.x, p.y]), [goalOf(l).x, goalOf(l).y], [cx, cy]], 45), w: 150, main: true });
+    }
+    if (HOLD) {
+      for (const q of [...CAP_POINTS.filter(p => !inCity(p.x, p.y)), ...REARS]) {
+        const a = Math.atan2(q.y - cy, q.x - cx);
+        avenueAngles.push(a);
+        STREETS.push({ pts: wobbly([atR(a, R + 150), [cx, cy]], 45), w: 150, main: true });
+      }
     }
     // more avenues in the widest gaps between them
     const sorted = avenueAngles.map(a => (a + TAU) % TAU).sort((a, b) => a - b);
@@ -399,7 +415,7 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
   // villages on the points out in the country, then the town, then farmsteads along the lines
   CAP_POINTS.forEach(p => { if (!inCity(p.x, p.y, 150)) hamlet(p.x, p.y, true, p.name, def.goals.find(g => g.id === p.id)); });
   if (city) buildTown();
-  const segs = [];
+  const segs = HOLD ? ROUTES.map(([a, b]) => [{ x: a[0], y: a[1] }, { x: b[0], y: b[1] }]) : [];
   for (const l of def.lines) {
     const pts = CAP_POINTS.filter(p => p.line === l.id).concat([goalOf(l)]);
     for (let i = 0; i < pts.length - 1; i++) segs.push([pts[i], pts[i + 1]]);

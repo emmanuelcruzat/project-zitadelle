@@ -5,7 +5,7 @@ const {
   TAU, rand, pick, clamp, lerp, angDiff, turnToward,
   WORLD, CENTER, REARS, TEAM_SIZE, enemyOf, viewSize, bldCollide, bldHit, bldLine,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, TEAM_IDS, KINDS,
-  RANKS, rankForScore, ATTACKER, DEFENDER, CAP_R, CAP_POINTS, GOALS, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, CATS, RESERVES,
+  RANKS, rankForScore, ATTACKER, DEFENDER, CAP_R, CAP_POINTS, GOALS, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, HOLD, TICKETS, TICKET_DRAIN, CATS, RESERVES,
   RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, CASEMATE_ARC, WATER, OPEN_LINES, WOODS,
   SIDE_NATIONS, LINE_NATIONS, nationsAt, sideName, classOk, startClass,
 } = Z;
@@ -86,7 +86,7 @@ function createGame(opts = {}) {
   function resetReserves() {
     reserves = {};
     for (const team of ['axis', 'allies']) {
-      reserves[team] = team === ATTACKER
+      reserves[team] = team === ATTACKER && !HOLD
         ? Object.fromEntries(LINES.map(L => [L, RESERVES[team].map(n => (lineClosed[L] ? 0 : Math.floor(n / LINES.filter(l => !lineClosed[l]).length)))]))
         : { all: RESERVES[team].slice() };
     }
@@ -108,12 +108,15 @@ function createGame(opts = {}) {
   // points the attacker has taken this battle (each earns CAP_BONUS once), and whether it's sudden death
   const taken = new Set();
   let suddenDeath = false;
+  // capture and hold: each side's tickets
+  const tickets = { axis: TICKETS, allies: TICKETS };
   // the next battle's map, { id, name }: chosen when a battle ends (opts.pickNext), so the break can announce it.
   // If it's another map, the server rebuilds the game on it when the break is over (opts.onSwitch).
   let nextMap = null, switching = false;
   // Who may fight for each point: the attacker next to a point it holds (working up from X5), the defender
   // next to one it holds (working down from O1). Each side can always retake its own starting points.
   function updateAccess() {
+    if (HOLD) { for (const p of points) { p.canAtt = p.canDef = true; p.active = true; } return; }
     for (const p of points) {
       if (p.line && lineDead[p.line]) { p.canAtt = p.canDef = false; }
       else {
@@ -129,9 +132,10 @@ function createGame(opts = {}) {
     pickOpenLines();
     for (const L of LINES) lineDead[L] = lineClosed[L];
     for (const p of points) {
-      p.owner = p.line && lineClosed[p.line] ? null : p.line && p.k === 0 ? ATTACKER : !p.line ? DEFENDER : null;
+      p.owner = HOLD ? null : p.line && lineClosed[p.line] ? null : p.line && p.k === 0 ? ATTACKER : !p.line ? DEFENDER : null;
       p.prog = p.owner ? sgn(p.owner) : 0; p.contested = false;
     }
+    tickets.axis = tickets.allies = TICKETS;
     for (const p of points) if (p.owner === ATTACKER) taken.add(p.i);   // where the attacker starts doesn't count
     resetReserves();
     updateAccess();
@@ -628,6 +632,7 @@ function createGame(opts = {}) {
   }
 
   function updateBattle(dt) {
+    if (phase === 'play' && HOLD) { updateHold(dt); return; }
     if (phase === 'play') {
       // every goal held by the attacker, every line defeated, or one side out of reserves with nothing left on the field
       const spent = team => reserveLeft(team) <= 0 && !tanks.some(k => k.alive && k.team === team);
@@ -664,6 +669,27 @@ function createGame(opts = {}) {
     }
   }
 
+  // Capture and hold: the majority holder drains the other side's tickets; out of tickets loses (why 3); when
+  // the clock runs out, more tickets wins (why 4; level: more points, then the side that's been draining).
+  let drainAcc = 0;
+  function updateHold(dt) {
+    const held = { axis: 0, allies: 0 };
+    for (const p of points) if (p.owner) held[p.owner]++;
+    const lead = held.axis * 2 > points.length ? 'axis' : held.allies * 2 > points.length ? 'allies' : null;
+    if (lead) {
+      const foe = enemyOf(lead), rate = TICKET_DRAIN * (held[lead] === points.length ? 2 : 1);
+      tickets[foe] = Math.max(0, tickets[foe] - rate * dt);
+      if (tickets[foe] <= 0) { forceWin(lead, 3); return; }
+    }
+    const spent = team => reserveLeft(team) <= 0 && !tanks.some(k => k.alive && k.team === team);
+    if (spent('axis')) { forceWin('allies'); return; }
+    if (spent('allies')) { forceWin('axis'); return; }
+    if (time >= battleEnd) {
+      const w = tickets.axis !== tickets.allies ? (tickets.axis > tickets.allies ? 'axis' : 'allies')
+        : held.axis !== held.allies ? (held.axis > held.allies ? 'axis' : 'allies') : (lead || 'allies');
+      forceWin(w, 4);
+    }
+  }
   function forceWin(w, why = 0) {
     winner = w; winWhy = why;
     phase = 'end'; phaseEnd = time + ROUND_END;
@@ -878,6 +904,7 @@ function createGame(opts = {}) {
       if (!p.line) sc += att ? 1.5 : 1;                                                          // the goals matter most
       if (sc > bs) { bs = sc; best = p.i; }
     }
+    if (best < 0 && HOLD) best = points.reduce((a, p) => (Math.hypot(p.x - t.x, p.y - t.y) < Math.hypot(a.x - t.x, a.y - t.y) ? p : a)).i;
     if (best < 0) {   // nothing open: attackers head for a goal they don't hold, defenders for a live line's start
       const goal = GOALS.find(i => goalOpen(i) && points[i].owner !== ATTACKER) ?? GOALS.find(goalOpen) ?? GOALS[0], start = points.find(p => p.k === 0 && !lineDead[p.line]);
       best = att ? goal : start ? start.i : goal;
@@ -1666,6 +1693,7 @@ function createGame(opts = {}) {
     snap.ph = phase === 'play' ? 0 : [winner === 'axis' ? 1 : 2, Math.max(0, Math.ceil(phaseEnd - time)), winWhy, nextMap ? nextMap.name : ''];
     if (phase === 'play') snap.bt = Math.max(0, Math.ceil(battleEnd - time));   // battle clock
     if (phase === 'play' && suddenDeath) snap.sd = 1;
+    if (HOLD) snap.tk = [Math.ceil(tickets.axis), Math.ceil(tickets.allies)];
     snap.lg = r1(Math.max(0, (client.logiEnd || 0) - time));                     // your logistics load (s)
     // leaderboard: [id, team, name, score, kills, deaths, rank, alive, logistics load (allies only, else -1), nation]
     if (includeBoard) snap.on = clients.size;   // people connected (playing or on the menu)

@@ -55,7 +55,7 @@ self.ZMAP_SIG = ${JSON.stringify(MAP_SIG)};
 self.ZMAP_BUILT = ${built};
 self.ZFRONT = ${JSON.stringify(MAP.front || null)};
 self.ZROTATION = ${JSON.stringify(rotation().map(id => ({ id, name: MAPS[id].name || id })))};
-self.ZFRONT_MAPS = ${JSON.stringify(Object.values(MAPS).reduce((o, m) => { if (m.front) (o[m.front] = o[m.front] || []).push(m.name || m.id); return o; }, {}))};
+self.ZFRONT_MAPS = ${JSON.stringify(Object.values(MAPS).reduce((o, m) => { if (m.front && m.enabled !== false) (o[m.front] = o[m.front] || []).push(m.name || m.id); return o; }, {}))};
 `;
   game = require('./game.js').createGame({ dev: DEV, pickNext: pickNextMap, onSwitch: id => { pendingMap = id; } });
   // anything wrong with the map's layout (the editor at /editor shows the same checks while you design)
@@ -64,7 +64,8 @@ self.ZFRONT_MAPS = ${JSON.stringify(Object.values(MAPS).reduce((o, m) => { if (m
 // The server runs one front (shared/fronts.js): the one the map it started on belongs to. Its rotation is every
 // map in shared/maps/ with that front. A map with no front (one still being made in the editor, say) can be
 // started with ZITADELLE_MAP and just plays again and again.
-const rotation = () => (MAP.front ? Object.keys(MAPS).filter(id => MAPS[id].front === MAP.front) : [MAP_ID]);
+// (a map with enabled: false is left out of every rotation; it can still be started with ZITADELLE_MAP)
+const rotation = () => (MAP.front ? Object.keys(MAPS).filter(id => MAPS[id].front === MAP.front && (MAPS[id].enabled !== false || id === MAP_ID)) : [MAP_ID]);
 // the next battle's map: another map of the front at random; with nothing else to pick, the same map again
 function pickNextMap() {
   const ids = rotation().filter(id => id !== MAP_ID);

@@ -113,7 +113,15 @@ const ROUND_END = 30;              // seconds between battles (the only time you
 // objective: then it's sudden death, with no clock, until the attacker holds none (the defenders win) or wins.
 // Taking a point it hasn't had before puts time back on the clock. A map can set its own: battleTime, capBonus.
 const BATTLE_TIME = MAP.battleTime || 12 * 60;
-const CAP_BONUS = MAP.capBonus != null ? MAP.capBonus : 90;
+// Capture and hold (a map with mode: 'hold'): no attacker or defender and no lines. Every point is open to both
+// sides from the start; each side deploys at its headquarters or a point it holds. Both sides start with TICKETS.
+// A side holding the majority of the points drains the other's tickets by TICKET_DRAIN a second (twice that
+// holding all of them); at zero, that side loses. When the clock runs out, more tickets wins. No time bonuses or
+// sudden death. A map can set its own: tickets, ticketDrain, battleTime.
+const HOLD = MAP.mode === 'hold';
+const TICKETS = MAP.tickets || 300;
+const TICKET_DRAIN = MAP.ticketDrain || 1;
+const CAP_BONUS = HOLD ? 0 : MAP.capBonus != null ? MAP.capBonus : 90;
 
 // ---------- reserves ----------
 // Every deployment uses one vehicle of its category from the side's reserve pool for the battle.
@@ -628,7 +636,7 @@ const Z = {
   BUILDINGS, HAMLETS, bldCollide, bldHit, bldLine, bldRay,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES,
   MAP, MAP_ID, MAP_BUILT, GOALS, NPT, STREETS, PARKS, RIVER, WATER, OPEN_LINES, FORESTS, WOODS, MAP_SIG,
-  ATTACKER, DEFENDER, CAP_R, CAP_POINTS, O_IDX, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, CATS, RESERVES,
+  ATTACKER, DEFENDER, CAP_R, CAP_POINTS, O_IDX, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, HOLD, TICKETS, TICKET_DRAIN, CATS, RESERVES,
   RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, CASEMATE_ARC, STEER_INFO, mgSummary, ROLES, RANKS, RANK_SCORE, rankForScore, FACTIONS,
   SIDES, sideOf, SIDE_NATIONS, LINE_NATIONS, nationsAt, sideName, leadNation, classOk, startClass,
 };

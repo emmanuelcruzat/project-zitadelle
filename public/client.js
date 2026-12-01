@@ -76,6 +76,7 @@ const TEAMS = {
 TEAMS.axis = Object.assign({}, TEAMS.de, { id: 'axis', name: sideName('axis'), label: sideName('axis').toUpperCase() });
 TEAMS.allies = Object.assign({}, TEAMS.su, { id: 'allies', name: sideName('allies'), label: sideName('allies').toUpperCase() });
 const isSide = t => t === 'axis' || t === 'allies';
+const enemyOfSide = t => (t === 'axis' ? 'allies' : 'axis');
 // the nation that stands for a side for you: your own vehicle's if you're on it, else the side's lead nation
 const myNation = side => (you && you.team === side && clsByIdx(you.c) ? clsByIdx(you.c).faction : leadNation(side));
 
@@ -869,7 +870,8 @@ let you = null, sp = null;
 // per point: [prog, owner, contested, active, axis in zone, allies in zone, attacker may take, defender may take]
 // (owner 1 = axis, 2 = allies; prog +1 = axis). Until the first snapshot: attackers hold the line starts, defenders the goals.
 const ownCode = t => (t === 'axis' ? 1 : 2), ownProg = t => (t === 'axis' ? 1 : -1);
-let cps = CAP_POINTS.map(p => (p.line && p.k === 0 ? [ownProg(ATTACKER), ownCode(ATTACKER), 0, 0, 0, 0, 0, 0] : !p.line ? [ownProg(DEFENDER), ownCode(DEFENDER), 0, 0, 0, 0, 0, 0] : [0, 0, 0, 0, 0, 0, 0, 0]));
+let tickets = null;   // capture and hold: [axis, allies]
+let cps = CAP_POINTS.map(p => (Z.HOLD ? [0, 0, 0, 0, 0, 0, 0, 0] : p.line && p.k === 0 ? [ownProg(ATTACKER), ownCode(ATTACKER), 0, 0, 0, 0, 0, 0] : !p.line ? [ownProg(DEFENDER), ownCode(DEFENDER), 0, 0, 0, 0, 0, 0] : [0, 0, 0, 0, 0, 0, 0, 0]));
 let lineDead = [0, 0], rsv = [RESERVES.axis.slice(), RESERVES.allies.slice()], phase = 0, battleLeft = 0, suddenDeath = false;
 let clockBonus = null;   // { s: seconds added, t: when } for the "+1:30" by the clock
 let rsvDrops = [];   // recent reserve reductions, for the "-1" animation
@@ -997,6 +999,7 @@ function onMessage(m) {
   if (m.ph !== undefined) phase = m.ph;
   if (m.rl) rsvLines = m.rl;
   if (m.bt !== undefined) battleLeft = m.bt;
+  tickets = m.tk || null;
   suddenDeath = !!m.sd;
   if (m.lg !== undefined) { logi = m.lg; logiAt = performance.now() / 1000; }
 }
@@ -1241,7 +1244,9 @@ function drawEndScreen(myTeam) {
   // how it was won, and your battle
   const by = cy + fs * 1.08 + 28;
   ctx.globalAlpha = ease((a - 1.2) / 0.5);
-  hudText(phase[2] === 2 ? `Sudden death — ${TEAMS[wt].name} retakes the last objective`
+  hudText(phase[2] === 3 ? `${TEAMS[enemyOfSide(wt)].name} has run out of tickets`
+    : phase[2] === 4 ? `Time — ${TEAMS[wt].name} has more tickets left`
+    : phase[2] === 2 ? `Sudden death — ${TEAMS[wt].name} retakes the last objective`
     : phase[2] === 1 ? `Time runs out — ${TEAMS[wt].name} holds the line`
     : wt === ATTACKER ? `${TEAMS[wt].name} ${MAP.attackerWins || 'takes every objective'}` : `${TEAMS[wt].name} holds the line`,
     cx, by, 17, '#d9cf9f', 'center', 400);
@@ -2086,7 +2091,7 @@ function drawGround() {
     c.textAlign = 'center'; c.textBaseline = 'middle';
     c.fillText(TEAMS[r.team].label, r.x, r.y - 20);
     c.font = '600 26px Oswald, Impact, sans-serif';
-    c.fillText(lost ? `LINE ${r.line} — LOST` : r.line ? `LINE ${r.line} ASSEMBLY AREA` : 'ASSEMBLY AREA', r.x, r.y + 26);
+    c.fillText(lost ? `LINE ${r.line} — LOST` : r.line ? `LINE ${r.line} ASSEMBLY AREA` : Z.HOLD ? 'HEADQUARTERS' : 'ASSEMBLY AREA', r.x, r.y + 26);
   }
   c.strokeStyle = 'rgba(40,35,20,0.5)'; c.lineWidth = 8;
   c.strokeRect(0, 0, WORLD, WORLD);
@@ -2786,8 +2791,29 @@ function drawHUD() {
     const longest = Math.max(0, ...groups.map(g => g.chain.length));
     // one group: its lines' points, the elbow, the goal and what's behind it (and room to clear it)
     const gw = NPT * step + 20 + longest * chainStep + (groups.length > 1 ? 40 : 0);
-    const x0 = cx - (groups.length * gw + (groups.length - 1) * gap) / 2;
+    const holdW = Z.HOLD ? (CAP_POINTS.length - 1) * 64 + 2 * 130 : 0;
+    const x0 = Z.HOLD ? cx - holdW / 2 : cx - (groups.length * gw + (groups.length - 1) * gap) / 2;
     let ox = 0;                            // the last goal's x: the clock goes just right of it
+    if (Z.HOLD) {
+      // capture and hold: the points in a row, each side's tickets either side (the one being drained pulses red)
+      const px0 = x0 + 130, held = [0, 0, 0];
+      for (const c of cps) held[c[1] || 0]++;
+      const drained = held[1] * 2 > CAP_POINTS.length ? 'allies' : held[2] * 2 > CAP_POINTS.length ? 'axis' : null;
+      ctx.strokeStyle = 'rgba(230,220,190,0.4)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(px0, midY); ctx.lineTo(px0 + (CAP_POINTS.length - 1) * 64, midY); ctx.stroke();
+      CAP_POINTS.forEach((p, i) => drawPointIcon(i, px0 + i * 64, midY, 17));
+      const tk = tickets || [Z.TICKETS, Z.TICKETS];
+      [['axis', x0 + 58, tk[0]], ['allies', x0 + holdW - 58, tk[1]]].forEach(([side, x, n]) => {
+        const drain = drained === side, f = clamp(n / Z.TICKETS, 0, 1), bw = 96;
+        ctx.globalAlpha = drain ? 0.7 + 0.3 * Math.sin(now * 8) : 1;
+        hudText(String(n), x, midY - 6, 24, drain ? '#ff6a4a' : '#f0e8c8', 'center', 600);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(x - bw / 2, midY + 12, bw, 6);
+        ctx.fillStyle = TEAMS[side].mini; ctx.fillRect(side === 'axis' ? x + bw / 2 - bw * f : x - bw / 2, midY + 12, bw * f, 6);
+        hudText('TICKETS', x, midY + 27, 9, '#8d8668', 'center', 400);
+      });
+      ox = x0 + holdW;
+    }
     groups.forEach((g, n) => {
       const gx = x0 + n * (gw + gap);
       const iconX = k => gx + k * step;
@@ -2882,7 +2908,7 @@ function drawHUD() {
       }
       tx += ctx.measureText('00:00').width + 22;              // fixed width so ATTACK/DEFEND doesn't jiggle as digits change
     }
-    if (myTeam) hudText(myTeam === ATTACKER ? 'ATTACK' : 'DEFEND', tx, midY, 20, myTeam === ATTACKER ? '#f6e27a' : '#d9e3ea', 'left');
+    if (myTeam && !Z.HOLD) hudText(myTeam === ATTACKER ? 'ATTACK' : 'DEFEND', tx, midY, 20, myTeam === ATTACKER ? '#f6e27a' : '#d9e3ea', 'left');
   }
 
   // ---- kill feed: top right, plain outlined text, newest on top ----
@@ -3227,7 +3253,7 @@ function spawnOptions() {
     if (r.team !== playerTeam) return;
     const lost = r.line && isLineDead(r.line);
     const empty = !lost && !poolArr(playerTeam, -1 - k).some(n => n > 0);
-    out.push({ code: -1 - k, x: r.x, y: r.y, r: 380, id: r.name, name: 'Assembly area', rear: true, ok: !lost && !empty, why: lost ? (isLineClosed(r.line) ? 'line closed' : 'lost') : empty ? 'out of reserves' : '' });
+    out.push({ code: -1 - k, x: r.x, y: r.y, r: 380, id: r.name, name: Z.HOLD ? 'Headquarters' : 'Assembly area', rear: true, ok: !lost && !empty, why: lost ? (isLineClosed(r.line) ? 'line closed' : 'lost') : empty ? 'out of reserves' : '' });
   });
   CAP_POINTS.forEach((p, i) => {
     const c = cps[i] || [], owner = OWNER[c[1]];
