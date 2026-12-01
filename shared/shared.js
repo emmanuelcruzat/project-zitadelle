@@ -44,9 +44,10 @@ const sideOf = x => (SIDES[x] ? x : FACTIONS[x] ? FACTIONS[x].coalition.toLowerC
 // open line leads to, all at once; the defender wins when every open line is defeated (or the clock runs out).
 const IS_NODE = typeof module !== 'undefined' && module.exports;
 const MAP_DEFS = IS_NODE ? require('./maps') : (root.ZMAPS || {});
+const DEFAULT_MAP = 'elbe';         // what a plain npm start runs (ZITADELLE_MAP picks another)
 const MAP_ID = (() => {
   const want = IS_NODE ? process.env.ZITADELLE_MAP : root.ZITADELLE_MAP;
-  return MAP_DEFS[want] ? want : MAP_DEFS.kursk ? 'kursk' : Object.keys(MAP_DEFS)[0];
+  return MAP_DEFS[want] ? want : MAP_DEFS[DEFAULT_MAP] ? DEFAULT_MAP : Object.keys(MAP_DEFS)[0];
 })();
 const MAP = MAP_DEFS[MAP_ID];
 

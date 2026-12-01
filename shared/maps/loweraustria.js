@@ -11,6 +11,7 @@
 'use strict';
 const MAP = {
   id: 'loweraustria', name: 'Lower Austria', front: 'germany', terrain: 'steppe', seed: 1504, world: 15000,
+  enabled: false,         // switched off for now: out of the Invasion of Germany rotation (npm run loweraustria still starts it)
   attacker: 'allies', defender: 'axis',
   nations: { allies: ['us', 'gb', 'su'], axis: ['de'] },
   lineT: [0, 0.27, 0.51, 0.74], bow: 500,
