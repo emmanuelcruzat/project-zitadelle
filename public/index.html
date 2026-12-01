@@ -16,15 +16,35 @@
 <div id="home" class="home">
   <svg id="eumap" class="eumap" preserveAspectRatio="none" aria-label="Map of Europe with the battles you can join"></svg>
   <div class="homevig"></div>
-  <header class="homebar">
-    <span class="homelogo">ZITADELLE</span>
-    <span class="homesub">Theatre of operations &middot; Europe 1942&ndash;45</span>
-    <span class="homespacer"></span>
-    <a href="/editor" class="btn secondary hsmall" style="text-decoration:none">Map editor</a>
-    <button id="homeinfo" class="btn secondary hsmall">Nation info</button>
-    <button id="homeprog" class="btn secondary hsmall">Progression</button>
-    <button id="homesettings" class="btn secondary hsmall">Settings</button>
+  <div class="homeshade"></div>
+  <!-- top bar: the game, its screens, and you (public/social.js fills in the profile, friends and community) -->
+  <header class="topnav">
+    <span class="brand">ZITADELLE<small>Europe 1942&ndash;45</small></span>
+    <nav class="navtabs" aria-label="Main menu">
+      <button class="navtab sel" id="navplay">Play</button>
+      <a class="navtab" href="/range/" title="Every vehicle parked as a dummy: try your guns on their armour">Test range</a>
+      <button class="navtab" id="homeprog">Progression</button>
+      <button class="navtab" id="homeinfo">Nations</button>
+      <button class="navtab" id="navdevlog">Dev log<i class="navnew hidden" id="devlognew"></i></button>
+    </nav>
+    <span class="navspace"></span>
+    <span class="navlive hidden" id="navlive"></span>
+    <button class="iconbtn" id="navdiscord" title="Community Discord" aria-label="Community Discord">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 5.3A17 17 0 0 0 15.3 4l-.5 1a15.7 15.7 0 0 0-5.6 0l-.5-1a17 17 0 0 0-4.2 1.3C1.8 9.3 1.1 13.2 1.4 17a17 17 0 0 0 5.2 2.6l1.1-1.8a11 11 0 0 1-1.8-.9l.4-.3a12.2 12.2 0 0 0 11.4 0l.4.3c-.6.4-1.2.7-1.8.9l1.1 1.8a17 17 0 0 0 5.2-2.6c.4-4.4-.7-8.3-3.1-11.7ZM8.7 14.7c-1 0-1.9-1-1.9-2.1s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.1Zm6.6 0c-1 0-1.9-1-1.9-2.1s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.1Z"/></svg>
+    </button>
+    <button class="iconbtn" id="navfriends" title="Friends" aria-label="Friends">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-3.3 0-7 1.7-7 4.5V20h14v-2.5C16 14.7 12.3 13 9 13Zm7.5-2.1a3.5 3.5 0 1 0 0-6.9 5.9 5.9 0 0 1 0 6.9ZM17.8 13c1.6.9 2.7 2.4 2.7 4.5V20H22v-2.5c0-2.3-1.9-3.9-4.2-4.5Z"/></svg>
+      <b id="navfriendsn" class="iconcount"></b>
+    </button>
+    <button class="profile" id="navprofile" title="Your account">
+      <span class="avatar" id="navavatar"></span>
+      <span class="pinfo"><b id="navname">Commander</b><small id="navlevel">Level 1</small></span>
+    </button>
+    <button class="iconbtn" id="homesettings" title="Settings" aria-label="Settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.3 7.3 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.3 7.3 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1l.4 2.6h4l.4-2.6c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5ZM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z" transform="translate(-1 0)"/></svg>
+    </button>
   </header>
+  <!-- the battle you'd join: the hero on the left (client.js renderBrief) -->
   <aside id="brief" class="brief"></aside>
 </div>
 
@@ -103,25 +123,31 @@
   </div>
 </div>
 
-<!-- progression (prototype): account level, XP, and each nation's tech tree of vehicles to unlock -->
-<div id="progress" class="overlay hidden">
-  <div class="panel progpanel">
-    <div class="proghead">
-      <div class="proglvl"><span>Level</span><b id="plevel">1</b></div>
-      <div class="progxp">
-        <div class="progbar"><i id="pbar"></i></div>
-        <div id="pxptext" class="progxptext"></div>
+<!-- progression (prototype): the research tree. Per nation, vehicles in columns by rank and rows by type, with
+     the branches between them (public/techtree.js); click one for its details and to research it. -->
+<div id="progress" class="overlay pageoverlay hidden">
+  <div class="rpage">
+    <header class="rhead">
+      <span class="pagetitle">Research</span>
+      <nav class="rnations" id="rnations"></nav>
+      <span class="rspace"></span>
+      <div class="rlevel">
+        <span class="rlvl"><small>Level</small><b id="plevel">1</b></span>
+        <span class="rxp"><span class="progbar"><i id="pbar"></i></span><span id="pxptext" class="progxptext"></span></span>
       </div>
-      <div class="progfree"><span>XP to spend</span><b id="pfree">0</b></div>
+      <div class="rfree"><small>XP to spend</small><b id="pfree">0</b></div>
+      <button id="pclose" class="btn secondary hsmall">Back (Esc)</button>
+    </header>
+    <div class="rbody">
+      <div class="rtreewrap" id="rtreewrap"><div id="ptree" class="rtree"></div></div>
+      <aside id="rdetail" class="rdetail"></aside>
     </div>
-    <div class="prognations"><button class="pnat" data-n="de">Germany</button><button class="pnat" data-n="su">Soviet Union</button></div>
-    <div id="ptree" class="ptree"></div>
-    <div class="progfoot">
+    <footer class="rfoot">
+      <span class="rlegend"><i class="lg owned"></i>Owned <i class="lg next"></i>Can research <i class="lg locked"></i>Locked</span>
       <span class="proto">Prototype &middot; saved in this browser &middot; doesn't lock vehicles in battle yet</span>
       <button id="pgive" class="btn secondary psmall">+1,000 XP</button>
       <button id="preset" class="btn secondary psmall">Reset</button>
-      <button id="pclose" class="btn secondary">Close (Esc)</button>
-    </div>
+    </footer>
   </div>
 </div>
 
@@ -179,6 +205,9 @@
 <script src="shared.js"></script>
 <script src="fronts.js"></script>
 <script src="europe.js"></script>
+<script src="techtree.js"></script>
 <script src="client.js"></script>
+<script src="homedata.js"></script>
+<script src="social.js"></script>
 </body>
 </html>

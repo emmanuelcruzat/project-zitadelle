@@ -1089,9 +1089,11 @@ let ping = 0;
 
 function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
 
+const ON_RANGE_PAGE = location.pathname.startsWith('/range');
 function connect() {
   setStatus('Connecting to server…');
-  const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
+  // the test range (/range/) is a game of its own on the server, beside the battle
+  const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + (ON_RANGE_PAGE ? '/range' : '');
   ws = new WebSocket(url);
   ws.onopen = () => { connected = true; setStatus(''); resize(); };
   ws.onmessage = ev => { try { onMessage(JSON.parse(ev.data)); } catch (err) { console.error(err); } };
@@ -2148,6 +2150,18 @@ function drawPreview(cv, clsId, team, t = 0) {
   const r = Math.min(cv.width, cv.height) * 0.5 / ext;
   c.translate(cv.width / 2 - r * 0.25, cv.height / 2 + r * 0.15);
   drawTankModel(c, cls, team, r, -0.55, -0.55 + Math.sin(t) * 0.12, null, t * 20, 0);
+}
+
+// a vehicle pointing right, as big as fits: the research tree's cards
+function drawTechIcon(cv, clsId, team) {
+  const c = cv.getContext('2d'), cls = CLASSES[clsId];
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.clearRect(0, 0, cv.width, cv.height);
+  const back = cls.hull[0] / 2 + 0.1, front = Math.max(cls.hull[0] / 2, ...cls.guns.map(g => (cls.style === 'casemate' ? cls.caseX : cls.turretX) + g.len)) + 0.1;
+  const half = cls.hull[1] / 2 + 0.15;
+  const r = Math.min(cv.width * 0.92 / (back + front), cv.height * 0.92 / (2 * half));
+  c.translate(cv.width / 2 + (back - front) * r / 2, cv.height / 2);
+  drawTankModel(c, cls, team, r, 0, 0, null, 0, 0);
 }
 
 // =====================================================================
@@ -4558,27 +4572,30 @@ factionBtns.forEach(b => {
   c.restore();
 });
 // =====================================================================
-// Progression (prototype): account level and a tech tree of vehicles to unlock, per nation. Every point of
-// battle score you earn becomes account XP; total XP sets your level, and unspent XP buys the next vehicle
-// in a line. Saved in this browser only, and it doesn't lock anything in battle yet.
+// Progression (prototype): account level and a research tree of vehicles to unlock, per nation. Every point of
+// battle score you earn becomes account XP; total XP sets your level, and unspent XP researches vehicles. The
+// tree (public/techtree.js) has columns by rank and rows by vehicle type; each vehicle needs the one it comes
+// from. Saved in this browser only, and it doesn't lock anything in battle yet.
 // =====================================================================
-// one line per reserve class: [vehicle id, XP to unlock]; 0 = a free starter. Each needs the one before it.
-const TECH_TREE = {
-  de: {
-    lt: [['pz2c', 0], ['pz38t', 800], ['luchs', 1500]],
-    mt: [['pz3', 0], ['pz4', 1500], ['panther', 4000]],
-    td: [['hetzer', 0], ['stug', 1500], ['jgpz4', 3000], ['nashorn', 4500]],
-    ht: [['tiger', 3500], ['tiger2', 8000]],
-    htd: [['brummbaer', 3000], ['jagdpanther', 5000], ['ferdinand', 7000], ['jagdtiger', 10000]],
-  },
-  su: {
-    lt: [['t26', 0], ['bt7', 800], ['t70', 1500]],
-    mt: [['t28', 0], ['t34', 0], ['t3485', 4000]],
-    td: [['su76', 0], ['su85', 2500]],
-    ht: [['kv1s', 2500], ['kv85', 5000], ['is2', 8000]],
-    htd: [['su122', 3000], ['su100', 5000], ['su152', 7000], ['isu152', 10000]],
-  },
-};
+const TECH = window.ZTECH || { RANKS: [], NATIONS: [], TREES: {} };
+const TYPE_ORDER = ['lt', 'mt', 'ht', 'td', 'htd'];
+// a nation's tree laid out: each vehicle's row (by type: carrying on along its parent's row where it can) and
+// the type bands down the left
+function techLayout(nation) {
+  const nodes = (TECH.TREES[nation] || []).filter(n => CLASSES[n.id]).map(n => ({ ...n, cat: CLASSES[n.id].cat }));
+  const byId = Object.fromEntries(nodes.map(n => [n.id, n]));
+  const bands = [];
+  let rows = 0;
+  for (const key of TYPE_ORDER) {
+    const k = CATS.findIndex(c => c.key === key), r0 = rows;
+    for (const n of nodes.filter(q => q.cat === k)) {
+      const p = byId[n.from];
+      if (p && p.cat === k && p.row != null && !p.cont) { n.row = p.row; p.cont = true; } else n.row = rows++;
+    }
+    if (rows > r0) bands.push({ cat: k, r0, r1: rows });
+  }
+  return { nodes, byId, bands, rows };
+}
 const PROG_KEY = 'zitadelle.progress';
 // XP needed to go from level n to n + 1
 const levelCost = n => 500 + 250 * (n - 1);
@@ -4591,8 +4608,10 @@ let prog = { xp: 0, spent: 0, owned: [] };
 try { Object.assign(prog, JSON.parse(localStorage.getItem(PROG_KEY) || '{}')); } catch (e) { /* storage unavailable */ }
 const saveProg = () => { try { localStorage.setItem(PROG_KEY, JSON.stringify({ xp: prog.xp, spent: prog.spent, owned: prog.owned })); } catch (e) { /* ignore */ } };
 const progFree = () => prog.xp - prog.spent;
-const progOwns = (id, cost) => cost === 0 || prog.owned.includes(id);
-let progNation = 'de', progLastScore = null, progLastTeam = null;
+const techOwns = n => !!n && (n.cost === 0 || prog.owned.includes(n.id));
+// 'owned' | 'next' (its parent is owned) | 'locked'; short: researchable but not enough XP
+const techState = (L, n) => (techOwns(n) ? 'owned' : !n.from || techOwns(L.byId[n.from]) ? 'next' : 'locked');
+let progNation = 'de', progSel = null, progLastScore = null, progLastTeam = null;
 // battle score -> account XP (called with each snapshot's "you"; score drops back to 0 each battle)
 function progTrackScore(y) {
   if (!y || typeof y.score !== 'number') return;
@@ -4604,60 +4623,138 @@ function progTrackScore(y) {
 }
 const progEl = document.getElementById('progress');
 const progOpen = () => !progEl.classList.contains('hidden');
+// the grid: card size, column and row pitch, the type labels on the left and the rank headers on top
+const RT = { cw: 164, ch: 96, col: 204, row: 120, lbl: 124, head: 44 };
+const ROMAN = r => TECH.RANKS[r - 1] || String(r);
 function renderProgress() {
   const L = levelOf(prog.xp);
   document.getElementById('plevel').textContent = L.level;
   document.getElementById('pbar').style.width = `${(L.into / L.need) * 100}%`;
-  document.getElementById('pxptext').textContent = `${fmt(L.into)} / ${fmt(L.need)} XP to level ${L.level + 1}  \u00b7  ${fmt(prog.xp)} XP earned in all`;
+  document.getElementById('pxptext').textContent = `${fmt(L.into)} / ${fmt(L.need)} XP to level ${L.level + 1}`;
   document.getElementById('pfree').textContent = fmt(progFree());
-  progEl.querySelectorAll('.pnat').forEach(b => b.classList.toggle('sel', b.dataset.n === progNation));
-  const tree = TECH_TREE[progNation], box = document.getElementById('ptree');
-  box.innerHTML = '';
-  CATS.forEach(cat => {
-    const line = tree[cat.key];
-    if (!line) return;
-    const row = document.createElement('div');
-    row.className = 'prow';
-    row.innerHTML = `<div class="plbl">${escapeHtml(cat.name)}</div>`;
-    line.forEach(([id, cost], i) => {
-      if (i) row.insertAdjacentHTML('beforeend', '<span class="parrow">\u203a</span>');
-      const prevOwned = i === 0 || progOwns(line[i - 1][0], line[i - 1][1]);
-      const owned = progOwns(id, cost), next = !owned && prevOwned, short = next && progFree() < cost;
-      const node = document.createElement('button');
-      node.className = 'pnode' + (owned ? ' owned' : next ? ' next' + (short ? ' short' : '') : ' locked');
-      node.dataset.id = id;
-      const state = owned ? (cost === 0 ? 'Starter' : 'Owned') : next ? `Unlock \u00b7 ${fmt(cost)} XP` : `Needs ${CLASSES[line[i - 1][0]].name}`;
-      node.innerHTML = `<canvas width="160" height="120"></canvas><span class="pname">${escapeHtml(CLASSES[id].name)}</span><span class="pstate">${escapeHtml(state)}</span>`;
-      node.title = CLASSES[id].desc || '';
-      if (next && !short) node.addEventListener('click', () => {
-        prog.spent += cost; prog.owned.push(id); saveProg();
-        Sound.tone([523, 659, 784], 0.09, 0.06);
-        renderProgress();
-        const n2 = box.querySelector(`.pnode[data-id="${id}"]`); if (n2) n2.classList.add('flash');
-      });
-      row.appendChild(node);
-      drawPreview(node.querySelector('canvas'), id, progNation, 0);
-    });
-    box.appendChild(row);
+  // nation tabs: emblem, name, vehicles owned of the tree
+  const tabs = document.getElementById('rnations');
+  tabs.innerHTML = TECH.NATIONS.filter(n => TECH.TREES[n]).map(n => {
+    const T = techLayout(n), own = T.nodes.filter(techOwns).length;
+    return `<button class="rnat${n === progNation ? ' sel' : ''}" data-n="${n}"><canvas width="44" height="44"></canvas><span>${escapeHtml(Z.FACTIONS[n].name)}<small>${own} / ${T.nodes.length}</small></span></button>`;
+  }).join('');
+  tabs.querySelectorAll('.rnat').forEach(b => {
+    const c = b.querySelector('canvas').getContext('2d');
+    c.save(); c.translate(22, 22); drawFactionMark(c, b.dataset.n, 13); c.restore();
+    b.addEventListener('click', () => switchProgNation(b.dataset.n));
   });
+  renderTree();
+  renderTechDetail();
+}
+function renderTree() {
+  const T = techLayout(progNation), box = document.getElementById('ptree'), free = progFree();
+  if (!progSel || !T.byId[progSel]) progSel = (T.nodes.find(n => techState(T, n) === 'next') || T.nodes[0] || {}).id || null;
+  const ranks = Math.max(1, ...T.nodes.map(n => n.rank));
+  const W = RT.lbl + ranks * RT.col, Hh = RT.head + T.rows * RT.row + 8;
+  const X = n => RT.lbl + (n.rank - 1) * RT.col + (RT.col - RT.cw) / 2, Y = n => RT.head + n.row * RT.row + (RT.row - RT.ch) / 2;
+  box.style.width = W + 'px'; box.style.height = Hh + 'px';
+  // branches: out of the parent's right side, across to just before the child's column, then in
+  let lines = '';
+  for (const n of T.nodes) {
+    const p = T.byId[n.from];
+    if (!p) continue;
+    const x1 = X(p) + RT.cw, y1 = Y(p) + RT.ch / 2, x2 = X(n), y2 = Y(n) + RT.ch / 2, xm = x2 - (RT.col - RT.cw) / 2;
+    const st = techState(T, n);
+    lines += `<path class="rl ${st}" d="${y1 === y2 ? `M${x1} ${y1}H${x2 - 6}` : `M${x1} ${y1}H${xm}V${y2}H${x2 - 6}`}" marker-end="url(#rarrow-${st})"/>`;
+  }
+  const arrow = st => `<marker id="rarrow-${st}" viewBox="0 0 8 8" refX="2" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" class="ra ${st}"/></marker>`;
+  box.innerHTML = `
+    <div class="rcols">${Array.from({ length: ranks }, (_, i) => `<span style="left:${RT.lbl + i * RT.col}px;width:${RT.col}px">Rank ${ROMAN(i + 1)}</span>`).join('')}</div>
+    ${T.bands.map((b, i) => `<div class="rband${i % 2 ? ' alt' : ''}" style="top:${RT.head + b.r0 * RT.row}px;height:${(b.r1 - b.r0) * RT.row}px"><span class="rbandlbl"><canvas width="40" height="40" data-cat="${b.cat}"></canvas>${escapeHtml(CATS[b.cat].name)}</span></div>`).join('')}
+    <svg class="rlines" width="${W}" height="${Hh}"><defs>${['owned', 'next', 'locked'].map(arrow).join('')}</defs>${lines}</svg>
+    ${T.nodes.map(n => {
+      const st = techState(T, n), short = st === 'next' && free < n.cost;
+      const foot = st === 'owned' ? `<span class="rnok">${n.cost === 0 ? 'Starter' : 'Owned'}</span>`
+        : st === 'next' ? `<span class="rncost${short ? ' short' : ''}">${fmt(n.cost)} XP</span>`
+        : `<span class="rnlock"><svg viewBox="0 0 16 16"><path d="M4 7V5a4 4 0 0 1 8 0v2h1v8H3V7Zm2 0h4V5a2 2 0 0 0-4 0Z"/></svg>${fmt(n.cost)} XP</span>`;
+      return `<button class="rnode ${st}${short ? ' short' : ''}${n.id === progSel ? ' sel' : ''}" data-id="${n.id}" style="left:${X(n)}px;top:${Y(n)}px;width:${RT.cw}px;height:${RT.ch}px">
+        <span class="rnrank">${ROMAN(n.rank)}</span><span class="rnname">${escapeHtml(CLASSES[n.id].name)}</span>
+        <canvas class="rnimg" width="304" height="100"></canvas>
+        <span class="rnfoot">${foot}</span></button>`;
+    }).join('')}`;
+  box.querySelectorAll('canvas[data-cat]').forEach(cv => drawCatIcon(cv.getContext('2d'), +cv.dataset.cat, 20, 20, 9, '#d9cf9f'));
+  box.querySelectorAll('.rnode').forEach(b => {
+    drawTechIcon(b.querySelector('canvas'), b.dataset.id, progNation);
+    b.addEventListener('click', () => { progSel = b.dataset.id; Sound.click([0], 3600, 0.12); box.querySelectorAll('.rnode').forEach(x => x.classList.toggle('sel', x === b)); renderTechDetail(); });
+    b.addEventListener('dblclick', () => researchTech(b.dataset.id));
+  });
+}
+// the selected vehicle: picture, what it is, how it compares, and the research button
+function renderTechDetail() {
+  const el = document.getElementById('rdetail'), T = techLayout(progNation), n = T.byId[progSel];
+  if (!n) { el.innerHTML = ''; return; }
+  const c = CLASSES[n.id], A = window.ZARMOR, st = techState(T, n), free = progFree();
+  const arm = (A && A.armorOf(n.id)) || [0, 0, 0], pen = A ? A.penOf(n.id) : 0, apcr = A && A.apcrPenOf ? A.apcrPenOf(n.id) : 0;
+  const g = c.guns[0];
+  const reload = 0.5 * g.reload * Z.RELOAD_MULT[g.kind], dmg = Math.round(13 * g.dmg * Z.DMG_MULT[g.kind]);
+  // bars against the best in the whole tree, so they mean the same on every nation
+  const all = Object.values(TECH.TREES).flat().map(q => q.id).filter(id => CLASSES[id]);
+  const best = f => Math.max(...all.map(f));
+  const bar = (label, val, txt, max) => `<div class="rstat"><span>${label}</span><b>${txt}</b><i><u style="width:${Math.min(100, val / max * 100)}%"></u></i></div>`;
+  const parent = T.byId[n.from];
+  let action;
+  if (st === 'owned') action = `<button class="btn rbtn owned" disabled>${n.cost === 0 ? 'Starter vehicle' : 'Researched'}</button>`;
+  else if (st === 'locked') action = `<button class="btn rbtn" disabled>Research the ${escapeHtml(CLASSES[parent.id].name)} first</button>`;
+  else if (free < n.cost) action = `<button class="btn rbtn" disabled>Need ${fmt(n.cost - free)} more XP</button>`;
+  else action = `<button class="btn rbtn go" id="rresearch">Research · ${fmt(n.cost)} XP</button>`;
+  el.innerHTML = `
+    <div class="rdimg"><canvas width="560" height="300"></canvas><span class="rdrank">Rank ${ROMAN(n.rank)}</span></div>
+    <div class="rdkind"><canvas width="36" height="36" class="rdflag"></canvas>${escapeHtml(Z.FACTIONS[c.faction].name)} · ${escapeHtml(c.role || CATS[c.cat].name)}</div>
+    <h2>${escapeHtml(c.name)}</h2>
+    ${c.desc ? `<p class="rddesc">${escapeHtml(c.desc)}</p>` : ''}
+    <div class="rdsec">Armour</div>
+    ${bar('Front', arm[0], `${arm[0]} mm`, best(id => (A ? A.armorOf(id) || [0] : [0])[0]))}
+    ${bar('Side', arm[1], `${arm[1]} mm`, best(id => (A ? A.armorOf(id) || [0, 0] : [0, 0])[1]))}
+    <div class="rdsec">Firepower</div>
+    ${bar('Penetration', pen, `${pen} mm${apcr ? ` · ${apcr} APCR` : ''}`, best(id => (A ? A.penOf(id) : 0)))}
+    ${bar('Damage', dmg, `${dmg} · ${g.mm || '?'} mm`, best(id => 13 * CLASSES[id].guns[0].dmg * Z.DMG_MULT[CLASSES[id].guns[0].kind]))}
+    ${bar('Reload', 1 / reload, `${reload.toFixed(1)} s`, best(id => 1 / (0.5 * CLASSES[id].guns[0].reload * Z.RELOAD_MULT[CLASSES[id].guns[0].kind])))}
+    <div class="rdsec">Mobility and survival</div>
+    ${bar('Health', c.hp, `${Math.round(c.hp * 100)}`, best(id => CLASSES[id].hp))}
+    ${bar('Speed', c.speed, `${Math.round(c.speed * 100)}%`, best(id => CLASSES[id].speed))}
+    ${parent ? `<div class="rdfrom">Researched from <b>${escapeHtml(CLASSES[parent.id].name)}</b></div>` : ''}
+    ${action}`;
+  drawPreview(el.querySelector('.rdimg canvas'), n.id, progNation, 0);
+  const f = el.querySelector('.rdflag').getContext('2d');
+  f.save(); f.translate(18, 18); drawFactionMark(f, c.faction, 11); f.restore();
+  const go = document.getElementById('rresearch');
+  if (go) go.addEventListener('click', () => researchTech(n.id));
+}
+function researchTech(id) {
+  const T = techLayout(progNation), n = T.byId[id];
+  if (!n || techState(T, n) !== 'next' || progFree() < n.cost) return;
+  prog.spent += n.cost; prog.owned.push(id); saveProg();
+  Sound.tone([523, 659, 784], 0.09, 0.06);
+  const wrap = document.getElementById('rtreewrap'), sx = wrap.scrollLeft, sy = wrap.scrollTop;
+  renderProgress();
+  wrap.scrollLeft = sx; wrap.scrollTop = sy;
+  const b = document.querySelector(`.rnode[data-id="${id}"]`);
+  if (b) b.classList.add('flash');
+}
+function switchProgNation(to) {
+  if (to === progNation) return;
+  Sound.click([0], 3600, 0.12);
+  const dir = Math.sign(TECH.NATIONS.indexOf(to) - TECH.NATIONS.indexOf(progNation)) || 1;
+  progNation = to; progSel = null;
+  document.querySelectorAll('.rnat').forEach(x => x.classList.toggle('sel', x.dataset.n === to));   // tab lights at once
+  const wrap = document.getElementById('rtreewrap');
+  swapContent(wrap, dir, () => { renderProgress(); wrap.scrollLeft = 0; });
 }
 function openProgress() {
   Sound.init();
-  progNation = TECH_TREE[myNation(playerTeam)] ? myNation(playerTeam) : 'de';
+  progNation = TECH.TREES[myNation(playerTeam)] ? myNation(playerTeam) : 'de';
+  progSel = null;
   progEl.classList.remove('hidden');
   renderProgress();
 }
 function closeProgress() { progEl.classList.add('hidden'); }
 document.getElementById('progbtn').addEventListener('click', openProgress);
 document.getElementById('pclose').addEventListener('click', closeProgress);
-progEl.querySelectorAll('.pnat').forEach(b => b.addEventListener('click', () => {
-  const to = b.dataset.n, order = ['de', 'su'];
-  if (to === progNation) return;
-  const dir = Math.sign(order.indexOf(to) - order.indexOf(progNation)) || 1;
-  progNation = to;
-  progEl.querySelectorAll('.pnat').forEach(x => x.classList.toggle('sel', x.dataset.n === to));   // tab lights at once
-  swapContent(document.getElementById('ptree'), dir, renderProgress);
-}));
 // prototype tools
 document.getElementById('pgive').addEventListener('click', () => { prog.xp += 1000; saveProg(); renderProgress(); });
 document.getElementById('preset').addEventListener('click', () => { prog = { xp: 0, spent: 0, owned: [] }; saveProg(); renderProgress(); });
@@ -4746,9 +4843,9 @@ function buildHomeMap() {
 const hv = { s: 1, vx: 0, vy: 0, focus: null, anim: 0 };
 function homeFrame() {
   const W = innerWidth, H = innerHeight, narrow = W <= 820, top = 64;
-  const side = narrow ? 0 : 440, bottom = narrow ? Math.min(H * 0.52, briefEl.offsetHeight || H * 0.45) : 0;
-  const aw = W - side, ah = Math.max(160, H - top - bottom);
-  return { W, H, aw, ah, cx: aw / 2, cy: top + ah / 2 };
+  const left = narrow ? 0 : Math.min(620, W * 0.4), bottom = narrow ? Math.min(H * 0.52, briefEl.offsetHeight || H * 0.45) : 0;
+  const aw = W - left, ah = Math.max(160, H - top - bottom);
+  return { W, H, aw, ah, cx: left + aw / 2, cy: top + ah / 2 };
 }
 // target view: { s, mx, my } = scale and the map point shown at the centre of the free area
 function homeTarget() {
@@ -4797,14 +4894,14 @@ function renderBrief() {
   briefEl.innerHTML = `
     <div class="btop">
       <span class="bstat ${b.live ? 'live' : ''}">${b.live ? 'Live' : b.ready ? 'Not running' : 'Coming soon'}</span>
-      ${FRONTS.length > 1 ? `<span class="bnav"><button data-d="-1" aria-label="Previous front">&lsaquo;</button><span>${pad(i + 1)} / ${pad(FRONTS.length)}</span><button data-d="1" aria-label="Next front">&rsaquo;</button></span>` : ''}
+      ${FRONTS.length > 1 ? `<span class="bnav"><button data-d="-1" aria-label="Previous front"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg></button><span>${pad(i + 1)} / ${pad(FRONTS.length)}</span><button data-d="1" aria-label="Next front"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></button></span>` : ''}
     </div>
     <h2>${escapeHtml(b.name)}</h2>
     ${b.date ? `<div class="bkind">${escapeHtml(b.date)}</div>` : ''}
     <div class="bvs">${side(b.sides[0], 'Axis')}<span class="bvsx">vs</span>${side(b.sides[1], 'Allies')}</div>
     <p class="bdesc">${escapeHtml(b.desc)}</p>
     ${rot}
-    <button class="btn enter" id="enterbtn">Enter battle <span aria-hidden="true">&rsaquo;</span></button>
+    <button class="btn enter" id="enterbtn">Play <span aria-hidden="true">&rsaquo;</span></button>
     <div class="bnote" id="bnote"></div>`;
   briefEl.querySelectorAll('canvas[data-t]').forEach(cv => {
     const c = cv.getContext('2d');
@@ -4833,6 +4930,7 @@ function selectFront(id) {
   focusBattle(FRONTS.find(q => q.id === id));
 }
 function showHome() {
+  if (ON_RANGE_PAGE) { location.href = '/'; return; }   // the range's way back is the battle's theatre map
   state = 'menu';
   ui.menu.classList.add('hidden');
   homeEl.classList.remove('hidden');
@@ -4850,8 +4948,22 @@ function enterFront(id) {
 buildHomeMap();
 renderBrief();
 fitHomeMap();
+// the test range page skips the theatre map: straight to picking a side
+if (ON_RANGE_PAGE) {
+  document.getElementById('menusub').textContent = `${MAP.name} · Test range`;
+  document.getElementById('tohome').innerHTML = '&larr; Back to the war';
+  homeEl.classList.add('hidden');
+  ui.menu.classList.remove('hidden');
+}
 addEventListener('resize', () => { if (homeOpen()) fitHomeMap(); });
 document.getElementById('tohome').addEventListener('click', showHome);
+window.ZUI = {
+  Sound, escapeHtml, drawFactionMark, fmt, openProgress, openInfo, openSettings, homeOpen,
+  level: () => levelOf(prog.xp), xp: () => prog.xp, owned: () => prog.owned.length,
+  getName: () => nameInput.value.trim(),
+  setName: n => { nameInput.value = n; try { localStorage.setItem('zitadelle.name', n); } catch (e) { /* ignore */ } },
+  team: () => playerTeam, onRange: ON_RANGE_PAGE,
+};
 document.getElementById('homeinfo').addEventListener('click', openInfo);
 document.getElementById('homeprog').addEventListener('click', openProgress);
 addEventListener('keydown', e => {

@@ -24,7 +24,7 @@ const FRONTS = [
       mapBg: '#6a7a44', mapGround: '#82935a', mapForest: 'rgba(52,80,35,0.8)', minimap: 'rgba(130,152,88,0.85)',
     },
     desc: 'The Allies close in on the Reich from west and east. On the Elbe, American, British and Soviet armour attack side by side against the last German defences.' },
-  { id: 'overlord', name: 'Operation Overlord', date: 'June–August 1944', lon: -0.6, lat: 49.2, left: true,
+  { id: 'overlord', name: 'Operation Overlord', date: 'June–August 1944', lon: -0.6, lat: 49.2,
     sides: [['de'], ['us', 'gb']],
     // Normandy in summer: lush pasture and orchards, golden wheat, thick hedgerow greens
     palette: {
