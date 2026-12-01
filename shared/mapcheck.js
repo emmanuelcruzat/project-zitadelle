@@ -31,6 +31,8 @@ function checkMap(def, built) {
     if (g.after && !(def.goals || []).some(q => q.id === g.after)) err(`${g.id} is behind ${g.after}, which doesn't exist.`, g.x, g.y);
     else if (!g.after && !(def.lines || []).some(l => l.goal === g.id)) err(`${g.id} has no attack line leading to it.`, g.x, g.y);
   }
+  for (const [a, b] of def.links || []) for (const id of [a, b])
+    if (!(def.goals || []).some(g => g.id === id)) err(`A link joins ${id}, which doesn't exist.`);
   for (const l of def.lines || []) {
     if (!(def.goals || []).some(g => g.id === l.goal)) err(`Line ${l.id} leads to ${l.goal}, which doesn't exist.`, l.from.x, l.from.y);
     if ((l.names || []).length !== NPT) warn(`Line ${l.id} has ${(l.names || []).length} names for ${NPT} points.`, l.from.x, l.from.y);

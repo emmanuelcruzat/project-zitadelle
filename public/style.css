@@ -271,6 +271,12 @@ body.end-open .deathcard, body.end-open .deploypanel, body.end-open .mapbar { vi
 .herohalf.allies::before { background: radial-gradient(closest-side at 50% 45%, rgba(70,125,215,0.38), rgba(70,125,215,0.12) 55%, rgba(70,125,215,0) 100%); }
 .herohalf:hover::before { opacity: 1; }
 .herohalf > * { position: relative; }
+/* the smoke behind both halves (drawn in client.js) */
+.herosmoke { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
+#info .panel { position: relative; }
+#info .panel > *:not(.herosmoke) { position: relative; z-index: 1; }
+.herohalf { z-index: 1; }
+@media (prefers-reduced-motion: reduce) { .herosmoke { display: none; } }
 .herohalf > canvas { width: clamp(80px, 12vw, 130px); height: auto; aspect-ratio: 200 / 226; transition: transform .3s; }
 .herohalf:hover > canvas { transform: scale(1.06); }
 .heroname { font-family: 'Black Ops One', Impact, sans-serif; font-size: clamp(40px, 6vw, 72px); letter-spacing: 6px; line-height: 1; text-transform: uppercase; }
@@ -540,3 +546,21 @@ body.board-open .ammobar, body.end-open .ammobar { visibility: hidden; }
   .brief { top: auto; bottom: 12px; left: 12px; right: 12px; width: auto; transform: none; max-height: 52vh; padding: 16px; }
   .brief h2 { font-size: 34px; }
 }
+
+/* scrollbars: thin, in the panels' olive and brass, on every scrolling menu (nation info, progression, the
+   battle card, the vehicle list). Firefox and current Chrome read scrollbar-color; older WebKit the pseudo-elements. */
+* { scrollbar-width: thin; scrollbar-color: #6b6243 rgba(10,10,6,0.45); }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: rgba(10,10,6,0.45); border-left: 1px solid #2e2b1e; }
+::-webkit-scrollbar-thumb { background: #5d5639; border: 2px solid rgba(10,10,6,0.45); background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: #8a7f55; background-clip: padding-box; }
+::-webkit-scrollbar-corner { background: transparent; }
+
+/* battle menu (Esc): under nation info and progression, which open on top of it */
+#escmenu { z-index: 9; }
+.escpanel { width: min(340px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 10px; padding: 22px 24px; }
+.esctitle { font-family: 'Black Ops One', Impact, sans-serif; font-size: 30px; letter-spacing: 3px; color: #e7dcb1; text-transform: uppercase; }
+.escsub { font-size: 12px; letter-spacing: 2px; text-transform: uppercase; color: #8d8668; margin: -4px 0 6px; }
+.escpanel .btn { width: 100%; padding-left: 12px; padding-right: 12px; }
+.escpanel .btn.escleave { margin-top: 6px; border-color: #7a3a2c; color: #e8b9a8; }
+.escpanel .btn.escleave:hover { background: #4a2219; }

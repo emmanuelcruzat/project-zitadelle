@@ -77,6 +77,16 @@ TEAMS.axis = Object.assign({}, TEAMS.de, { id: 'axis', name: sideName('axis'), l
 TEAMS.allies = Object.assign({}, TEAMS.su, { id: 'allies', name: sideName('allies'), label: sideName('allies').toUpperCase() });
 const isSide = t => t === 'axis' || t === 'allies';
 const enemyOfSide = t => (t === 'axis' ? 'allies' : 'axis');
+// Which nations fight on a line, when that's worth showing: only where the line has its own nations, not just
+// all of its side's (Elbe: line A the US and Britain, line B the Soviet Union). Null otherwise.
+const lineNations = L => {
+  const ns = Z.LINE_NATIONS && Z.LINE_NATIONS[L], all = SIDE_NATIONS[ATTACKER] || [];
+  return ns && ns.length && ns.join() !== all.join() ? ns : null;
+};
+// a row of national emblems centred on (x, y), each s across, gap apart
+function drawNationRow(c, ns, x, y, s, gap = s * 1.15) {
+  ns.forEach((n, i) => { c.save(); c.translate(x + (i - (ns.length - 1) / 2) * gap, y); drawFactionMark(c, n, s / 2); c.restore(); });
+}
 // the nation that stands for a side for you: your own vehicle's if you're on it, else the side's lead nation
 const myNation = side => (you && you.team === side && clsByIdx(you.c) ? clsByIdx(you.c).faction : leadNation(side));
 
@@ -145,7 +155,7 @@ addEventListener('resize', resize);
 
 const keys = new Set();
 const mouse = { x: innerWidth / 2, y: innerHeight / 2, down: false };
-let autofire = false;
+let armorView = false;   // F held: the armour and components x-ray on your tank (drawArmorXray)
 let state = 'menu'; // menu | play | dead (on the battle map choosing where to deploy: knocked out, or just joined)
 let devMode = false;
 let rosterMismatch = false;   // server and page disagree on the vehicle list (see the welcome message)
@@ -171,6 +181,7 @@ function reloadedRecently() {
 // magnified view centred on where you were aiming, which pans when the cursor is pushed to the edge.
 const view2 = { zoom: 1, sight: false, sightZoom: 2.5, offX: 0, offY: 0 };
 const ZOOM_MAX = 2.5, SIGHT_MIN = 1.6, SIGHT_MAX = 6;
+const XRAY_ZOOM = 3.2;   // how close the camera leans in while F (the armour x-ray) is held
 const SIGHT_ENABLED = false;   // gunner's sight is switched off for now; flip to bring Shift back
 const baseScale = () => Math.max(W, H * 16 / 9) / (VIEW_W * (you ? you.fov : 1.1));
 function setSight(on) {
@@ -188,12 +199,12 @@ function setSight(on) {
 }
 
 addEventListener('keydown', e => {
-  if (state !== 'play' || e.target.tagName === 'INPUT') return;
+  if (state !== 'play' || e.target.tagName === 'INPUT' || escOpen()) return;
   const k = e.key.toLowerCase();
   keys.add(k);                                   // driving keeps working with the leaderboard up
   if (k.startsWith('arrow') || k === ' ') e.preventDefault();
   if (showBoard) return;                         // ...but nothing else does
-  if (k === 'f' && !e.repeat) { autofire = !autofire; bigMessage(autofire ? 'Autofire ON' : 'Autofire OFF', 1.2); }
+  if (k === 'f') armorView = true;
   if (k === 'm' && !e.repeat) { Sound.toggle(); bigMessage(Sound.muted ? 'Sound OFF' : 'Sound ON', 1.2); }
   if (SIGHT_ENABLED && k === 'shift' && !e.repeat) setSight(!view2.sight);
   if (k === 't' && !e.repeat) switchSides();
@@ -206,16 +217,17 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => {
   keys.delete(e.key.toLowerCase());
+  if (e.key.toLowerCase() === 'f') armorView = false;
   if (e.key.toLowerCase() === 'q' && markWheel) {
     if (markWheel.sel != null) send({ t: 'mark', x: Math.round(markWheel.wx), y: Math.round(markWheel.wy), c: markWheel.sel });
     markWheel = null;
   }
 });
 addEventListener('keydown', e => {
-  if (e.key.toLowerCase() !== 'q' || e.repeat || state !== 'play' || showBoard || e.target.tagName === 'INPUT' || !myTank()) return;
+  if (e.key.toLowerCase() !== 'q' || e.repeat || state !== 'play' || escOpen() || showBoard || e.target.tagName === 'INPUT' || !myTank()) return;
   markWheel = { sx: mouse.x, sy: mouse.y, wx: cam.x + (mouse.x - W / 2) / cam.scale, wy: cam.y + (mouse.y - H / 2) / cam.scale, sel: null };
 });
-addEventListener('blur', () => { keys.clear(); mouse.down = mouse.rdown = false; });
+addEventListener('blur', () => { keys.clear(); mouse.down = mouse.rdown = false; armorView = false; });
 canvas.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
 canvas.addEventListener('mousedown', e => {
   if (showBoard) return;
@@ -1687,6 +1699,8 @@ const rpickC = arr => arr[Math.floor(Math.random() * arr.length)];
   const nearestDefRear = p => defRears.reduce((a, b) => (Math.hypot(b.x - p.x, b.y - p.y) < Math.hypot(a.x - p.x, a.y - p.y) ? b : a));
   const chains = LINES.map(L => [REARS.find(r => r.line === L), ...CAP_POINTS.filter(p => p.line === L), goalOf(L)])
     .concat(GOALS.map(i => [CAP_POINTS[i], nearestDefRear(CAP_POINTS[i])]))
+    // roads joining objectives side by side (the map's links)
+    .concat((MAP.links || []).map(ids => ids.map(id => GOALS.map(i => CAP_POINTS[i]).find(p => p.id === id))).filter(([a, b]) => a && b))
     .map(nodes => nodes.filter((p, k) => !(k && inTown(p.x, p.y) && inTown(nodes[k - 1].x, nodes[k - 1].y))));   // in town the streets do it
   for (const nodes of chains) for (let i = 0; i < nodes.length - 1; i++) {
     const a = nodes[i], b = nodes[i + 1], dx = b.x - a.x, dy = b.y - a.y;
@@ -2090,6 +2104,8 @@ function drawGround() {
     c.fillStyle = 'rgba(30,30,25,0.14)'; c.font = '600 54px Oswald, Impact, sans-serif';
     c.textAlign = 'center'; c.textBaseline = 'middle';
     c.fillText(TEAMS[r.team].label, r.x, r.y - 20);
+    const glns = r.line && lineNations(r.line);
+    if (glns) { c.save(); c.globalAlpha = 0.55; drawNationRow(c, glns, r.x, r.y - 110, 64, 80); c.restore(); }
     c.font = '600 26px Oswald, Impact, sans-serif';
     c.fillText(lost ? `LINE ${r.line} — LOST` : r.line ? `LINE ${r.line} ASSEMBLY AREA` : Z.HOLD ? 'HEADQUARTERS' : 'ASSEMBLY AREA', r.x, r.y + 26);
   }
@@ -2471,6 +2487,7 @@ function drawTankWorld(t) {
 
 function drawLabels(t) {
   const isMe = you && t.id === you.id;
+  if (isMe && armorView && state === 'play') return;   // the x-ray labels the faces instead
   const ally = you && t.team === you.team;
   const y0 = t.y - t.r * 1.45 - 6;
   if (!you || ally) {   // enemy crews stay anonymous
@@ -2537,7 +2554,7 @@ function updateCamera(dt) {
   }
   const k = 1 - Math.exp(-dt * rate);
   cam.x += (tx - cam.x) * k; cam.y += (ty - cam.y) * k;
-  const zoom = view2.sight ? view2.sightZoom : state === 'play' ? view2.zoom : 1;
+  const zoom = view2.sight ? view2.sightZoom : state === 'play' ? (armorView ? Math.max(view2.zoom, XRAY_ZOOM) : view2.zoom) : 1;   // F leans in on your tank
   const target = Math.max(W, H * 16 / 9) / (VIEW_W * fov) * zoom;
   cam.scale += (target - cam.scale) * (1 - Math.exp(-dt * (view2.sight ? 9 : 5)));
   cam.shake = Math.max(0, cam.shake - dt * 30);
@@ -2604,6 +2621,8 @@ function renderWorld() {
   drawTrees();
   drawCanopy();
   drawParticles('top');
+  xrayA = clamp(xrayA + ((armorView && state === 'play' && !escOpen()) ? 1 : -1) * 0.12, 0, 1);   // ~150 ms in, ~150 ms out
+  if (xrayA > 0 && you && state === 'play') drawArmorXray();
   for (const t of vTanks) if (inView(t.x, t.y, t.r * 4)) drawLabels(t);
 
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
@@ -2722,6 +2741,123 @@ function hudText(s, x, y, size, color, align = 'center', weight = 600) {
   ctx.strokeText(s, x, y);
   ctx.fillStyle = color; ctx.fillText(s, x, y);
 }
+// ---- armour and components x-ray (hold F) ----
+// Drawn over your own tank in the world, turning with the hull, over everything (trees and canopy too). Each hull
+// face carries a plate as thick as its armour, coloured like the armour card (armorColor: red thin .. green thick),
+// with a chip just outside it in mm (the front: the thickness a shot meets head-on, and the plate and its slope). Inside the hull each
+// component is tinted in the zone where hits reach it (the same zones as hitParts in server/game.js), by its
+// health; a destroyed one blinks red with its repair countdown. Sizes are in screen pixels, whatever the zoom.
+const ARMOR_ZONES = {   // [u0, u1, v0, v1]: u along the hull, rear (-1) .. front (1); v out from the centre line (0 .. 1), both sides
+  tracks: [-1, 1, 0.78, 1],
+  ammo:   [-0.35, 0.35, 0, 0.78],
+  engine: [-1, -0.35, 0, 0.5],
+  fuel:   [-1, -0.35, 0.5, 0.78],
+};
+// a component's colour by health: calm x-ray cyan when whole, amber when hurt, red when nearly gone
+function xrayHealthCol(f, alpha) {
+  const stops = [[0, [215, 70, 50]], [0.5, [230, 160, 60]], [1, [140, 210, 225]]];
+  const i = f > 0.5 ? 2 : 1, [f0, c0] = stops[i - 1], [f1, c1] = stops[i], t = clamp((f - f0) / (f1 - f0), 0, 1);
+  return `rgba(${c0.map((v, k) => Math.round(v + (c1[k] - v) * t)).join(',')},${alpha})`;
+}
+let xrayA = 0;   // fades in while F is held, out after
+function drawArmorXray() {
+  const A = window.ZARMOR, me = myTank();
+  if (!A || !me || !me.cls) return;
+  const cls = me.cls, px = 1 / cam.scale;   // px: one screen pixel in world units
+  const arm = A.armorOf(cls.id) || [50, 30, 20], slope = A.slopeOf(cls.id);
+  const eff = Math.round(arm[0] / Math.cos(slope * Math.PI / 180));
+  const ids = A.COMPONENT_IDS, pt = Array.isArray(you.pt) ? you.pt : ids.map(() => 0), ph = Array.isArray(you.ph) ? you.ph : ids.map(() => 1);
+  const hl = cls.hull[0] * me.r / 2, hw = cls.hull[1] * me.r / 2;
+  const fade = xrayA, blink = 0.55 + 0.45 * Math.sin(now * 9);
+  ctx.save();
+  ctx.globalAlpha = fade;
+  ctx.translate(me.x, me.y); ctx.rotate(me.hullA);   // hull frame: +x the front, y across
+  // the hull's shell: a dark see-through plate with a pale blueprint edge and faint scan lines
+  const rr = Math.min(hl, hw) * 0.12;
+  ctx.beginPath(); ctx.roundRect(-hl, -hw, hl * 2, hw * 2, rr);
+  ctx.fillStyle = 'rgba(10,22,28,0.62)'; ctx.fill();
+  ctx.save(); ctx.clip();
+  ctx.strokeStyle = 'rgba(150,215,230,0.07)'; ctx.lineWidth = px;
+  for (let y = -hw + 3 * px; y < hw; y += 4 * px) { ctx.beginPath(); ctx.moveTo(-hl, y); ctx.lineTo(hl, y); ctx.stroke(); }
+  ctx.restore();
+  ctx.beginPath(); ctx.roundRect(-hl, -hw, hl * 2, hw * 2, rr);
+  ctx.strokeStyle = 'rgba(170,225,235,0.85)'; ctx.lineWidth = 1.5 * px; ctx.stroke();
+  // components: rounded cells inside the hull, outlined and lightly filled by health
+  const named = [];
+  const inset = 2.5 * px, cr = 3 * px;
+  ids.forEach((k, i) => {
+    const z = ARMOR_ZONES[k];
+    if (A.COMPONENTS[k].disabled || !z) return;
+    const [u0, u1, v0, v1] = z, down = pt[i] > 0, hp = down ? 0 : ph[i];
+    const x0 = u0 * hl + inset, w = (u1 - u0) * hl - 2 * inset;
+    const cells = v0 === 0 ? [[-v1 * hw, 2 * v1 * hw]] : [[-v1 * hw, (v1 - v0) * hw], [v0 * hw, (v1 - v0) * hw]];
+    for (const [y0, h] of cells) {
+      ctx.beginPath(); ctx.roundRect(x0, y0 + inset, w, h - 2 * inset, cr);
+      ctx.fillStyle = down ? `rgba(215,70,50,${0.35 + 0.3 * blink})` : xrayHealthCol(hp, 0.16 + (1 - hp) * 0.3);
+      ctx.fill();
+      ctx.strokeStyle = down ? `rgba(255,110,80,${0.6 + 0.4 * blink})` : xrayHealthCol(hp, 0.85);
+      ctx.lineWidth = 1.2 * px; ctx.stroke();
+    }
+    // every cell named: the centre ones across the screen, the narrow side pairs (tracks, fuel tanks) along the hull
+    if (v0 === 0) named.push([k, down ? pt[i] : 0, hp, (u0 + u1) / 2 * hl, 0, false]);
+    else for (const sd of [-1, 1]) named.push([k, down ? pt[i] : 0, hp, (u0 + u1) / 2 * hl, sd * (v0 + v1) / 2 * hw, true]);
+  });
+  // armour: a plate along each face, as thick as the plate (rounded ends, dark edge), coloured like the armour card
+  const bar = mm => (2.5 + clamp(mm / 150, 0, 1) * 7) * px, gap = 3 * px;
+  const plate = (x1, y1, x2, y2, t, mm) => {
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.lineWidth = t + 2 * px;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    ctx.strokeStyle = armorColor(mm); ctx.lineWidth = t;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  };
+  const fb = bar(eff), sb = bar(arm[1]), rb = bar(arm[2]), e = hw * 0.82, s2 = hl * 0.88;
+  plate(hl + gap + fb / 2, -e, hl + gap + fb / 2, e, fb, eff);
+  plate(-hl - gap - rb / 2, -e, -hl - gap - rb / 2, e, rb, arm[2]);
+  plate(-s2, -hw - gap - sb / 2, s2, -hw - gap - sb / 2, sb, arm[1]);
+  plate(-s2, hw + gap + sb / 2, s2, hw + gap + sb / 2, sb, arm[1]);
+  ctx.restore();
+  // labels: small dark chips that stay upright and the same size whatever the zoom
+  const c = Math.cos(me.hullA), sn = Math.sin(me.hullA);
+  const at = (u, v) => [me.x + u * c - v * sn, me.y + u * sn + v * c];
+  // a chip sits just off its face, pushed out along (ux, uy) by its own half-size in that direction so it never
+  // overlaps the plate, whichever way the hull is turned
+  const chip = ([ax, ay], [ux, uy], main, col, sub = null, size = 13) => {
+    ctx.font = `600 ${size}px Oswald, Impact, sans-serif`;
+    const w1 = ctx.measureText(main).width;
+    ctx.font = '400 10px Oswald, Impact, sans-serif';
+    const w2 = sub ? ctx.measureText(sub).width : 0, w = Math.max(w1, w2) + 14, h = sub ? size + 17 : size + 8;
+    const push = (6 + w / 2 * Math.abs(ux) + h / 2 * Math.abs(uy)) * px, x = ax + ux * push, y = ay + uy * push;
+    ctx.save(); ctx.translate(x, y); ctx.scale(px, px); ctx.globalAlpha = fade;
+    ctx.beginPath(); ctx.roundRect(-w / 2, -h / 2, w, h, 4);
+    ctx.fillStyle = 'rgba(14,16,14,0.82)'; ctx.fill();
+    ctx.strokeStyle = col; ctx.globalAlpha = fade * 0.55; ctx.lineWidth = 1; ctx.stroke(); ctx.globalAlpha = fade;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = `600 ${size}px Oswald, Impact, sans-serif`; ctx.fillStyle = col;
+    ctx.fillText(main, 0, sub ? -h / 2 + size / 2 + 4 : 0.5);
+    if (sub) { ctx.font = '400 10px Oswald, Impact, sans-serif'; ctx.fillStyle = '#a99f78'; ctx.fillText(sub, 0, h / 2 - 8); }
+    ctx.restore();
+  };
+  // along the hull, but never upside down
+  const alongA = Math.cos(me.hullA) >= 0 ? me.hullA : me.hullA + Math.PI;
+  const tag = ([x, y], txt, col, along = false) => {   // component names: plain letter-spaced caps, no box, inside the hull
+    ctx.save(); ctx.translate(x, y); if (along) ctx.rotate(alongA); ctx.scale(px, px); ctx.globalAlpha = fade;
+    ctx.font = `600 ${along ? 8 : 9}px Oswald, Impact, sans-serif`; ctx.letterSpacing = along ? '1px' : '1.5px';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(5,12,16,0.9)'; ctx.strokeText(txt, 0, 0);
+    ctx.fillStyle = col; ctx.fillText(txt, 0, 0);
+    ctx.restore();
+  };
+  // front: the thickness a shot meets head-on, with the plate and its slope underneath
+  chip(at(hl + gap + fb, 0), [c, sn], `${eff} mm`, armorColor(eff), slope ? `${arm[0]} mm @ ${slope}°` : null, 14);
+  chip(at(-hl - gap - rb, 0), [-c, -sn], `${arm[2]} mm`, armorColor(arm[2]));
+  chip(at(0, -hw - gap - sb), [sn, -c], `${arm[1]} mm`, armorColor(arm[1]));
+  chip(at(0, hw + gap + sb), [-sn, c], `${arm[1]} mm`, armorColor(arm[1]));
+  for (const [k, secs, hp, u, v, along] of named) {
+    const name = PART_SHORT[k] || k.toUpperCase();
+    tag(at(u, v), secs ? `${name} ${mmss(secs)}` : name, secs ? '#ffb4a0' : xrayHealthCol(hp, 1), along);
+  }
+}
 function pill(x, y, w, h, f, color) {
   ctx.fillStyle = 'rgba(0,0,0,0.6)';
   rrect(ctx, x, y, w, h, h / 2); ctx.fill();
@@ -2792,7 +2928,8 @@ function drawHUD() {
     // one group: its lines' points, the elbow, the goal and what's behind it (and room to clear it)
     const gw = NPT * step + 20 + longest * chainStep + (groups.length > 1 ? 40 : 0);
     const holdW = Z.HOLD ? (CAP_POINTS.length - 1) * 64 + 2 * 130 : 0;
-    const x0 = Z.HOLD ? cx - holdW / 2 : cx - (groups.length * gw + (groups.length - 1) * gap) / 2;
+    const natPad = LINES.some(lineNations) ? 40 : 0;   // room before each line's row for its nations' emblems
+    const x0 = Z.HOLD ? cx - holdW / 2 : cx - (groups.length * gw + (groups.length - 1) * gap + natPad) / 2;
     let ox = 0;                            // the last goal's x: the clock goes just right of it
     if (Z.HOLD) {
       // capture and hold: the points in a row, each side's tickets either side (the one being drained pulses red)
@@ -2815,7 +2952,7 @@ function drawHUD() {
       ox = x0 + holdW;
     }
     groups.forEach((g, n) => {
-      const gx = x0 + n * (gw + gap);
+      const gx = x0 + natPad + n * (gw + gap);
       const iconX = k => gx + k * step;
       ox = gx + NPT * step + 40;            // the goal, with room before it for the elbow
       const ex = gx + (NPT - 1) * step + 40; // where the lines bend toward it
@@ -2827,6 +2964,8 @@ function drawHUD() {
         // elbow connector: along the row, a right angle to the goal's height, then straight into it
         ctx.beginPath(); ctx.moveTo(iconX(0), y); ctx.lineTo(ex, y); ctx.lineTo(ex, midY); ctx.lineTo(ox, midY); ctx.stroke();
         CAP_POINTS.forEach((p, i) => { if (p.line === L) drawPointIcon(i, iconX(p.k), y, 14); });
+        const lns = lineNations(L);
+        if (lns) drawNationRow(ctx, lns, iconX(0) - 22 - (lns.length - 1) * 7, y, 14, 15);
         if (closed) { ctx.globalAlpha = 1; hudText('CLOSED', iconX((NPT - 1) / 2), y, 12, '#c9c1a0'); }
         else if (dead) {
           ctx.strokeStyle = 'rgba(230,70,50,0.9)'; ctx.lineWidth = 3;
@@ -2969,7 +3108,6 @@ function drawHUD() {
   if (you && state === 'play') {
     const cls = clsByIdx(you.c);
     const by = H - 64;   // anchor for the capture-status readout below
-    if (autofire) hudText('AUTOFIRE', cx, H - 62, 13, '#f6e27a');
 
     const me = myTank();
     // ---- capture status while standing in a zone ----
@@ -3174,7 +3312,7 @@ function sendInput(dt) {
   // while the spotting wheel is open the gun stays laid where it was when Q went down
   const ax = markWheel ? markWheel.wx : cam.x + (mouse.x - W / 2) / cam.scale;
   const ay = markWheel ? markWheel.wy : cam.y + (mouse.y - H / 2) / cam.scale;
-  send({ t: 'in', th, rot, ax: Math.round(ax), ay: Math.round(ay), f: (mouse.down || autofire) && !showBoard && !markWheel ? 1 : 0, m: mouse.rdown && !showBoard ? 1 : 0, cx: Math.round(cam.x), cy: Math.round(cam.y) });
+  send({ t: 'in', th, rot, ax: Math.round(ax), ay: Math.round(ay), f: mouse.down && !showBoard && !escOpen() && !markWheel ? 1 : 0, m: mouse.rdown && !showBoard ? 1 : 0, cx: Math.round(cam.x), cy: Math.round(cam.y) });
 }
 
 // switch sides: only allowed in the break between battles
@@ -3199,20 +3337,40 @@ function deploy(team) {
     if (!phase) Music.play('intro', team);
   }
   state = 'play';
-  autofire = false;
   closeDeployMap();
   document.body.classList.add('playing');
   ui.menu.classList.add('hidden');
   Sound.init();
 }
+// ---- battle menu (Esc while driving): the battle carries on underneath; your tank stops and holds fire ----
+const escEl = () => document.getElementById('escmenu');
+function escOpen() { const el = escEl(); return !!el && !el.classList.contains('hidden'); }
+function openEscMenu() {
+  const el = escEl();
+  if (!el || state !== 'play') return;
+  keys.clear(); mouse.down = mouse.rdown = false; armorView = false; markWheel = null;
+  document.body.classList.remove('playing');   // show the cursor
+  document.getElementById('escsound').textContent = Sound.muted ? 'Sound: Off (M)' : 'Sound: On (M)';
+  const sw = document.getElementById('escswitch');
+  sw.disabled = !phase; sw.title = phase ? 'Switch sides (T)' : 'You can only switch sides between battles';
+  el.classList.remove('hidden');
+}
+function closeEscMenu() {
+  const el = escEl();
+  if (!el || el.classList.contains('hidden')) return;
+  el.classList.add('hidden');
+  if (state === 'play') document.body.classList.add('playing');
+}
 function backToMenu() {
   state = 'menu';
+  closeEscMenu();
   closeDeployMap();
   document.body.classList.remove('playing');
   ui.menu.classList.remove('hidden');
 }
 function onPlayerDeath(e) {
   state = 'dead';
+  closeEscMenu();
   document.body.classList.remove('playing');
   mouse.down = false;
   // who got you: their vehicle, their nation's emblem and rank, their name and vehicle (or, if it wasn't a
@@ -3370,9 +3528,10 @@ function drawDeployButton() {
   ctx.strokeStyle = ok ? (hov ? '#fff6c8' : '#f6e27a') : 'rgba(150,145,130,0.6)'; ctx.lineWidth = hov ? 3.5 : 2.5;
   ctx.beginPath(); ctx.arc(x, y, R, 0, TAU); ctx.stroke();
   ctx.globalAlpha = ok ? 1 : 0.4;
-  ctx.translate(x, y); drawFactionMark(ctx, playerTeam, R * 0.5); ctx.translate(-x, -y);
-  ctx.globalAlpha = 1;
   const cls = CLASSES[selCls[playerTeam]];
+  // the emblem of the nation you're about to deploy as (your chosen vehicle's)
+  ctx.translate(x, y); drawFactionMark(ctx, cls ? cls.faction : playerTeam, R * 0.5); ctx.translate(-x, -y);
+  ctx.globalAlpha = 1;
   if (ok) hudText(`Deploy in ${cls ? cls.name : 'vehicle'}`, x, y + R + 18, 16, hov ? '#fff6c8' : '#f0e8c8');
   else if (dmap.canDeploy) hudText(`${cls ? cls.name : 'Vehicle'} ready in ${mmss(dmap.logiWait)} — logistics load`, x, y + R + 18, 14, '#ffb86a', 'center', 400);
   else hudText(`Can't deploy — ${dmap.why}`, x, y + R + 18, 14, '#ff8a6a', 'center', 400);
@@ -3426,6 +3585,20 @@ function drawDeployMap(a) {
       hudText(o.name, x, y + R + 14, 13, '#e8e0c0', 'center', 400);
       hudText(o.ok ? 'Click to deploy here' : `Unavailable — ${o.why}`, x, y + R + 30, 12, o.ok ? '#f6e27a' : '#ff8a6a', 'center', 400);
     }
+  }
+  // which nations come down which line: a tag with the line's letter and its nations' emblems, just outside each
+  // line's rear area (pushed away from the middle of the map so it clears the points)
+  for (const r of REARS) {
+    const lns = r.line && lineNations(r.line);
+    if (!lns) continue;
+    const dx = r.x - WORLD / 2, dy = r.y - WORLD / 2, dl = Math.hypot(dx, dy) || 1, off = Math.max(14, 380 * sc) + 44;
+    const w = lns.length * 26 + 36, x = clamp(X(r.x) + dx / dl * off, w / 2 + 6, W - w / 2 - 6), y = clamp(Y(r.y) + dy / dl * off, 20, H - 20);
+    ctx.globalAlpha = a * (isLineDead(r.line) ? 0.4 : 1);
+    ctx.fillStyle = 'rgba(14,14,10,0.75)'; rrect(ctx, x - w / 2, y - 16, w, 32, 6); ctx.fill();
+    ctx.strokeStyle = 'rgba(231,220,177,0.35)'; ctx.lineWidth = 1; rrect(ctx, x - w / 2, y - 16, w, 32, 6); ctx.stroke();
+    hudText(r.line, x - w / 2 + 14, y + 1, 16, '#f0e8c8', 'center', 600);
+    drawNationRow(ctx, lns, x + 10, y, 20, 26);
+    ctx.globalAlpha = a;
   }
   if (dmap.stage === 'map') {
     hudText('CHOOSE WHERE TO DEPLOY', W / 2, 104, 24, '#e8e0c0');
@@ -3502,21 +3675,24 @@ const NATIVE_NAME = {
   gb: 'United Kingdom of Great Britain and Northern Ireland',
 };
 const FACTION_INFO = {
-  de: { coalition: 'Axis', desc: 'In July 1943 Germany launched Operation Citadel, a pincer attack on the northern and southern '
-    + 'faces of the Kursk salient meant to encircle the Soviet armies inside it. The offensive was delayed for months to bring up '
-    + 'new Tiger and Panther tanks and Ferdinand tank destroyers, giving the defenders time to dig in.' },
-  su: { coalition: 'Allies', desc: 'Warned of the coming attack, the Red Army turned the Kursk salient into one of the most heavily '
-    + 'fortified battlefields in history, with deep belts of minefields, anti-tank guns and dug-in tanks. Once the German '
-    + 'assault had been worn down, Soviet counter-offensives seized the initiative on the Eastern Front for the rest of the war.' },
+  de: { coalition: 'Axis', desc: 'Germany began the war with fast, lightly armoured Panzers and a doctrine built around them. '
+    + 'By 1943 it was fielding heavier, better-armed machines, the Tiger, the Panther and a family of low tank destroyers, but never '
+    + 'in the numbers it needed. At Kursk it threw them against the Soviet salient; from 1944 it fought on the defensive on every '
+    + 'front, from the hedgerows of Normandy to the Elbe, using its long 75mm and 88mm guns to make every attack costly.' },
+  su: { coalition: 'Allies', desc: 'The Soviet Union bore the heaviest share of the war against Germany. Its tanks were simple, '
+    + 'tough and built in enormous numbers: the T-34 above all, backed by heavy KVs and IS tanks and the SU self-propelled guns. '
+    + 'After stopping the German offensive at Kursk in 1943, the Red Army went over to the attack and did not stop until it '
+    + 'reached the Elbe and Berlin in the spring of 1945.' },
   it: { coalition: 'Axis', desc: 'Germany\'s main European ally. Italian armour had been designed for the deserts of North Africa '
-    + 'and was thinly protected and under-gunned by 1943. On 10 July 1943, days into Operation Citadel, the Allies landed in '
-    + 'Sicily; the threat helped persuade Hitler to call off the Kursk offensive, and Mussolini was overthrown before the month was out.' },
-  us: { coalition: 'Allies', desc: 'American factories built armour on a scale no other nation matched, nearly 50,000 Shermans '
-    + 'alone, and Lend-Lease sent thousands of tanks to Britain and the Soviet Union. In July 1943, while the battle of Kursk was '
-    + 'being fought, US troops landed in Sicily alongside the British.' },
-  gb: { coalition: 'Allies', desc: 'Britain fielded both fast cruiser tanks and slow, heavily armoured infantry tanks, and shipped '
-    + 'thousands of tanks to the Soviet Union on the Arctic convoys; British-built Churchills fought with the Red Army at Kursk. '
-    + 'In July 1943 British and Commonwealth troops landed in Sicily with the Americans.' },
+    + 'and was thinly protected and under-gunned by 1943. After the Allied landings in Sicily that July, Mussolini was overthrown '
+    + 'and Italy left the war in September, leaving its Semoventi to serve on under German command.' },
+  us: { coalition: 'Allies', desc: 'American factories out-built every other nation, nearly 50,000 Shermans alone, and supplied '
+    + 'Britain and the Soviet Union through Lend-Lease. From Normandy in June 1944 US armoured divisions drove across France and '
+    + 'into Germany, relying on numbers, reliability and fast tank destroyers like the Hellcat, until they met the Red Army on the Elbe.' },
+  gb: { coalition: 'Allies', desc: 'Britain built two kinds of tank: fast cruisers like the Cromwell and Comet, and slow, heavily '
+    + 'armoured infantry tanks like the Churchill. Its 17-pounder gun, fitted to the Sherman Firefly and the Achilles, could defeat '
+    + 'any German tank. British and Commonwealth armour landed in Normandy in 1944 and fought through the Reichswald and over the '
+    + 'Rhine into Germany.' },
 };
 // coalition badge: a shield. Axis: black with a silver rim and a gold X; Allies: olive with an olive branch.
 function drawCoalitionBadge(c, coalition, w, h) {
@@ -3633,9 +3809,69 @@ const heroOpen = () => !document.getElementById('infohero').classList.contains('
 // hums play on hover)
 function openInfo() { Sound.init(); ui.info.classList.remove('hidden'); showHero(); }
 function closeInfo() { Sound.humStop(); ui.info.classList.add('hidden'); ui.infotip.classList.add('hidden'); }
+// ---- the Axis vs Allies page: slow battlefield smoke drifting across behind the two coalitions, low and heavy,
+// with a few embers rising through it. Soft puffs, each drawn once and then scaled, turned and faded; it only runs
+// while the page is open. ----
+const heroSmoke = (() => {
+  const hero = document.getElementById('infohero'), cv = document.createElement('canvas');
+  cv.className = 'herosmoke'; cv.setAttribute('aria-hidden', 'true');
+  const panel = hero.parentElement; panel.insertBefore(cv, panel.firstChild);   // the whole page, edge to edge
+  const c = cv.getContext('2d');
+  // a soft puff in a few tones: soot, grey and dust caught by firelight
+  const puff = (r, g, b) => {
+    const p = document.createElement('canvas'); p.width = p.height = 160;
+    const pc = p.getContext('2d'), gr = pc.createRadialGradient(80, 80, 0, 80, 80, 80);
+    gr.addColorStop(0, `rgba(${r},${g},${b},1)`); gr.addColorStop(0.35, `rgba(${r},${g},${b},0.6)`); gr.addColorStop(0.7, `rgba(${r},${g},${b},0.18)`); gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
+    pc.fillStyle = gr; pc.fillRect(0, 0, 160, 160);
+    return p;
+  };
+  const tones = [puff(46, 42, 36), puff(92, 86, 74), puff(140, 128, 108), puff(150, 92, 60)];
+  let parts = [], embers = [], raf = 0, last = 0, W0 = 0, H0 = 0;
+  const smoke = (w, h, anywhere) => ({
+    x: anywhere ? Math.random() * w * 1.2 - w * 0.1 : -w * 0.15 - Math.random() * w * 0.1, y: h * (0.25 + Math.random() * 0.85),
+    r: h * (0.18 + Math.random() * 0.32), vx: w * (0.006 + Math.random() * 0.014), vy: -h * (0.002 + Math.random() * 0.008),
+    rot: Math.random() * TAU, vr: (Math.random() - 0.5) * 0.06, a: 0.08 + Math.random() * 0.12,
+    t: anywhere ? Math.random() : 0, life: 18 + Math.random() * 16,
+    tone: Math.random() < 0.12 ? 3 : Math.floor(Math.random() * 3),
+  });
+  const ember = (w, h) => ({ x: Math.random() * w, y: h * (0.9 + Math.random() * 0.2), vx: (Math.random() - 0.3) * 12, vy: -(14 + Math.random() * 26),
+    t: 0, life: 4 + Math.random() * 5, s: 1 + Math.random() * 1.6, f: Math.random() * TAU });
+  function frame(ms) {
+    const info = document.getElementById('info');
+    if (hero.classList.contains('hidden') || info.classList.contains('hidden')) { raf = 0; c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, cv.width, cv.height); return; }
+    const dt = Math.min(0.05, last ? (ms - last) / 1000 : 0); last = ms;
+    const dpr = Math.min(2, window.devicePixelRatio || 1), w = cv.clientWidth, h = cv.clientHeight;
+    if (w !== W0 || h !== H0) {
+      cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); W0 = w; H0 = h;
+      parts = Array.from({ length: 40 }, () => smoke(w, h, true)); embers = [];
+    }
+    c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      p.t += dt / p.life; p.x += p.vx * dt; p.y += p.vy * dt; p.rot += p.vr * dt; p.r *= 1 + 0.012 * dt;
+      if (p.t >= 1 || p.x - p.r > w * 1.1) { parts[i] = smoke(w, h, false); continue; }
+      const fade = Math.min(1, p.t * 4) * Math.min(1, (1 - p.t) * 3);       // in, hold, out
+      c.globalAlpha = p.a * fade;
+      c.save(); c.translate(p.x, p.y); c.rotate(p.rot); c.drawImage(tones[p.tone], -p.r, -p.r, p.r * 2, p.r * 2); c.restore();
+    }
+    // embers: a few at a time, flickering as they rise and drift
+    if (embers.length < 14 && Math.random() < dt * 3) embers.push(ember(w, h));
+    c.globalCompositeOperation = 'lighter';
+    embers = embers.filter(e => (e.t += dt / e.life) < 1);
+    for (const e of embers) {
+      e.x += (e.vx + Math.sin(e.f + e.t * 9) * 6) * dt; e.y += e.vy * dt;
+      c.globalAlpha = Math.min(1, e.t * 6) * (1 - e.t) * (0.55 + 0.45 * Math.sin(e.f + e.t * 40));
+      c.fillStyle = '#ffb35c'; c.beginPath(); c.arc(e.x, e.y, e.s, 0, TAU); c.fill();
+    }
+    c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1;
+    raf = requestAnimationFrame(frame);
+  }
+  return { start() { if (!raf) { last = 0; raf = requestAnimationFrame(frame); } } };
+})();
 function showHero() {
   const hero = document.getElementById('infohero');
   hero.classList.remove('hidden');
+  heroSmoke.start();
   document.getElementById('infonation').classList.add('hidden');
   ui.infotip.classList.add('hidden');
   // replay the entrance animation every time
@@ -3728,8 +3964,8 @@ function showInfo(team) {
   // vehicles by category; hover one for a little of its real history
   html += '<div class="infosec">Vehicles</div>';
   CATS.forEach((cat, ci) => {
-    const ids = Z.FACTIONS[team].playable ? sideClasses(team).filter(id => CLASSES[id].cat === ci)
-      : CLASS_IDS.filter(id => CLASSES[id].faction === team && CLASSES[id].cat === ci);
+    const ids = CLASS_IDS.filter(id => CLASSES[id].faction === team && CLASSES[id].cat === ci && (CLASSES[id].enabled || !Z.FACTIONS[team].playable))
+      .sort((a, b) => CLASSES[a].idx - CLASSES[b].idx);
     if (!ids.length) return;
     html += `<div class="infocat">${escapeHtml(cat.name)}</div><div class="infoveh">`;
     for (const id of ids) html += `<div data-id="${id}"><canvas width="320" height="240" data-veh="${id}"></canvas>${escapeHtml(CLASSES[id].name)}</div>`;
@@ -4478,6 +4714,21 @@ ui.info.querySelectorAll('canvas[data-coalhead]').forEach(cv => drawCoalitionBad
 addEventListener('keydown', e => {
   if (e.key === 'Escape' && infoOpen()) { e.stopImmediatePropagation(); if (heroOpen()) closeInfo(); else showHero(); }
 }, true);
+// the battle menu: Esc opens and closes it (nation info and progression take Esc first while they're open)
+addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || e.target.tagName === 'INPUT' || infoOpen() || progOpen()) return;
+  if (escOpen()) closeEscMenu(); else if (state === 'play' && !showBoard) openEscMenu();
+});
+document.getElementById('escresume').addEventListener('click', closeEscMenu);
+document.getElementById('escinfo').addEventListener('click', openInfo);
+document.getElementById('escprog').addEventListener('click', openProgress);
+document.getElementById('escsound').addEventListener('click', e => { Sound.toggle(); e.target.textContent = Sound.muted ? 'Sound: Off (M)' : 'Sound: On (M)'; });
+document.getElementById('escswitch').addEventListener('click', () => { switchSides(); closeEscMenu(); });
+document.getElementById('escleave').addEventListener('click', () => {
+  closeEscMenu();
+  if (you) { send({ t: 'leave' }); you = null; }
+  backToMenu();
+});
 document.getElementById('tomenu').addEventListener('click', () => {
   if (you) { send({ t: 'leave' }); you = null; }
   backToMenu();

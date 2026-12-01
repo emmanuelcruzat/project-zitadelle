@@ -9,7 +9,8 @@
     "dev": "node -e \"process.env.ZITADELLE_DEV='1';require('./server/server.js')\"",
     "town": "node -e \"process.env.ZITADELLE_MAP='town';require('./server/server.js')\"",
     "elbe": "node -e \"process.env.ZITADELLE_MAP='elbe';require('./server/server.js')\"",
-    "kleinburg": "node -e \"process.env.ZITADELLE_MAP='kleinburg';require('./server/server.js')\""
+    "kleinburg": "node -e \"process.env.ZITADELLE_MAP='kleinburg';require('./server/server.js')\"",
+    "loweraustria": "node -e \"process.env.ZITADELLE_MAP='loweraustria';require('./server/server.js')\""
   },
   "engines": {
     "node": ">=18"

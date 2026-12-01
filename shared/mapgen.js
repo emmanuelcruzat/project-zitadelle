@@ -11,6 +11,7 @@
      goals: [{ id, name, x, y, r, capScale, church?, landmark?, after? }]   the defender's objectives (O1, O2, ...);
                               after: another goal's id puts this one behind it: the attacker takes that one first,
                               then this (and has to hold both to win)
+     links?: [[goalId, goalId], ...]   roads joining objectives side by side (no order of capture between them)
      lines: [{ id, from: {x, y}, goal, bow: ±1, bowAmp?, names: [...], nations? }]   attack lines, first point =
                               attacker's start; bow is which side it bends to, bowAmp how far (default: the map's
                               bow); nations: which of the attacker's nations fight on this line (default: all)
@@ -151,7 +152,10 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
       return [[g.x, g.y], [r.x, r.y]];
     }))
     // a goal behind another: the road between them
-    .concat(def.goals.filter(g => g.after && goalIdx(g.after) >= 0).map(g => { const a = CAP_POINTS[goalIdx(g.after)]; return [[a.x, a.y], [g.x, g.y]]; }));
+    .concat(def.goals.filter(g => g.after && goalIdx(g.after) >= 0).map(g => { const a = CAP_POINTS[goalIdx(g.after)]; return [[a.x, a.y], [g.x, g.y]]; }))
+    // roads joining objectives side by side
+    .concat((def.links || []).filter(([a, b]) => goalIdx(a) >= 0 && goalIdx(b) >= 0)
+      .map(([a, b]) => [CAP_POINTS[goalIdx(a)], CAP_POINTS[goalIdx(b)]].map(p => [p.x, p.y])));
 
   // ---------- river ----------
   const RIVER = def.river ? { pts: smooth(def.river.pts, 70), hw: def.river.width / 2, bridges: [] } : null;
@@ -183,6 +187,7 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     const out = [ctrl[0]];
     for (let i = 0; i + 1 < ctrl.length; i++) {
       const [ax, ay] = ctrl[i], [bx, by] = ctrl[i + 1], l = Math.hypot(bx - ax, by - ay), n = Math.max(1, Math.round(l / 320));
+      if (l < 1) continue;   // the same point twice (a goal on the town centre): nothing to walk, and no direction to nudge in
       for (let k = 1; k <= n; k++) {
         const t = k / n, j = k < n ? rnd(-amp, amp) : 0;
         out.push([ax + (bx - ax) * t - (by - ay) / l * j, ay + (by - ay) * t + (bx - ax) / l * j]);
