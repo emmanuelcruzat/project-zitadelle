@@ -23,6 +23,7 @@
     <a href="/editor" class="btn secondary hsmall" style="text-decoration:none">Map editor</a>
     <button id="homeinfo" class="btn secondary hsmall">Nation info</button>
     <button id="homeprog" class="btn secondary hsmall">Progression</button>
+    <button id="homesettings" class="btn secondary hsmall">Settings</button>
   </header>
   <aside id="brief" class="brief"></aside>
 </div>
@@ -39,7 +40,7 @@
       <button class="faction allies" data-team="allies"><canvas width="240" height="180"></canvas><span class="fname">Allies</span></button>
     </div>
     <button id="deploy" class="btn">Deploy</button>
-    <div><button id="infobtn" class="btn secondary menuinfo">Nation info</button> <button id="progbtn" class="btn secondary menuinfo">Progression</button></div>
+    <div><button id="infobtn" class="btn secondary menuinfo">Nation info</button> <button id="progbtn" class="btn secondary menuinfo">Progression</button> <button id="menusettings" class="btn secondary menuinfo">Settings</button></div>
     <div id="status"></div>
   </div>
 </div>
@@ -86,9 +87,19 @@
     <button id="escresume" class="btn">Resume (Esc)</button>
     <button id="escinfo" class="btn secondary">Nation info</button>
     <button id="escprog" class="btn secondary">Progression</button>
-    <button id="escsound" class="btn secondary">Sound: On (M)</button>
+    <button id="escsettings" class="btn secondary">Settings</button>
     <button id="escswitch" class="btn secondary">Switch sides (T)</button>
     <button id="escleave" class="btn secondary escleave">Leave battle</button>
+  </div>
+</div>
+
+<!-- settings: full screen, a page per group on the left. Built from SETTINGS / KEYBINDS in client.js. -->
+<div id="settings" class="overlay setoverlay hidden">
+  <div class="setfull">
+    <header class="sethead"><span class="settitle">Settings</span><button id="setclose" class="btn secondary hsmall">Back (Esc)</button></header>
+    <nav id="setnav" class="setnav"></nav>
+    <section id="setbody" class="setbody"></section>
+    <footer class="setfoot"><span class="setnote">Saved in this browser</span><button id="setreset" class="btn secondary hsmall">Reset this page</button></footer>
   </div>
 </div>
 
