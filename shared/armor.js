@@ -58,7 +58,7 @@ const VEHICLES = {
   pz2c: { // 20mm KwK 30
     armor: [30, 15, 15],    slope: 10, pen: 23, ammo: 180, apcr: 30, logi: 0, cal: 20,
     kph: 40, hp: 0.8, traverse: 12, hullTraverse: 40, fov: 1.5, ram: 1, capture: 2,
-    gun: { reload: 2.3, dmg: 0.38, spd: 1.1, pen: 0.6, spread: 0.06, range: 1, recoil: 0.3, clip: 10, cycle: 0.22 },
+    gun: { reload: 2.3, dmg: 0.38, spd: 1.1, pen: 0.6, spread: 0.025, range: 1, recoil: 0.3, clip: 10, cycle: 0.22 },
   },
   pz38t: { // 37mm KwK 38(t)
     armor: [50, 30, 15],    slope: 15, pen: 41, ammo: 90, apcr: 12, logi: 0, cal: 37,
@@ -68,7 +68,7 @@ const VEHICLES = {
   luchs: { // 20mm KwK 38
     armor: [30, 20, 20],    slope: 15, pen: 25, ammo: 330, apcr: 40, logi: 0, cal: 20,
     kph: 60, hp: 0.8, traverse: 12, hullTraverse: 42, fov: 1.5, ram: 1, capture: 2,
-    gun: { reload: 2.3, dmg: 0.4, spd: 1.15, pen: 0.62, spread: 0.06, range: 1, recoil: 0.3, clip: 10, cycle: 0.13 },
+    gun: { reload: 2.3, dmg: 0.4, spd: 1.15, pen: 0.62, spread: 0.025, range: 1, recoil: 0.3, clip: 10, cycle: 0.13 },
   },
   pz3: { // 50mm KwK 39 L/60 (spaced front)
     armor: [70, 30, 50],    slope: 10, pen: 61, ammo: 92, apcr: 12, logi: 30, cal: 50,
@@ -102,7 +102,7 @@ const VEHICLES = {
   },
   sdkfz: { // (switched off)
     kph: 52, hp: 0.85, traverse: 6, hullTraverse: 30, fov: 1, ram: 1,
-    gun: { reload: 0.3, dmg: 0.36, spd: 1, pen: 0.6, spread: 0.12, range: 1, recoil: 0.2 },
+    gun: { reload: 0.3, dmg: 0.36, spd: 1, pen: 0.6, spread: 0.07, range: 1, recoil: 0.2 },
   },
   tiger: { // 88mm KwK 36 L/56
     armor: [100, 80, 80],   slope: 10, pen: 110, ammo: 92, apcr: 8, logi: 300, cal: 88,
@@ -131,7 +131,7 @@ const VEHICLES = {
   },
   wirbelwind: { // (switched off)
     kph: 38, hp: 1, traverse: 30, hullTraverse: 30, fov: 1, ram: 1,
-    gun: { reload: 0.28, dmg: 0.42, spd: 1, pen: 0.7, spread: 0.1, range: 1, recoil: 0.15 },
+    gun: { reload: 0.28, dmg: 0.42, spd: 1, pen: 0.7, spread: 0.04, range: 1, recoil: 0.15 },
   },
   stukafuss: { // (switched off)
     kph: 52, hp: 0.95, traverse: 4, hullTraverse: 30, fov: 1, ram: 1,
@@ -153,7 +153,7 @@ const VEHICLES = {
   },
   kugelblitz: { // (switched off)
     kph: 38, hp: 1, traverse: 40, hullTraverse: 30, fov: 1, ram: 1,
-    gun: { reload: 0.17, dmg: 0.62, spd: 1, pen: 0.95, spread: 0.07, range: 1, recoil: 0.2 },
+    gun: { reload: 0.17, dmg: 0.62, spd: 1, pen: 0.95, spread: 0.035, range: 1, recoil: 0.2 },
   },
   panzerwerfer: { // (switched off)
     kph: 40, hp: 1.05, traverse: 5, hullTraverse: 28, fov: 1, ram: 1,
@@ -228,7 +228,7 @@ const VEHICLES = {
   },
   zsu37: { // (switched off)
     kph: 45, hp: 0.95, traverse: 30, hullTraverse: 38, fov: 1, ram: 1,
-    gun: { reload: 0.15, dmg: 0.5, spd: 1, pen: 0.8, spread: 0.09, range: 1, recoil: 0.2 },
+    gun: { reload: 0.15, dmg: 0.5, spd: 1, pen: 0.8, spread: 0.04, range: 1, recoil: 0.2 },
   },
   katyusha: { // (switched off)
     kph: 70, hp: 0.9, traverse: 3, hullTraverse: 28, fov: 1, ram: 1,
@@ -246,7 +246,7 @@ const VEHICLES = {
   },
   m17: { // (switched off)
     kph: 72, hp: 0.95, traverse: 30, hullTraverse: 30, fov: 1, ram: 1,
-    gun: { reload: 0.2, dmg: 0.42, spd: 1, pen: 0.75, spread: 0.09, range: 1, recoil: 0.1 },
+    gun: { reload: 0.2, dmg: 0.42, spd: 1, pen: 0.75, spread: 0.06, range: 1, recoil: 0.1 },
   },
   bm31: { // (switched off)
     kph: 70, hp: 1, traverse: 3, hullTraverse: 28, fov: 1, ram: 1,
@@ -257,7 +257,7 @@ const VEHICLES = {
   l640: { // 20mm Breda 35
     armor: [30, 15, 15],    slope: 10, pen: 24, ammo: 296, apcr: 30, cal: 20,
     kph: 42, hp: 0.8, traverse: 12, hullTraverse: 40, fov: 1.5, ram: 1, capture: 2,
-    gun: { reload: 2, dmg: 0.38, spd: 1.1, pen: 0.55, spread: 0.06, range: 1, recoil: 0.3, clip: 8, cycle: 0.3 },
+    gun: { reload: 2, dmg: 0.38, spd: 1.1, pen: 0.55, spread: 0.025, range: 1, recoil: 0.3, clip: 8, cycle: 0.25 },
   },
   m1340: { // 47mm 47/32
     armor: [30, 25, 25],    slope: 15, pen: 43, ammo: 104, apcr: 10, cal: 47,
@@ -428,14 +428,15 @@ const VEHICLES = {
 // ---- secondary machine guns ----
 // reload = time between rounds; clip = rounds per belt/drum/pan; mag = seconds to change it once empty;
 // pen = shell toughness multiplier (as for main guns); penMm = armour penetration in mm; cal = calibre in mm
+// reload = seconds between rounds: each MG's real cyclic rate of fire (60 / rpm)
 const MGS = {
-  mg34:    { name: 'MG 34',    dmg: 0.22, pen: 0.5, reload: 0.09, spread: 0.07, spd: 1.15, range: 0.85, clip: 50, mag: 4,   penMm: 8,  cal: 7.9 },   // 50-round belt drum
-  dt:      { name: 'DT',       dmg: 0.2,  pen: 0.5, reload: 0.1,  spread: 0.07, spd: 1.15, range: 0.85, clip: 63, mag: 4.5, penMm: 8,  cal: 7.9 },   // 63-round pan
-  dshk:    { name: 'DShK',     dmg: 0.38, pen: 0.9, reload: 0.13, spread: 0.06, spd: 1.2,  range: 0.95, clip: 50, mag: 5,   penMm: 20, cal: 12.7 },  // 50-round belt box
-  breda38: { name: 'Breda 38', dmg: 0.2,  pen: 0.5, reload: 0.12, spread: 0.07, spd: 1.1,  range: 0.85, clip: 24, mag: 3.5, penMm: 8,  cal: 7.9 },   // 24-round box
-  m1919:   { name: 'M1919',    dmg: 0.2,  pen: 0.5, reload: 0.1,  spread: 0.07, spd: 1.15, range: 0.85, clip: 50, mag: 4,   penMm: 8,  cal: 7.9 },   // .30 cal belt
-  m2hb:    { name: 'M2 .50',   dmg: 0.38, pen: 0.9, reload: 0.12, spread: 0.06, spd: 1.2,  range: 0.95, clip: 50, mag: 5,   penMm: 20, cal: 12.7 },  // .50 cal belt
-  besa:    { name: 'BESA',     dmg: 0.21, pen: 0.5, reload: 0.09, spread: 0.07, spd: 1.15, range: 0.85, clip: 50, mag: 4,   penMm: 8,  cal: 7.9 },   // 7.92mm belt
+  mg34:    { name: 'MG 34',    dmg: 0.22, pen: 0.5, reload: 0.07, spread: 0.045, spd: 1.15, range: 0.85, clip: 50, mag: 4,   penMm: 8,  cal: 7.9 },   // 50-round belt drum; ~850 rpm
+  dt:      { name: 'DT',       dmg: 0.2,  pen: 0.5, reload: 0.1,   spread: 0.045, spd: 1.15, range: 0.85, clip: 63, mag: 4.5, penMm: 8,  cal: 7.9 },   // 63-round pan; ~600 rpm
+  dshk:    { name: 'DShK',     dmg: 0.38, pen: 0.9, reload: 0.105, spread: 0.04, spd: 1.2,  range: 0.95, clip: 50, mag: 5,   penMm: 20, cal: 12.7 },  // 50-round belt box; ~575 rpm
+  breda38: { name: 'Breda 38', dmg: 0.2,  pen: 0.5, reload: 0.11, spread: 0.045, spd: 1.1,  range: 0.85, clip: 24, mag: 3.5, penMm: 8,  cal: 7.9 },   // 24-round box; ~550 rpm
+  m1919:   { name: 'M1919',    dmg: 0.2,  pen: 0.5, reload: 0.12,  spread: 0.045, spd: 1.15, range: 0.85, clip: 50, mag: 4,   penMm: 8,  cal: 7.9 },   // .30 cal belt; ~500 rpm
+  m2hb:    { name: 'M2 .50',   dmg: 0.38, pen: 0.9, reload: 0.12, spread: 0.04, spd: 1.2,  range: 0.95, clip: 50, mag: 5,   penMm: 20, cal: 12.7 },  // .50 cal belt; ~500 rpm
+  besa:    { name: 'BESA',     dmg: 0.21, pen: 0.5, reload: 0.1,  spread: 0.045, spd: 1.15, range: 0.85, clip: 50, mag: 4,   penMm: 8,  cal: 7.9 },   // 7.92mm belt; ~600 rpm
 };
 
 // ---- handling and main gun stats, for shared.js to merge into the vehicle definitions ----

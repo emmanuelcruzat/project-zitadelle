@@ -56,27 +56,29 @@ const STATS = {
 };
 const MULTI_WINDOW = 8;   // seconds
 
+// Thresholds calibrated on bot battles (Elbe, ~20 min): 3rd class ~ the top 20-30% of a battle, 2nd ~ the top 10%,
+// 1st only for a standout game.
 const CLASS_NAMES = ['3rd Class', '2nd Class', '1st Class'];
 const MEDALS = {
-  marksman:  { name: 'Marksman',          shape: 'star',   stripes: ['#7a1c14', '#e8e0c0', '#7a1c14'], need: { kills: [3, 5, 7] },
+  marksman:  { name: 'Marksman',          shape: 'star',   stripes: ['#7a1c14', '#e8e0c0', '#7a1c14'], need: { kills: [6, 10, 15] },
                desc: 'Destroy {n} enemy vehicles in one battle.' },
-  rampage:   { name: 'Iron Fist',         shape: 'cross',  stripes: ['#1b1b1b', '#e8e0c0', '#1b1b1b'], need: { streak: [3, 4, 6] },
+  rampage:   { name: 'Iron Fist',         shape: 'cross',  stripes: ['#1b1b1b', '#e8e0c0', '#1b1b1b'], need: { streak: [5, 8, 12] },
                desc: 'Destroy {n} enemy vehicles without being knocked out.' },
   lightning: { name: 'Lightning Strike',  shape: 'star',   stripes: ['#2c3d5a', '#f2c84a', '#2c3d5a'], need: { multi: [2, 3, 4] },
                desc: 'Destroy {n} enemy vehicles within 8 seconds of each other.' },
-  hunter:    { name: 'Heavy Hunter',      shape: 'disc',   stripes: ['#43160f', '#c8a24a', '#43160f'], need: { heavy: [2, 3, 5] },
+  hunter:    { name: 'Heavy Hunter',      shape: 'disc',   stripes: ['#43160f', '#c8a24a', '#43160f'], need: { heavy: [3, 5, 7] },
                desc: 'Destroy {n} heavy tanks or heavy tank destroyers.' },
   underdog:  { name: 'Giant Slayer',      shape: 'disc',   stripes: ['#3b4a1e', '#f2c84a', '#3b4a1e'], need: { giant: 1 },
                desc: 'Destroy a heavy while driving a light tank.' },
-  crippler:  { name: 'Crippler',          shape: 'cross',  stripes: ['#3d3324', '#b98d3a', '#3d3324'], need: { parts: [4, 7, 10] },
+  crippler:  { name: 'Crippler',          shape: 'cross',  stripes: ['#3d3324', '#b98d3a', '#3d3324'], need: { parts: [25, 40, 60] },
                desc: 'Destroy {n} enemy components.' },
-  firebrand: { name: 'Firebrand',         shape: 'disc',   stripes: ['#5a1a0e', '#e0702a', '#5a1a0e'], need: { fire: [2, 4, 6] },
+  firebrand: { name: 'Firebrand',         shape: 'disc',   stripes: ['#5a1a0e', '#e0702a', '#5a1a0e'], need: { fire: [5, 8, 12] },
                desc: 'Set {n} enemy vehicles on fire.' },
-  wall:      { name: 'Steel Wall',        shape: 'shield', stripes: ['#3a3a3a', '#d8d8c8', '#3a3a3a'], need: { blocked: [5, 10, 18] },
+  wall:      { name: 'Steel Wall',        shape: 'shield', stripes: ['#3a3a3a', '#d8d8c8', '#3a3a3a'], need: { blocked: [30, 60, 100] },
                desc: 'Let {n} enemy shells glance off or fail to penetrate your armour.' },
-  spearhead: { name: 'Spearhead',         shape: 'shield', stripes: ['#3b4a1e', '#e8e0c0', '#3b4a1e'], need: { capture: [2, 3, 5] },
+  spearhead: { name: 'Spearhead',         shape: 'shield', stripes: ['#3b4a1e', '#e8e0c0', '#3b4a1e'], need: { capture: [3, 4, 6] },
                desc: 'Help capture {n} objectives.' },
-  bulwark:   { name: 'Bulwark',           shape: 'shield', stripes: ['#1e2f4a', '#e8e0c0', '#1e2f4a'], need: { defend: [2, 3, 5] },
+  bulwark:   { name: 'Bulwark',           shape: 'shield', stripes: ['#1e2f4a', '#e8e0c0', '#1e2f4a'], need: { defend: [5, 8, 12] },
                desc: 'Destroy {n} enemies from inside an objective your side holds.' },
   raider:    { name: 'Raider',            shape: 'cross',  stripes: ['#4a1e2f', '#e8e0c0', '#4a1e2f'], need: { raid: [2, 3, 5] },
                desc: 'Destroy {n} enemies from inside an objective the enemy holds.' },
@@ -86,8 +88,8 @@ const MEDALS = {
                desc: 'Make the first kill of the battle.' },
   unbroken:  { name: 'Unbroken',          shape: 'cross',  stripes: ['#2f3a2a', '#c8a24a', '#2f3a2a'], need: { kills: 3 }, most: { deaths: 0 },
                desc: 'Destroy 3 enemies and finish the battle without being knocked out.' },
-  hero:      { name: 'Hero of the Battle', shape: 'star',  stripes: ['#a3241a', '#f2c84a', '#a3241a'], need: { score: 600 }, top: true,
-               desc: 'Finish with the highest score in the battle (at least 600).' },
+  hero:      { name: 'Hero of the Battle', shape: 'star',  stripes: ['#a3241a', '#f2c84a', '#a3241a'], need: { score: 1500 }, top: true,
+               desc: 'Finish with the highest score in the battle (at least 1500).' },
 };
 
 // how many classes a medal has (the longest list in its need; 1 if none is a list)

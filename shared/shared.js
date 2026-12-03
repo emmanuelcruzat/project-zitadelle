@@ -462,7 +462,22 @@ const MG_FIT = {
   comet:       c => [BOW('besa', c)],
   tortoise:    c => [BOW('besa', c)],
 };
+// Coaxial MGs: mounted in the mantlet beside the main gun, so they only bear where the turret points (a tiny arc);
+// every turreted tank had one (casemates and the open-topped tank destroyers didn't). Vehicle id -> MG type.
+const COAX = (t, c) => ({ pos: 'coax', f: 'turret', x: c.turret * 0.85, y: 0.12, b: 0, arc: 0.05, len: 0.3, ball: true, t });
+const COAX_FIT = {
+  pz2c: 'mg34', pz38t: 'mg34', luchs: 'mg34', pz3: 'mg34', pz4: 'mg34', tiger: 'mg34', panther: 'mg34', tiger2: 'mg34',
+  t26: 'dt', bt7: 'dt', t28: 'dt', t70: 'dt', t34: 'dt', kv1s: 'dt', kv85: 'dt', t3485: 'dt', is2: 'dt',
+  l640: 'breda38', m1340: 'breda38', m1139: 'breda38', m1441: 'breda38', m1542: 'breda38', p2640: 'breda38',
+  m3stuart: 'm1919', m5stuart: 'm1919', m24: 'm1919', m4sherman: 'm1919', m4a1_76: 'm1919', m4a3e8: 'm1919', m4a3e2: 'm1919', m26: 'm1919',
+  tetrarch: 'besa', crusader3: 'besa', matilda2: 'besa', cromwell: 'besa', churchill: 'besa', comet: 'besa', firefly: 'm1919',
+};
 for (const id in MG_FIT) CLASSES[id].mgs = MG_FIT[id](CLASSES[id]).map(m => Object.assign({}, ARMOR.MGS[m.t], m));
+for (const id in COAX_FIT) {
+  const c = CLASSES[id];
+  if (!c || c.style === 'casemate') continue;
+  c.mgs = [Object.assign({}, ARMOR.MGS[COAX_FIT[id]], COAX(COAX_FIT[id], c)), ...(c.mgs || [])];
+}
 // short card/HUD description, e.g. "Bow MG 34, roof MG 34"
 function mgSummary(c) {
   if (!c.mgs) return '';

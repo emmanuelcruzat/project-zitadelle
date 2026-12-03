@@ -13,6 +13,22 @@ const {
 const ARMOR = require('../shared/armor.js');
 // ribbons and medals: what they are and how medals are graded (stats are counted here)
 const AWARDS = require('../shared/awards.js');
+// time of day and weather: the odds (default, then the map's front's, then the map's own) and what they do to sight
+const COND = require('../shared/conditions.js');
+const { FRONTS } = require('../shared/fronts.js');
+const COND_ODDS = (() => {
+  const f = (FRONTS.find(q => q.id === Z.MAP.front) || {}).conditions || {}, m = Z.MAP.conditions || {};
+  return { time: Object.assign({}, f.time, m.time), weather: Object.assign({}, f.weather, m.weather) };
+})();
+// this battle's conditions: the test range is always clear day; ZITADELLE_TIME / ZITADELLE_WEATHER force one (testing)
+function pickConditions() {
+  if (RANGE) return { t: 'day', w: 'clear' };
+  const c = COND.pickConditions(COND_ODDS);
+  const ft = process.env.ZITADELLE_TIME, fw = process.env.ZITADELLE_WEATHER;
+  if (ft && COND.TIMES[ft]) c.t = ft;
+  if (fw && COND.WEATHER[fw]) c.w = fw;
+  return c;
+}
 // Armour model. A round that reaches a hull face either:
 //   ricochets   impact more than RICOCHET_DEG from the plate's normal (unless it overmatches) -> no damage,
 //               it skips off and keeps flying
@@ -57,6 +73,8 @@ const SCORE = { assist: 50, damage: 60, capture: 150, neutral: 50, raid: 50, def
 // a kill is worth more the bigger the vehicle destroyed (by reserve category, see CATS)
 const KILL_SCORE = { lt: 70, mt: 100, ht: 150, td: 100, htd: 150 };
 const killScore = c => (CATS[c.cat] && KILL_SCORE[CATS[c.cat].key]) || 100;
+// MGs of this calibre (mm) and up are heavy MGs (DShK, M2 .50): bigger rounds, drawn as heavier tracers
+const HMG_CAL = 12;
 // destroying a component earns this ribbon
 const PART_RIBBON = { tracks: 'track', engine: 'crit', fuel: 'fire', ammo: 'ammo' };
 const SPOT_RIBBON_R = 160, SPOT_RIBBON_EVERY = 15;   // a mark this close to an enemy, at most once per enemy this often
@@ -115,6 +133,7 @@ function createGame(opts = {}) {
   const taken = new Set();
   let suddenDeath = false;
   let firstKill = false;      // someone has made this battle's first kill (First Blood)
+  let cond = pickConditions(); // this battle's time of day and weather { t, w } (shared/conditions.js)
   // capture and hold: each side's tickets
   const tickets = { axis: TICKETS, allies: TICKETS };
   // the next battle's map, { id, name }: chosen when a battle ends (opts.pickNext), so the break can announce it.
@@ -366,7 +385,7 @@ function createGame(opts = {}) {
       bullets.push({
         id: nextId++, x: mx, y: my, a: fa,
         vx: Math.cos(fa) * spd + this.vx * 0.2, vy: Math.sin(fa) * spd + this.vy * 0.2,
-        r: 3, dmg: this.bDmg * m.dmg, hp: 8 * m.pen,
+        r: (m.cal || 7.9) >= HMG_CAL ? 4.2 : 3, dmg: this.bDmg * m.dmg, hp: 8 * m.pen,   // heavy MG rounds are bigger (drawn heavier too)
         team: this.team, owner: this, life: 1.45 * m.range, kind: 'mg',
         pen: m.penMm || 8, cal: m.cal || 7.9, splash: 0, accel: 0, maxSpd: 0, hits: [],
       });
@@ -705,6 +724,7 @@ function createGame(opts = {}) {
       for (const c of clients) c.logiEnd = 0;
       for (const t of tanks) t.logiEnd = 0;
       firstKill = false;
+      cond = pickConditions();
       for (const t of tanks) {
         t.resetStats();
         if (t.isBot) { if (t.alive) { t.placeAt(null); t.hp = t.maxHp; t.resetParts(); } else respawnBot(t); }
@@ -1128,7 +1148,7 @@ function createGame(opts = {}) {
   function botThink(t, dt) {
     const ai = t.ai, c = t.cls;
     if (ARMOR.REPAIR_KIT.enabled && phase === 'play' && time >= (t.kitAt || 0) && ARMOR.COMPONENT_IDS.some(k => t.parts[k].down > 4)) t.useKit();
-    const sight = 900 * t.fov;
+    const sight = 900 * t.fov * COND.sightOf(cond);   // night, fog and rain shorten it
     ai.timer -= dt;
     if (ai.timer <= 0) {
       ai.timer = rand(0.25, 0.45);
@@ -1816,6 +1836,7 @@ function createGame(opts = {}) {
     snap.cp = points.map(p => [r2(p.prog), p.owner === 'axis' ? 1 : p.owner === 'allies' ? 2 : 0, p.contested ? 1 : 0, p.active ? 1 : 0, p.nd, p.ns, p.canAtt ? 1 : 0, p.canDef ? 1 : 0]);
     snap.ln = LINES.map(L => (lineClosed[L] ? 2 : lineDead[L] ? 1 : 0));   // 2 = closed this battle, 1 = defeated
     snap.rs = [reserveTotal('axis'), reserveTotal('allies')];
+    snap.wx = [cond.t, cond.w];   // time of day, weather
     snap.rl = LINES.map(L => (lineDead[L] ? null : reserves[ATTACKER][L]));
     snap.ph = phase === 'play' ? 0 : [winner === 'axis' ? 1 : 2, Math.max(0, Math.ceil(phaseEnd - time)), winWhy, nextMap ? nextMap.name : ''];
     if (phase === 'play' && !RANGE) snap.bt = Math.max(0, Math.ceil(battleEnd - time));   // battle clock
@@ -1856,7 +1877,7 @@ function createGame(opts = {}) {
     get time() { return time; },
     get phase() { return phase; },
     // read-only view of the battle, for tests and tools
-    inspect: () => ({ phase, winner, closed: { ...lineClosed }, dead: { ...lineDead },
+    inspect: () => ({ phase, winner, cond: { ...cond }, closed: { ...lineClosed }, dead: { ...lineDead },
       points: points.map(p => ({ id: p.id, owner: p.owner })),
       tanks: tanks.map(t => ({ team: t.team, alive: t.alive, bot: !!t.isBot, x: t.x, y: t.y, vx: t.vx, vy: t.vy, r: t.r,
         id: t.id, name: t.name, cls: t.clsId, score: t.score, kills: t.kills, deaths: t.deaths, stats: { ...t.stats }, medals: { ...t.medals } })) }),

@@ -159,6 +159,7 @@ const SETTINGS = [
   { group: 'Audio', id: 'engine', label: 'Engine noise', type: 'range', def: 1, min: 0, max: 1.5, step: 0.05, fmt: pct, desc: 'Your own engine and tracks.' },
   { group: 'Display', id: 'shake', label: 'Screen shake', type: 'toggle', def: true, desc: 'The view jolts when you fire and when shells land close.' },
   { group: 'Display', id: 'aimLine', label: 'Aim line', type: 'toggle', def: true, desc: 'The line from your gun to the cursor: amber while the turret traverses, red when something is in the way.' },
+  { group: 'Display', id: 'weatherFx', label: 'Rain and snow', type: 'toggle', def: true, desc: 'Falling rain and snow. Darkness and fog always show.' },
   { group: 'Display', id: 'floatText', label: 'Floating text', type: 'toggle', def: true, desc: 'Hit and repair callouts over vehicles: AMMO RACK DESTROYED, ENGINE REPAIRED.' },
   { group: 'Display', id: 'nameTags', label: 'Name tags', type: 'select', def: 'allies', options: [['allies', 'Allies'], ['self', 'Only me'], ['off', 'Off']], desc: 'Names and vehicles over tanks. Enemy crews always stay anonymous.' },
   { group: 'Display', id: 'bannerLang', label: 'Battle banners', type: 'select', def: 'native', options: [['native', 'Native'], ['english', 'English']], desc: 'Start and end of battle in your side\'s language (Бой начинается!, SIEG) or in English.' },
@@ -812,6 +813,25 @@ const Sound = (() => {
   // the repair kit: a wrench ratcheting a few quick turns, a couple of solid knocks, and a heavy clank as the
   // last part goes home (the same dead, heavy metal as the loading sounds)
   let kitBuf = null;
+  // rain: a soft, steady hiss of filtered noise, faded in and out as the battle's weather says (on: loudness, 0 = off)
+  let rainNode = null;
+  api.rain = on => {
+    if (!ac) return;
+    if (!rainNode && on) {
+      const src = ac.createBufferSource(); src.buffer = noise; src.loop = true;
+      const hp = ac.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 900;
+      const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3200;
+      const g = ac.createGain(); g.gain.value = 0;
+      src.connect(hp); hp.connect(lp); lp.connect(g); g.connect(master); src.start();
+      rainNode = { g };
+    }
+    if (rainNode) rainNode.g.gain.setTargetAtTime(on && !api.muted ? 0.022 * on : 0, ac.currentTime, 0.8);
+  };
+  // thunder: a far, deep, rolling boom (k 0..1: how near the strike was)
+  api.thunder = k => {
+    if (!ac || api.muted) return;
+    api.play('boom', 0.5 + 0.5 * k, 0.75 - 0.35 * k, 3);
+  };
   api.kit = () => {
     if (!ac || api.muted) return;
     if (!kitBuf) {
@@ -1164,6 +1184,7 @@ function onMessage(m) {
   sp = m.sp === undefined ? null : m.sp;
   if (m.cp) cps = m.cp;
   if (m.ln) lineDead = m.ln;
+  if (m.wx) cond = { t: m.wx[0], w: m.wx[1] };   // this battle's time of day and weather
   if (m.rs) {
     // a reserve went down: float a "-1" off that count in the battle bar
     m.rs.forEach((row, ti) => row.forEach((n, k) => {
@@ -1556,6 +1577,208 @@ function drawBattleAwards(cx, y, alpha) {
   }
   ctx.restore();
   return y;
+}
+// =====================================================================
+// Time of day and weather (what each one is: shared/conditions.js; the server picks them each battle)
+// =====================================================================
+// Drawn over the world, under the HUD: the scene multiplied by the light's colour, a thin haze, and beyond your
+// sight distance a veil (darkness, fog) closing in. At night muzzle flashes, fires and tracers light up through
+// it (so firing gives you away); rain and snow fall across the screen, drifting with the camera.
+const CONDS = window.ZCOND || { TIMES: { day: { name: 'Day', sight: 1, light: '#ffffff' } }, WEATHER: { clear: { name: 'Clear', sight: 1 } }, sightOf: () => 1 };
+let cond = { t: 'day', w: 'clear' };
+let frameDt = 0.016;
+const precip = { drops: [], kind: '', camX: 0, camY: 0 };
+function condParts() { return [CONDS.TIMES[cond.t] || CONDS.TIMES.day, CONDS.WEATHER[cond.w] || CONDS.WEATHER.clear]; }
+// do the conditions darken or veil the ground at all (anything but a clear day)?
+function condDark() { const [T, Wt] = condParts(); return !!(T.veil || Wt.veil || (T.light && T.light !== '#ffffff') || Wt.light); }
+// your sight distance in world units under these conditions (the bots see as far)
+const condSightR = () => 900 * (you ? you.fov : 1.1) * CONDS.sightOf(cond);
+// how clearly a spot in the world shows through the veil: 1 inside your sight, down to 1 - veilA well beyond it
+function condVisibility(x, y) {
+  const [T, Wt] = condParts(), v = Math.max(T.veilA || 0, Wt.veilA || 0), me = myTank();
+  if (!v || !me) return 1;
+  const R = condSightR(), d = Math.hypot(x - me.x, y - me.y);
+  return 1 - v * clamp((d - R * 0.7) / (R * 0.4), 0, 1);
+}
+function drawConditions(fade) {
+  const [T, Wt] = condParts(), sc = cam.scale;
+  if (fade <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = fade;
+  // your sight circle (the same distance the bots see), centred on your tank
+  const me = myTank(), cx = me ? W / 2 + (me.x - cam.x) * sc : W / 2, cy = me ? H / 2 + (me.y - cam.y) * sc : H / 2;
+  const R = condSightR() * sc;
+  // light: multiply the whole scene (time, then weather). The time's light eases off inside your sight circle,
+  // halfway back to full light, so what you can see reads clearly while the dark closes in beyond it
+  for (const l of [T.light, Wt.light]) {
+    if (!l || l === '#ffffff') continue;
+    ctx.globalCompositeOperation = 'multiply';
+    if (l === T.light && T.veil) {
+      const g = ctx.createRadialGradient(cx, cy, R * 0.3, cx, cy, R);
+      g.addColorStop(0, mixHex(l, '#ffffff', 0.5)); g.addColorStop(1, l);
+      ctx.fillStyle = g;
+    } else ctx.fillStyle = l;
+    ctx.fillRect(0, 0, W, H);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  for (const h of [T.haze, Wt.haze]) if (h) { ctx.fillStyle = h; ctx.fillRect(0, 0, W, H); }
+  // the veil beyond your sight distance
+  const v = (Wt.veilA || 0) > (T.veilA || 0) ? Wt : T;
+  const lit = lightningNow(Wt);                       // a lightning strike pulls the veil back for a moment
+  if (v.veil && v.veilA > 0) {
+    const va = v.veilA * (1 - 0.7 * lit);
+    const g = ctx.createRadialGradient(cx, cy, R * 0.55, cx, cy, R * 1.1);
+    g.addColorStop(0, hexA(v.veil, 0)); g.addColorStop(0.6, hexA(v.veil, va * 0.6)); g.addColorStop(1, hexA(v.veil, va));
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  }
+  if (lit > 0) { ctx.fillStyle = `rgba(225,232,255,${0.45 * lit})`; ctx.fillRect(0, 0, W, H); }
+  // light sources glow through the dark, the rain and the fog
+  const glow = Math.max(T.glow || 0, Wt.glow || 0);
+  if (glow > 0) {
+    ctx.globalCompositeOperation = 'lighter';
+    const X = x => W / 2 + (x - cam.x) * sc, Y = y => H / 2 + (y - cam.y) * sc;
+    for (const p of particles) {
+      if (p.type !== 'flash' && p.type !== 'fire' && p.type !== 'spark') continue;
+      const t = p.life / p.max, rr = (p.type === 'spark' ? 18 : p.size * (p.type === 'flash' ? 5 : 3)) * sc;
+      const x = X(p.x), y = Y(p.y);
+      if (x < -rr || y < -rr || x > W + rr || y > H + rr) continue;
+      const a = glow * t * (p.type === 'flash' ? 0.55 : p.type === 'fire' ? 0.22 : 0.3);
+      const g = ctx.createRadialGradient(x, y, 0, x, y, rr);
+      g.addColorStop(0, `rgba(255,200,120,${a})`); g.addColorStop(1, 'rgba(255,140,60,0)');
+      ctx.fillStyle = g; ctx.fillRect(x - rr, y - rr, rr * 2, rr * 2);
+    }
+    for (const b of vBullets) {                 // tracers
+      const x = X(b.x), y = Y(b.y), rr = 14 * sc;
+      if (x < -rr || y < -rr || x > W + rr || y > H + rr) continue;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, rr);
+      g.addColorStop(0, `rgba(255,210,150,${0.45 * glow})`); g.addColorStop(1, 'rgba(255,160,80,0)');
+      ctx.fillStyle = g; ctx.fillRect(x - rr, y - rr, rr * 2, rr * 2);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  drawPrecip(Wt.precip);
+  ctx.restore();
+}
+// lightning: strikes at random intervals (each player's own sky); returns how bright the sky is now, 0..1. A
+// strike is a quick double flicker; its thunder follows a second or few later, nearer strikes sooner and louder.
+const storm = { next: 0, t: -9, k: 1 };
+function lightningNow(Wt) {
+  const L = Wt.lightning;
+  if (!L) { storm.next = 0; return 0; }
+  if (!storm.next) storm.next = now + rand(L.every[0], L.every[1]) * 0.5;
+  if (now >= storm.next) {
+    storm.t = now; storm.k = rand(0.6, 1); storm.next = now + rand(L.every[0], L.every[1]);
+    const delay = rand(0.6, 3.5) * (1.3 - storm.k);
+    setTimeout(() => Sound.thunder(storm.k), delay * 1000);
+  }
+  const a = now - storm.t;
+  if (a > 0.45) return 0;
+  const flick = a < 0.07 ? 1 : a < 0.13 ? 0.25 : a < 0.2 ? 0.85 : Math.max(0, 1 - (a - 0.2) / 0.25) * 0.6;
+  return L.flash * storm.k * flick;
+}
+// '#rrggbb' colours a and b mixed, f of the way to b
+function mixHex(a, b, f) {
+  const p = h => { const n = parseInt(h.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; }, A = p(a), B = p(b);
+  return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * f).toString(16).padStart(2, '0')).join('');
+}
+// '#rrggbb' -> rgba with alpha a
+function hexA(h, a) { const n = parseInt(h.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; }
+// rain streaks / snowflakes in screen space; they shift as the camera moves, so the ground slides under them
+function drawPrecip(pr) {
+  if (!pr || !SET.weatherFx) { precip.drops.length = 0; precip.kind = ''; return; }
+  const fx = FX_DETAIL[SET.effectsDetail] || FX_DETAIL.high;
+  const n = Math.round(pr.n * fx.keep * (W * H) / (1600 * 900));
+  if (precip.kind !== pr.kind) { precip.drops.length = 0; precip.kind = pr.kind; }
+  const sc = cam.scale, dxc = (cam.x - precip.camX) * sc, dyc = (cam.y - precip.camY) * sc;
+  precip.camX = cam.x; precip.camY = cam.y;
+  const shift = Math.hypot(dxc, dyc) < 300;          // a big camera jump (deploying): just let them be
+  while (precip.drops.length < n) precip.drops.push({ x: Math.random() * W, y: Math.random() * H, z: rand(0.6, 1.2), ph: rand(0, TAU) });
+  if (precip.drops.length > n) precip.drops.length = n;
+  const sa = Math.sin(pr.angle), ca = Math.cos(pr.angle), dt = Math.min(0.05, frameDt || 0.016);
+  ctx.strokeStyle = pr.color; ctx.fillStyle = pr.color; ctx.lineCap = 'round';
+  ctx.lineWidth = 0.9;
+  if (pr.kind === 'rain') ctx.beginPath();
+  for (const d of precip.drops) {
+    const sp = pr.speed * d.z;
+    d.x += sa * sp * dt - (shift ? dxc : 0); d.y += ca * sp * dt - (shift ? dyc : 0);
+    if (pr.kind === 'snow') d.x += Math.sin(now * 1.3 + d.ph) * 18 * dt;
+    if (d.y > H + 20) { d.y -= H + 40; d.x = Math.random() * W; }
+    if (d.y < -20) d.y += H + 40;
+    if (d.x > W + 20) d.x -= W + 40; else if (d.x < -20) d.x += W + 40;
+    if (pr.kind === 'rain') { const L = pr.len * d.z; ctx.moveTo(d.x, d.y); ctx.lineTo(d.x - sa * L, d.y - ca * L); }
+    else { ctx.globalAlpha = 0.5 + 0.5 * (d.z - 0.6) / 0.6; ctx.beginPath(); ctx.arc(d.x, d.y, pr.size * d.z, 0, TAU); ctx.fill(); }
+  }
+  if (pr.kind === 'rain') ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+// HUD: this battle's conditions, small, under the logistics ring
+// HUD: this battle's conditions as symbols (time of day, then the weather if it isn't clear), under the logistics ring
+function drawCondLabel(y) {
+  const [T, Wt] = condParts();
+  let x = 26;
+  for (const ic of [T.icon, Wt.icon]) if (ic) { drawCondIcon(ic, x, y + 4, 9); x += 26; }
+}
+// a weather/time symbol centred on (x, y), about 2s across, in the HUD's cream on a dark outline
+function drawCondIcon(ic, x, y, s) {
+  const c = ctx, col = '#e2d7aa';   // every symbol in the HUD's cream
+  c.save(); c.lineCap = 'round'; c.lineJoin = 'round';
+  c.shadowColor = 'rgba(0,0,0,0.7)'; c.shadowBlur = 3;
+  const sun = (cx, cy, r, rays) => {
+    c.fillStyle = col; c.beginPath(); c.arc(cx, cy, r, 0, TAU); c.fill();
+    c.strokeStyle = col; c.lineWidth = 1.4; c.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = i / 8 * TAU;
+      if (rays === 'up' && Math.sin(a) > 0.1) continue;
+      c.moveTo(cx + Math.cos(a) * r * 1.45, cy + Math.sin(a) * r * 1.45); c.lineTo(cx + Math.cos(a) * r * 1.9, cy + Math.sin(a) * r * 1.9);
+    }
+    c.stroke();
+  };
+  const cloud = (cx, cy, k, col) => {
+    c.fillStyle = col; c.beginPath();
+    c.arc(cx - s * 0.45 * k, cy + s * 0.1 * k, s * 0.42 * k, 0, TAU);
+    c.arc(cx + s * 0.05 * k, cy - s * 0.2 * k, s * 0.55 * k, 0, TAU);
+    c.arc(cx + s * 0.55 * k, cy + s * 0.12 * k, s * 0.4 * k, 0, TAU);
+    c.rect(cx - s * 0.45 * k, cy + s * 0.1 * k, s * k, s * 0.42 * k); c.fill();
+  };
+  if (ic === 'sun') sun(x, y, s * 0.5);
+  else if (ic === 'sunrise' || ic === 'sunset') {
+    c.save(); c.beginPath(); c.rect(x - s * 1.2, y - s * 1.3, s * 2.4, s * 1.3); c.clip();
+    sun(x, y + s * 0.25, s * 0.5, 'up'); c.restore();
+    c.strokeStyle = col; c.lineWidth = 1.4; c.beginPath(); c.moveTo(x - s, y + s * 0.25); c.lineTo(x + s, y + s * 0.25); c.stroke();
+    const up = ic === 'sunrise', ay = y + s * 0.85;   // arrow under the horizon: up for dawn, down for dusk
+    c.beginPath(); c.moveTo(x, ay + (up ? 0.3 : -0.3) * s); c.lineTo(x, ay - (up ? 0.3 : -0.3) * s); c.stroke();
+    c.beginPath(); c.moveTo(x - s * 0.25, ay + (up ? -0.05 : 0.05) * s); c.lineTo(x, ay - (up ? 0.3 : -0.3) * s); c.lineTo(x + s * 0.25, ay + (up ? -0.05 : 0.05) * s); c.stroke();
+  } else if (ic === 'moon') {
+    // crescent: the moon's disc less a second disc set up and to the right (cut where the two circles meet)
+    const R = s * 0.75, r = s * 0.62, ox = s * 0.4, oy = -s * 0.3, d = Math.hypot(ox, oy);
+    const k = (R * R - r * r + d * d) / (2 * d), h = Math.sqrt(R * R - k * k), ux = ox / d, uy = oy / d;
+    const p1 = [k * ux - h * uy, k * uy + h * ux], p2 = [k * ux + h * uy, k * uy - h * ux];
+    c.fillStyle = col; c.beginPath();
+    c.arc(x, y, R, Math.atan2(p1[1], p1[0]), Math.atan2(p2[1], p2[0]), false);
+    c.arc(x + ox, y + oy, r, Math.atan2(p2[1] - oy, p2[0] - ox), Math.atan2(p1[1] - oy, p1[0] - ox), true);
+    c.fill();
+  } else if (ic === 'cloud') cloud(x, y, 1, col);
+  else if (ic === 'rain' || ic === 'storm') {
+    cloud(x, y - s * 0.3, 0.95, col);
+    if (ic === 'storm') {
+      c.fillStyle = col; c.strokeStyle = 'rgba(0,0,0,0.75)'; c.lineWidth = 1.2; c.beginPath();
+      c.moveTo(x + s * 0.05, y + s * 0.15); c.lineTo(x - s * 0.3, y + s * 0.7); c.lineTo(x - s * 0.02, y + s * 0.7);
+      c.lineTo(x - s * 0.2, y + s * 1.2); c.lineTo(x + s * 0.35, y + s * 0.55); c.lineTo(x + s * 0.06, y + s * 0.55); c.lineTo(x + s * 0.3, y + s * 0.15);
+      c.closePath(); c.stroke(); c.fill();
+    }
+    c.strokeStyle = col; c.lineWidth = 1.3; c.beginPath();
+    for (const dx of ic === 'storm' ? [-0.65, 0.65] : [-0.5, 0, 0.5]) { c.moveTo(x + dx * s, y + s * 0.35); c.lineTo(x + dx * s - s * 0.15, y + s * 0.85); }
+    c.stroke();
+  } else if (ic === 'fog') {
+    c.strokeStyle = col; c.lineWidth = 1.6; c.beginPath();
+    [[-0.5, -0.9, 0.7], [0, -0.6, 0.9], [0.5, -0.9, 0.5]].forEach(([dy, a, b]) => { c.moveTo(x + a * s, y + dy * s); c.lineTo(x + b * s, y + dy * s); });
+    c.stroke();
+  } else if (ic === 'snow') {
+    c.strokeStyle = col; c.lineWidth = 1.4; c.beginPath();
+    for (let i = 0; i < 3; i++) { const a = i / 3 * Math.PI + Math.PI / 2; c.moveTo(x + Math.cos(a) * s * 0.85, y + Math.sin(a) * s * 0.85); c.lineTo(x - Math.cos(a) * s * 0.85, y - Math.sin(a) * s * 0.85); }
+    c.stroke();
+  }
+  c.restore();
 }
 // ---- battle intro: "Die Schlacht beginnt!" / "Бой начинается!" with the side's emblem ----
 const INTRO_LEN = 4.6;
@@ -2563,17 +2786,7 @@ function drawPoints() {
     const [cr, cg, cb] = hexRgb(col);
     c.fillStyle = `rgba(${cr},${cg},${cb},${active ? 0.16 : 0.06})`;
     c.beginPath(); c.arc(p.x, p.y, p.r, 0, TAU); c.fill();
-    // dashed perimeter (marching while contested); locked points get a faint solid ring and a padlock
-    c.strokeStyle = contested ? `rgba(230,80,50,${0.55 + 0.35 * Math.sin(now * 8)})` : `rgba(${cr},${cg},${cb},${active ? 0.85 : 0.35})`;
-    c.lineWidth = active ? 5 : 3; c.setLineDash(active ? [26, 16] : []); c.lineDashOffset = contested ? -now * 60 : 0;
-    c.beginPath(); c.arc(p.x, p.y, p.r, 0, TAU); c.stroke();
-    if (!active) drawLock(c, p.x, p.y - p.r * 0.55, 26, `rgba(${cr * 0.4 | 0},${cg * 0.4 | 0},${cb * 0.4 | 0},0.4)`);
-    c.setLineDash([]); c.lineDashOffset = 0;
-    // capture progress arc, drawn in the colour of whoever the needle leans toward
-    if (Math.abs(prog) > 0.01 && Math.abs(prog) < 0.999) {
-      c.strokeStyle = ptColor(prog > 0 ? 'axis' : 'allies'); c.lineWidth = 12;
-      c.beginPath(); c.arc(p.x, p.y, p.r - 14, -Math.PI / 2, -Math.PI / 2 + TAU * Math.abs(prog)); c.stroke();
-    }
+    if (!condDark()) drawPointRing(p, i);   // otherwise drawn over the weather, with the other world UI
     // letter + name painted on the ground
     c.textAlign = 'center'; c.textBaseline = 'middle';
     c.fillStyle = `rgba(${cr * 0.35 | 0},${cg * 0.35 | 0},${cb * 0.35 | 0},0.28)`;
@@ -2591,6 +2804,22 @@ function drawPoints() {
     for (let k = 6; k >= 0; k--) c.lineTo(fx + k * 9, fy - 12 + Math.sin(now * 5 + k * 0.9) * 3 * k / 6);
     c.closePath(); c.fill(); c.stroke();
   });
+}
+
+// a capture point's dashed perimeter (marching while contested; locked points get a faint solid ring and a padlock)
+// and its capture progress arc, in the colour of whoever the needle leans toward
+function drawPointRing(p, i) {
+  const c = ctx, [prog, ow, contested, active] = cps[i] || [0, 0, 0, 0];
+  const [cr, cg, cb] = hexRgb(ptColor(OWNER[ow]));
+  c.strokeStyle = contested ? `rgba(230,80,50,${0.55 + 0.35 * Math.sin(now * 8)})` : `rgba(${cr},${cg},${cb},${active ? 0.85 : 0.35})`;
+  c.lineWidth = active ? 5 : 3; c.setLineDash(active ? [26, 16] : []); c.lineDashOffset = contested ? -now * 60 : 0;
+  c.beginPath(); c.arc(p.x, p.y, p.r, 0, TAU); c.stroke();
+  if (!active) drawLock(c, p.x, p.y - p.r * 0.55, 26, `rgba(${cr * 0.4 | 0},${cg * 0.4 | 0},${cb * 0.4 | 0},0.4)`);
+  c.setLineDash([]); c.lineDashOffset = 0;
+  if (Math.abs(prog) > 0.01 && Math.abs(prog) < 0.999) {
+    c.strokeStyle = ptColor(prog > 0 ? 'axis' : 'allies'); c.lineWidth = 12;
+    c.beginPath(); c.arc(p.x, p.y, p.r - 14, -Math.PI / 2, -Math.PI / 2 + TAU * Math.abs(prog)); c.stroke();
+  }
 }
 
 function drawMarks() {
@@ -2802,9 +3031,12 @@ function drawObstacle(o) {
 // your own shell or rocket: an extra cyan streak, longer than any side's tracer, so you can follow it
 // tracer length, never longer than the round has travelled (so it grows out of the muzzle)
 const trailLen = (b, len) => Math.min(len, b.trav === undefined ? len : b.trav);
-function drawOwnTracer(b, len, w) {
+// When the time of day or weather darkens the ground, the streak waits for renderWorldUI and is drawn over it.
+const ownTracers = [];
+function drawOwnTracer(b, len, w, late) {
   len = trailLen(b, len);
   if (len < 1) return;
+  if (!late && condDark()) { ownTracers.push([b, len, w]); return; }
   const ca = Math.cos(b.a), sa = Math.sin(b.a), tx = b.x - ca * len, ty = b.y - sa * len;
   const g = ctx.createLinearGradient(tx, ty, b.x, b.y);
   g.addColorStop(0, 'rgba(120,230,255,0)'); g.addColorStop(1, 'rgba(170,242,255,0.95)');
@@ -2825,14 +3057,23 @@ function drawBullet(b) {
     return;
   }
   if (b.kind === 'mg') {
-    // tracer streak: glowing line trailing behind the round
-    const len = trailLen(b, 26 + b.r * 4), ca = Math.cos(b.a), sa = Math.sin(b.a);
+    // MG tracers are always smaller than any shell's (the smallest shell trail is ~97 px long, its glow ~8 px wide).
+    // Heavy MG (12.7mm; the server sends its rounds bigger): longer and thicker than a rifle-calibre one, with a
+    // white-hot core and a small bright slug at its head. Rifle-calibre: a short, thin streak.
+    const ca = Math.cos(b.a), sa = Math.sin(b.a), heavy = b.r >= 4, al = b.team === 'allies';
+    const len = trailLen(b, heavy ? 42 : 24);
     if (len < 1) return;
     ctx.lineCap = 'round';
-    ctx.strokeStyle = b.team === 'allies' ? 'rgba(255,90,60,0.35)' : 'rgba(255,200,90,0.35)'; ctx.lineWidth = b.r * 2.6;
+    ctx.strokeStyle = al ? 'rgba(255,80,50,0.32)' : 'rgba(255,195,80,0.32)'; ctx.lineWidth = heavy ? 5 : 3.2;
     ctx.beginPath(); ctx.moveTo(b.x - ca * len, b.y - sa * len); ctx.lineTo(b.x, b.y); ctx.stroke();
-    ctx.strokeStyle = b.team === 'allies' ? '#ffb09a' : '#fff0b8'; ctx.lineWidth = Math.max(1.5, b.r * 0.9);
-    ctx.beginPath(); ctx.moveTo(b.x - ca * len * 0.7, b.y - sa * len * 0.7); ctx.lineTo(b.x, b.y); ctx.stroke();
+    ctx.strokeStyle = al ? '#ffa48a' : '#ffe6a0'; ctx.lineWidth = heavy ? 2 : 1.2;
+    ctx.beginPath(); ctx.moveTo(b.x - ca * len * (heavy ? 0.85 : 0.7), b.y - sa * len * (heavy ? 0.85 : 0.7)); ctx.lineTo(b.x, b.y); ctx.stroke();
+    if (heavy) {
+      ctx.strokeStyle = '#fffaf0'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(b.x - ca * len * 0.45, b.y - sa * len * 0.45); ctx.lineTo(b.x, b.y); ctx.stroke();
+      ctx.fillStyle = '#fffdf4';
+      ctx.beginPath(); ctx.ellipse(b.x + ca * 0.6, b.y + sa * 0.6, 2.4, 1.1, b.a, 0, TAU); ctx.fill();
+    }
     ctx.lineCap = 'butt';
     return;
   }
@@ -3009,12 +3250,15 @@ function render() {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   ctx.fillStyle = '#857d52';
   ctx.fillRect(0, 0, W, H);
-  ctx.setTransform(DPR * sc, 0, 0, DPR * sc, DPR * (W / 2 - cam.x * sc + shx), DPR * (H / 2 - cam.y * sc + shy));
+  const worldT = [DPR * sc, 0, 0, DPR * sc, DPR * (W / 2 - cam.x * sc + shx), DPR * (H / 2 - cam.y * sc + shy)];
+  ctx.setTransform(...worldT);
   view = { x0: cam.x - W / 2 / sc, x1: cam.x + W / 2 / sc, y0: cam.y - H / 2 / sc, y1: cam.y + H / 2 / sc };
   // battle map: fully drawn when zoomed out, fading away as the camera swoops in on a point
   const mapA = state === 'dead' && dmap.open ? clamp((0.5 - sc) / 0.2, 0, 1) : 0;
   if (mapA < 1) renderWorld();
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  drawConditions(1 - mapA);   // time of day and weather over the world, under the HUD
+  if (mapA < 1) { ctx.setTransform(...worldT); renderWorldUI(); ctx.setTransform(DPR, 0, 0, DPR, 0, 0); }
   if (mapA > 0) drawDeployMap(mapA);
   if (state === 'dead' && dmap.open && dmap.stage === 'pick') drawDeployButton();
   if (view2.sight && state === 'play') drawSightOverlay();
@@ -3040,9 +3284,22 @@ function renderWorld() {
   drawTrees();
   drawCanopy();
   drawParticles('top');
+}
+// world-space UI, drawn over the time of day and weather so it always reads the same: zone rings (when the
+// conditions darken the ground), your own shells' cyan streak, the x-ray, nametags and health bars, floating text
+function renderWorldUI() {
+  for (const [b, len, w] of ownTracers) drawOwnTracer(b, len, w, true);
+  ownTracers.length = 0;
+  if (condDark()) CAP_POINTS.forEach((p, i) => { if (inView(p.x, p.y, p.r + 120)) drawPointRing(p, i); });
   xrayA = clamp(xrayA + ((armorView && state === 'play' && !escOpen()) ? 1 : -1) * 0.12, 0, 1);   // ~150 ms in, ~150 ms out
   if (xrayA > 0 && you && state === 'play') drawArmorXray();
-  for (const t of vTanks) if (inView(t.x, t.y, t.r * 4)) drawLabels(t);
+  // enemies' labels fade with them into the dark beyond your sight, so a health bar can't give one away
+  for (const t of vTanks) {
+    if (!inView(t.x, t.y, t.r * 4)) continue;
+    ctx.globalAlpha = you && t.team !== you.team ? condVisibility(t.x, t.y) : 1;
+    if (ctx.globalAlpha > 0.02) drawLabels(t);
+  }
+  ctx.globalAlpha = 1;
 
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
   for (const tx of SET.floatText ? texts : []) {
@@ -3521,6 +3778,7 @@ function drawHUD() {
     hudText(`${pm} ms`, ox, 18, 12, pc, 'left', 400);
     if (SET.fps) hudText(`${Math.round(fpsAvg)} fps`, ox + ctx.measureText(`${pm} ms`).width + 10, 18, 12, '#e8e0c0', 'left', 400);
   }
+  if (connected && state !== 'menu') drawCondLabel(84);   // time of day and weather, under the logistics ring
   // logistics load, top left under the connection line: a hollow ring filling clockwise from 12 o'clock
   if (connected && state !== 'menu' && !Z.RANGE) {
     const load = logiLoad(), f = clamp(load / logiLimit(), 0, 1), x = 30, y = 52, R = 14, col = logiColor(f);
@@ -4687,7 +4945,7 @@ const partsRack = (() => {
 const mgRack = document.createElement('div');
 mgRack.className = 'mgrack';
 ammoBar.appendChild(mgRack);
-const MG_POS_SHORT = p => ({ bow: 'BOW', roof: 'ROOF', 'rear turret': 'REAR', 'left MG turret': 'L TUR', 'right MG turret': 'R TUR' }[p] || p.toUpperCase());
+const MG_POS_SHORT = p => ({ coax: 'COAX', bow: 'BOW', roof: 'ROOF', 'rear turret': 'REAR', 'left MG turret': 'L TUR', 'right MG turret': 'R TUR' }[p] || p.toUpperCase());
 let mgCls = null, mgSig = '';
 function updateMgRack(cls) {
   if (cls.id !== mgCls) {
@@ -5313,6 +5571,8 @@ function frame(ms) {
   sendInput(dt);
   updateUI(dt);
   updateEngine(dt);
+  frameDt = dt;
+  Sound.rain(state === 'menu' ? 0 : condParts()[1].sound === 'storm' ? 1.4 : condParts()[1].sound === 'rain' ? 1 : 0);
   render();
   requestAnimationFrame(frame);
 }

@@ -1,0 +1,66 @@
+/* ZITADELLE — time of day and weather. Data plus the one rule that picks a battle's conditions; loaded by the
+   server (which picks them and shrinks bots' sight) and the client (which draws them).
+
+   TIMES and WEATHER entries:
+     name     its name (the settings and tooltips)
+     icon     the symbol the HUD shows for it: 'sun' | 'sunrise' | 'sunset' | 'moon' | 'cloud' | 'rain' | 'storm' |
+              'fog' | 'snow' (none: no symbol)
+     weight   how often it comes up when nothing else says (0 = never by default)
+     sight    multiplies how far you and the bots can see (bots spot at 900 x fov x sight; the client veils
+              the world beyond the same distance). The time's and the weather's multiply together.
+     light    the whole scene is multiplied by this colour (white = unchanged): dark blue for night, warm for dusk
+     haze     a thin colour laid over everything (rgba), e.g. fog's milky white
+     veil     colour that fills the world beyond your sight distance, and veilA its strongest opacity. When both
+              time and weather have one, the stronger veilA wins (with its colour).
+     glow     how much muzzle flashes, fires, explosions and tracers light up their surroundings (the time's or
+              the weather's, whichever is stronger: a flash cuts through rain and fog even by day)
+     precip   (weather) { kind: 'rain' | 'snow', n: drops on a 1600x900 screen, speed: px/s, angle: radians from
+              straight down, len: streak length px (rain), size: flake radius px (snow), color }
+     sound    (weather) 'rain': a soft rain hiss; 'storm': a heavier one
+     lightning (weather) { every: [min, max] seconds between strikes, flash: brightness 0..1 }: the sky lights up
+              (and pulls the veil back for a moment), then thunder rolls in. Drawn by each player's own client.
+
+   A front (shared/fronts.js) or a map can set conditions: { time: { id: weight }, weather: { id: weight } } to
+   change the odds; any id it leaves out keeps its default weight, and 0 rules one out (snow is 0 everywhere unless
+   a map in winter turns it on). The test range is always clear day. */
+(function (root) {
+'use strict';
+
+const TIMES = {
+  day:   { name: 'Day',   icon: 'sun',     weight: 6,   sight: 1,    light: '#ffffff', glow: 0 },
+  dawn:  { name: 'Dawn',  icon: 'sunrise', weight: 1,   sight: 0.8,  light: '#d8c4c8', haze: 'rgba(255,190,150,0.10)', veil: '#2a2438', veilA: 0.45, glow: 0.35 },
+  dusk:  { name: 'Dusk',  icon: 'sunset',  weight: 1.5, sight: 0.75, light: '#e6b088', haze: 'rgba(255,120,50,0.10)',  veil: '#2c1c24', veilA: 0.5,  glow: 0.5 },
+  night: { name: 'Night', icon: 'moon',    weight: 1,   sight: 0.5,  light: '#46557f', haze: 'rgba(40,60,120,0.08)',   veil: '#04060d', veilA: 0.82, glow: 1 },
+};
+
+const WEATHER = {
+  clear:    { name: 'Clear',    weight: 5, sight: 1 },
+  overcast: { name: 'Overcast', icon: 'cloud', weight: 3, sight: 0.95, light: '#c9ccd0', glow: 0.15 },
+  rain:     { name: 'Rain',     icon: 'rain',  weight: 2, sight: 0.8,  light: '#a3abb4', haze: 'rgba(120,130,145,0.10)', veil: '#3c4249', veilA: 0.4, glow: 0.45,
+              precip: { kind: 'rain', n: 140, speed: 1100, angle: 0.22, len: 14, color: 'rgba(205,215,230,0.2)' }, sound: 'rain' },
+  storm:    { name: 'Storm',    icon: 'storm', weight: 1, sight: 0.65, light: '#7c8692', haze: 'rgba(80,92,108,0.14)',  veil: '#22272e', veilA: 0.6, glow: 0.75,
+              precip: { kind: 'rain', n: 230, speed: 1500, angle: 0.38, len: 20, color: 'rgba(200,212,230,0.24)' }, sound: 'storm',
+              lightning: { every: [5, 16], flash: 0.6 } },
+  fog:      { name: 'Fog',      icon: 'fog',   weight: 1, sight: 0.55, light: '#d6dad8', haze: 'rgba(215,220,216,0.22)', veil: '#c6cbc6', veilA: 0.9, glow: 0.3 },
+  snow:     { name: 'Snow',     icon: 'snow',  weight: 0, sight: 0.75, light: '#e4e9f0', haze: 'rgba(235,240,248,0.12)', veil: '#dde3ea', veilA: 0.55, glow: 0.3,
+              precip: { kind: 'snow', n: 180, speed: 70, angle: 0.3, size: 1.8, color: 'rgba(250,252,255,0.85)' } },
+};
+
+// weighted pick from a table, with overrides { id: weight }; rnd: () => 0..1
+function pickFrom(table, over, rnd) {
+  const ids = Object.keys(table), w = ids.map(id => Math.max(0, (over && over[id] !== undefined ? over[id] : table[id].weight) || 0));
+  let r = rnd() * w.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < ids.length; i++) if ((r -= w[i]) < 0) return ids[i];
+  return ids[0];
+}
+// a battle's conditions: { t: time id, w: weather id }. over: the front's / map's conditions (the map's win)
+function pickConditions(over = {}, rnd = Math.random) {
+  return { t: pickFrom(TIMES, over.time, rnd), w: pickFrom(WEATHER, over.weather, rnd) };
+}
+// how far vehicles can see under these conditions, as a multiplier
+const sightOf = c => ((TIMES[c && c.t] || TIMES.day).sight) * ((WEATHER[c && c.w] || WEATHER.clear).sight);
+
+const api = { TIMES, WEATHER, pickConditions, sightOf };
+if (typeof module !== 'undefined' && module.exports) module.exports = api;
+else root.ZCOND = api;
+})(typeof self !== 'undefined' ? self : this);
