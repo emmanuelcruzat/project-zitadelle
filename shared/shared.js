@@ -145,7 +145,12 @@ const RESERVES = {
 // ---------- realism tuning ----------
 const RELOAD_MULT = { shell: 6, mg: 1.4, rocket: 2.2 };   // relative to the old arcade timings (main guns doubled: 75mm 3 s, 88mm ~4 s)
 const DMG_MULT = { shell: 2.1, mg: 1, rocket: 1.6 };
-const TRAVERSE_MULT = 0.6;         // turret / casemate traverse speed
+const TRAVERSE_MULT = 2.5;         // scales every vehicle's turret / casemate traverse (armor.js, degrees/s); 1 = historical, 10 ~ the old pace
+// world units per second for each km/h of a vehicle's top speed (armor.js kph): 50 km/h = 150 units/s. A fixed
+// conversion: tune with SPEED_MULT instead
+const SPEED_PER_KPH = 3;
+const SPEED_MULT = 1.2;            // scales every vehicle's top speed (armor.js kph); 1 = historical, 1.2 ~ the old pace
+const HULL_TRAVERSE_MULT = 1.25;   // scales every vehicle's hull turning rate (armor.js hullTraverse, degrees/s); 1 = historical, 2.5 ~ the old pace
 const CASEMATE_ARC = 0.2;          // casemate gun traverse either side of the hull (rad, ~11°)
 
 // world-space size of a client's screen
@@ -642,7 +647,7 @@ const Z = {
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES,
   MAP, MAP_ID, MAP_BUILT, GOALS, NPT, STREETS, PARKS, RIVER, WATER, OPEN_LINES, FORESTS, WOODS, MAP_SIG,
   ATTACKER, DEFENDER, CAP_R, CAP_POINTS, O_IDX, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, HOLD, RANGE, TICKETS, TICKET_DRAIN, CATS, RESERVES,
-  RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, CASEMATE_ARC, STEER_INFO, mgSummary, ROLES, RANKS, RANK_SCORE, rankForScore, FACTIONS,
+  RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, HULL_TRAVERSE_MULT, SPEED_PER_KPH, SPEED_MULT, CASEMATE_ARC, STEER_INFO, mgSummary, ROLES, RANKS, RANK_SCORE, rankForScore, FACTIONS,
   SIDES, sideOf, SIDE_NATIONS, LINE_NATIONS, nationsAt, sideName, leadNation, classOk, startClass,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = Z;

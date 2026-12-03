@@ -6,11 +6,13 @@ const {
   WORLD, CENTER, REARS, TEAM_SIZE, enemyOf, viewSize, bldCollide, bldHit, bldLine,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, TEAM_IDS, KINDS,
   RANKS, rankForScore, ATTACKER, DEFENDER, CAP_R, CAP_POINTS, GOALS, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, HOLD, RANGE, TICKETS, TICKET_DRAIN, CATS, RESERVES,
-  RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, CASEMATE_ARC, WATER, OPEN_LINES, WOODS,
+  RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, HULL_TRAVERSE_MULT, SPEED_PER_KPH, SPEED_MULT, CASEMATE_ARC, WATER, OPEN_LINES, WOODS,
   SIDE_NATIONS, LINE_NATIONS, nationsAt, sideName, classOk, startClass,
 } = Z;
 // armour / penetration data lives in its own file, keyed by vehicle id
 const ARMOR = require('../shared/armor.js');
+// ribbons and medals: what they are and how medals are graded (stats are counted here)
+const AWARDS = require('../shared/awards.js');
 // Armour model. A round that reaches a hull face either:
 //   ricochets   impact more than RICOCHET_DEG from the plate's normal (unless it overmatches) -> no damage,
 //               it skips off and keeps flying
@@ -55,6 +57,9 @@ const SCORE = { assist: 50, damage: 60, capture: 150, neutral: 50, raid: 50, def
 // a kill is worth more the bigger the vehicle destroyed (by reserve category, see CATS)
 const KILL_SCORE = { lt: 70, mt: 100, ht: 150, td: 100, htd: 150 };
 const killScore = c => (CATS[c.cat] && KILL_SCORE[CATS[c.cat].key]) || 100;
+// destroying a component earns this ribbon
+const PART_RIBBON = { tracks: 'track', engine: 'crit', fuel: 'fire', ammo: 'ammo' };
+const SPOT_RIBBON_R = 160, SPOT_RIBBON_EVERY = 15;   // a mark this close to an enemy, at most once per enemy this often
 const ASSIST_SHARE = 0.15, ASSIST_WINDOW = 30, DAMAGE_STEP = 0.1;
 
 function createGame(opts = {}) {
@@ -109,6 +114,7 @@ function createGame(opts = {}) {
   // points the attacker has taken this battle (each earns CAP_BONUS once), and whether it's sudden death
   const taken = new Set();
   let suddenDeath = false;
+  let firstKill = false;      // someone has made this battle's first kill (First Blood)
   // capture and hold: each side's tickets
   const tickets = { axis: TICKETS, allies: TICKETS };
   // the next battle's map, { id, name }: chosen when a battle ends (opts.pickNext), so the break can announce it.
@@ -174,7 +180,7 @@ function createGame(opts = {}) {
       this.client = client || null; this.isBot = !client;
       this.input = { th: 0, rot: 0, ax: 0, ay: 0, fire: false, mg: false };
       this.clsId = startClass(team, null);
-      this.score = 0; this.kills = 0; this.deaths = 0;
+      this.resetStats();
       this.reset();
     }
     reset(spawn) {
@@ -190,6 +196,31 @@ function createGame(opts = {}) {
       this.lastHit = -99; this.ai = null;
       this.resetParts();
       this.dmgBy = new Map();   // enemy tank -> { amt: damage dealt this life, pend: not yet paid out, t: last hit }
+      this.lifeKills = 0;
+    }
+    // ---- ribbons and medals (shared/awards.js) ----
+    // a fresh battle (or side): score, battle stats, ribbon counts and medals all start over
+    resetStats() {
+      this.score = this.kills = this.deaths = 0;
+      this.stats = {};            // stat or ribbon id -> count (AWARDS.STATS, AWARDS.RIBBONS)
+      this.medals = {};           // medal id -> class earned so far
+      this.killTimes = []; this.lifeKills = 0; this.spotSeen = new Map();
+    }
+    ribbon(id) {
+      if (!id || !AWARDS.RIBBONS[id] || phase !== 'play') return;
+      this.stats[id] = (this.stats[id] || 0) + 1;
+      if (this.client) pev(this, { e: 'rb', r: id });
+      this.checkMedals();
+    }
+    statView() { return Object.assign({}, this.stats, { score: this.score, kills: this.kills, deaths: this.deaths }); }
+    // newly earned medals (or a higher class) are announced as they come; end: also the ones only the end decides
+    checkMedals(end, topScore) {
+      if (!this.client) return;
+      const st = this.statView(), ctx = { end: !!end, topScore };
+      for (const id in AWARDS.MEDALS) {
+        const k = AWARDS.medalTier(AWARDS.MEDALS[id], st, ctx);
+        if (k > (this.medals[id] || 0)) { this.medals[id] = k; if (!end) pev(this, { e: 'md', m: id, k }); }
+      }
     }
     // spawn code: >= 0 = inside that held capture point, -1-k = rear assembly area k, null = any live rear
     placeAt(spawn) {
@@ -265,10 +296,10 @@ function createGame(opts = {}) {
       this.regen = this.maxHp * 0.012;
       this.bodyDps = 60 * c.ram;
       // Heavy, sluggish drivetrains: lower top speed, slow acceleration, slow pivot.
-      this.speed = 150 * c.speed;
+      this.speed = c.kph * SPEED_PER_KPH * SPEED_MULT;                // world units/s (armor.js kph is km/h)
       const wheeled = c.style === 'halftrack' || c.style === 'truck';
       this.accel = 1.15 * (wheeled ? 1.3 : 1) / Math.pow(c.size, 1.5);
-      this.hullTurn = (wheeled ? 1.6 : 1.3) / Math.sqrt(c.size);
+      this.hullTurn = c.hullTraverse * Math.PI / 180 * HULL_TRAVERSE_MULT;   // rad/s (armor.js hullTraverse is degrees/s)
       this.reloadT = 0.5;
       this.bSpd = 620;
       this.bDmg = 13;
@@ -414,7 +445,7 @@ function createGame(opts = {}) {
       // Hull-relative controls: A/D steer the hull, W/S throttle along it. No sideways movement.
       const th = inp.th, rot = inp.rot;
       const aimA = Math.atan2(inp.ay - this.y, inp.ax - this.x);
-      const trav = c.traverse * TRAVERSE_MULT * dt;
+      const trav = c.traverse * Math.PI / 180 * TRAVERSE_MULT * dt;   // traverse is in degrees/s (armor.js)
       const fwd0 = this.vx * Math.cos(this.hullA) + this.vy * Math.sin(this.hullA);
       const sf = clamp(fwd0 / this.speed, -1, 1);                   // signed speed fraction
       let turn;
@@ -527,19 +558,29 @@ function createGame(opts = {}) {
       kn = src.name; kt = src.team; kc = src.cls.name;
       if (src.team !== t.team) {
         src.award('Armor Destroyed', killScore(t.cls)); src.kills++;
+        // battle stats for medals: heavies (and a light tank getting one), kills close together, kills in one
+        // life, the battle's first kill
+        const catOf = k => CATS[k.cls.cat] && CATS[k.cls.cat].key, st = src.stats;
+        if (/^ht/.test(catOf(t) || '')) { st.heavy = (st.heavy || 0) + 1; if (catOf(src) === 'lt') st.giant = (st.giant || 0) + 1; }
+        if (!firstKill && phase === 'play') { firstKill = true; st.first = 1; }
+        src.killTimes = src.killTimes.filter(k => time - k <= AWARDS.MULTI_WINDOW); src.killTimes.push(time);
+        st.multi = Math.max(st.multi || 0, src.killTimes.length);
+        st.streak = Math.max(st.streak || 0, ++src.lifeKills);
+        src.ribbon('kill');
         // where the killer is: inside a point the enemy holds (raiding) or one its own side holds (defending)
         const at = points.find(p => p.owner && inZone(src, p));
-        if (at && at.owner === t.team) src.award('Raiding', SCORE.raid);
-        if (at && at.owner === src.team) src.award('Defending', SCORE.defend);
+        if (at && at.owner === t.team) { src.award('Raiding', SCORE.raid); src.ribbon('raid'); }
+        if (at && at.owner === src.team) { src.award('Defending', SCORE.defend); src.ribbon('defend'); }
       }
     } else if (src && src.kind === 'ob') {
       kn = src.type === 'bunker' ? 'Pillbox' : 'Fuel drum';
     }
     // everyone else who did real damage recently gets an assist
     for (const [a, d] of t.dmgBy) {
-      if (a !== src && a.team !== t.team && d.amt >= ASSIST_SHARE * t.maxHp && time - d.t <= ASSIST_WINDOW) a.award('Armor Destroyed Assist', SCORE.assist);
+      if (a !== src && a.team !== t.team && d.amt >= ASSIST_SHARE * t.maxHp && time - d.t <= ASSIST_WINDOW) { a.award('Armor Destroyed Assist', SCORE.assist); a.ribbon('assist'); }
     }
     t.dmgBy.clear();
+    t.lifeKills = 0;
     ev({ e: 'k', kn, kt, kc, kr: src && src.kind === 'tank' ? src.rank : -1, vn: t.name, vt: t.team, vc: t.cls.name, vr: t.rank });
     if (t.client) {
       pev(t, { e: 'die', kn, kt, kc, score: t.score, kills: t.kills, deaths: t.deaths, secs: Math.floor(time - t.spawnTime),
@@ -556,8 +597,8 @@ function createGame(opts = {}) {
   // 1, 1.5, 2x for a 1, 2, 3+ strength edge; a point's capScale makes it that many times slower (O1: 2)
   const capRate = (n, p) => (1 + 0.5 * (Math.min(n, 3) - 1)) / CAP_TIME / (p.capScale || 1);
 
-  function rewardZone(p, team, n, text) {
-    for (const t of tanks) if (t.alive && t.team === team && inZone(t, p)) t.award(text, n);
+  function rewardZone(p, team, n, text, rib) {
+    for (const t of tanks) if (t.alive && t.team === team && inZone(t, p)) { t.award(text, n); t.ribbon(rib); }
   }
 
   function updatePoints(dt) {
@@ -590,14 +631,14 @@ function createGame(opts = {}) {
         const by = enemyOf(p.owner);
         p.owner = null;
         ev({ e: 'cp', i: p.i, t: by, n: 1 });
-        rewardZone(p, by, SCORE.neutral, 'Point Neutralized');
+        rewardZone(p, by, SCORE.neutral, 'Point Neutralized', 'neutral');
         if (!p.line && by === ATTACKER) cutOff(p);
         updateAccess();
       }
       if (!p.owner && Math.abs(p.prog) >= 1) {
         p.owner = p.prog > 0 ? 'axis' : 'allies';
         ev({ e: 'cp', i: p.i, t: p.owner, n: 0 });
-        rewardZone(p, p.owner, SCORE.capture, 'Point Captured');
+        rewardZone(p, p.owner, SCORE.capture, 'Point Captured', 'capture');
         // the defender reaching an attack line's start point defeats that line
         if (p.line && p.k === 0 && p.owner === DEFENDER && !lineDead[p.line]) {
           lineDead[p.line] = true;
@@ -663,8 +704,9 @@ function createGame(opts = {}) {
       // fresh battle, fresh logistics (before the bots below redeploy)
       for (const c of clients) c.logiEnd = 0;
       for (const t of tanks) t.logiEnd = 0;
+      firstKill = false;
       for (const t of tanks) {
-        t.score = t.kills = t.deaths = 0;
+        t.resetStats();
         if (t.isBot) { if (t.alive) { t.placeAt(null); t.hp = t.maxHp; t.resetParts(); } else respawnBot(t); }
         else if (t.alive) { t.placeAt(null); t.hp = t.maxHp; t.resetParts(); }
       }
@@ -695,6 +737,15 @@ function createGame(opts = {}) {
   }
   function forceWin(w, why = 0) {
     winner = w; winWhy = why;
+    // each player's battle in ribbons and medals, for the end screen (graded before the phase changes)
+    const topScore = Math.max(0, ...tanks.filter(k => !k.dummy).map(k => k.score));
+    for (const t of tanks) {
+      if (!t.client) continue;
+      t.checkMedals(true, topScore);
+      const rb = {};
+      for (const id in AWARDS.RIBBONS) if (t.stats[id]) rb[id] = t.stats[id];
+      pev(t, { e: 'bs', rb, md: Object.entries(t.medals) });
+    }
     phase = 'end'; phaseEnd = time + ROUND_END;
     nextMap = opts.pickNext ? opts.pickNext() : null;
     ev({ e: 're', w: winner, why, nx: nextMap ? nextMap.name : '' });
@@ -1451,7 +1502,7 @@ function createGame(opts = {}) {
     const label = ARMOR.COMPONENTS[k].name.split(' ').map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
     const scorer = src && src.kind === 'tank' && src.team !== e.team ? src : null;
     if (p.hp > 0) { if (scorer) scorer.award(label + ' Damaged', SCORE.partHit); return; }
-    if (scorer) scorer.award(label + ' Destroyed', SCORE.partKill[k] || 40);
+    if (scorer) { scorer.award(label + ' Destroyed', SCORE.partKill[k] || 40); scorer.stats.parts = (scorer.stats.parts || 0) + 1; scorer.ribbon(PART_RIBBON[k]); }
     p.hp = 0; p.down = ARMOR.COMPONENTS[k].repair; p.side = v >= 0 ? 1 : -1; p.fxT = ARMOR.COMPONENTS[k].fx || 0;
     const name = ARMOR.COMPONENTS[k].name.toUpperCase() + ' DESTROYED';
     if (src && src.client) pev(src, { e: 't', x: r1(at.x), y: r1(at.y - 24), text: name, c: '#ffb347', s: 15 });
@@ -1510,6 +1561,11 @@ function createGame(opts = {}) {
           if (res.out === 'pen') e.damage(b.dmg, b.owner);
           else if (res.out === 'bounce' && NONPEN_DMG > 0 && b.kind !== 'mg') e.damage(b.dmg * NONPEN_DMG, b.owner, false, true);
           if (e.dummy && b.kind !== 'mg' && b.owner && b.owner.client) rangeReadout(b, e, hit, res, hp0);
+          // ribbons: the shooter's for how the shell landed, the target's when its armour held
+          if (b.kind !== 'mg' && b.owner && b.owner.kind === 'tank') {
+            b.owner.ribbon(res.out === 'pen' ? 'pen' : res.out === 'ric' ? 'ric' : 'bounce');
+            if (res.out !== 'pen' && !e.dummy && b.owner.team !== e.team) e.ribbon('blocked');
+          }
           // a shell bounced off a player's tank: a distinct clang for them, and a grey direction marker
           if (res.out !== 'pen' && b.kind !== 'mg' && e.client && b.owner && b.owner.x !== undefined)
             pev(e, { e: 'dh', x: r1(b.owner.x), y: r1(b.owner.y), s: 0.2, g: 1, r: res.out === 'ric' ? 1 : 0 });
@@ -1627,7 +1683,7 @@ function createGame(opts = {}) {
           if (switched) client.lockTeam = team;
           const sp = checkSpawn(t, m.sp, team);
           client.lookX = client.lookY = undefined;
-          if (switched) { t.team = team; t.score = t.kills = t.deaths = 0; }
+          if (switched) { t.team = team; t.resetStats(); }
           deploy(t, m.c, sp);
           if (switched) balanceBots();
         }
@@ -1640,7 +1696,7 @@ function createGame(opts = {}) {
         if (!t) break;
         if (phase === 'play') { pev(t, { e: 'm', text: 'You can only switch sides between battles', d: 3 }); break; }
         t.team = enemyOf(t.team); client.lockTeam = t.team;
-        t.score = t.kills = t.deaths = 0;
+        t.resetStats();
         if (t.alive) { t.clsId = validClass(m.c, t.team, null); t.reset(null); }
         balanceBots();
         pev(t, { e: 'm', text: `Now fighting for ${SIDE_NATIONS[t.team].length > 1 ? 'the ' + sideName(t.team) : sideName(t.team)}`, d: 3 });
@@ -1673,6 +1729,14 @@ function createGame(opts = {}) {
           client.lastMark = time;
           const mk = { e: 'mk', x: r1(num(m.x, 0, WORLD, t.x)), y: r1(num(m.y, 0, WORLD, t.y)), c: m.c, by: t.name };
           for (const k of tanks) if (k.client && k.team === t.team) pev(k, mk);
+          // a mark that really is on an enemy earns a ribbon (each enemy once every so often)
+          let near = null, nd = SPOT_RIBBON_R;
+          for (const k of tanks) {
+            if (!k.alive || k.team === t.team || k.dummy) continue;
+            const d = Math.hypot(k.x - mk.x, k.y - mk.y);
+            if (d < nd) { nd = d; near = k; }
+          }
+          if (near && time - (t.spotSeen.get(near.id) ?? -99) >= SPOT_RIBBON_EVERY) { t.spotSeen.set(near.id, time); t.ribbon('spot'); }
         }
         break;
       // repair kit (R)
@@ -1794,7 +1858,8 @@ function createGame(opts = {}) {
     // read-only view of the battle, for tests and tools
     inspect: () => ({ phase, winner, closed: { ...lineClosed }, dead: { ...lineDead },
       points: points.map(p => ({ id: p.id, owner: p.owner })),
-      tanks: tanks.map(t => ({ team: t.team, alive: t.alive, bot: !!t.isBot, x: t.x, y: t.y, vx: t.vx, vy: t.vy, r: t.r })) }),
+      tanks: tanks.map(t => ({ team: t.team, alive: t.alive, bot: !!t.isBot, x: t.x, y: t.y, vx: t.vx, vy: t.vy, r: t.r,
+        id: t.id, name: t.name, cls: t.clsId, score: t.score, kills: t.kills, deaths: t.deaths, stats: { ...t.stats }, medals: { ...t.medals } })) }),
     stats: () => ({ tanks: tanks.length, humans: tanks.filter(t => !t.isBot).length, bullets: bullets.length, obstacles: obstacles.length, clients: clients.size }),
   };
 }

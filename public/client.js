@@ -804,8 +804,8 @@ const Sound = (() => {
     const { buf, lead } = loadBuffer(mm || 75, !!clip);
     const from = slamOnly ? Math.max(0, lead - 0.03) : Math.max(0, lead - inSecs);
     const src = ac.createBufferSource(), g = ac.createGain();
-    src.buffer = buf; g.gain.value = 0.38; src.connect(g); g.connect(master);
-    const wet = ac.createGain(); wet.gain.value = 0.08; g.connect(wet); wet.connect(verbIn);
+    src.buffer = buf; g.gain.value = 0.55; src.connect(g); g.connect(master);
+    const wet = ac.createGain(); wet.gain.value = 0.11; g.connect(wet); wet.connect(verbIn);
     src.start(ac.currentTime + Math.max(0, inSecs - (lead - from)), from);
   };
   api.loadLead = loadLead;
@@ -1138,8 +1138,11 @@ function onMessage(m) {
   for (const a of m.O) s.O.set(a[0], { id: a[0], type: OB_TYPES[a[1]], x: a[2], y: a[3], a: a[4], hp: a[5], gunA: a[6], grow: a[7], r: OB[OB_TYPES[a[1]]].r });
   snaps.push(s);
   if (snaps.length > 60) snaps.shift();
-  for (const e of m.E) eventQ.push({ tm: m.tm, e });
-  if (eventQ.length > 800) eventQ = eventQ.filter(q => q.e.e === 'k' || q.e.e === 'die' || q.e.e === 'm');
+  // "loaded" is about your own gun, not a place on the map: handle it now, in step with your reload countdown
+  // (you.rl, read just below). Queued behind the render delay it could land after the next reload had already
+  // started and use up that reload's sound, leaving it silent.
+  for (const e of m.E) { if (e.e === 'rd') loadDone(); else eventQ.push({ tm: m.tm, e }); }
+  if (eventQ.length > 800) eventQ = eventQ.filter(q => q.e.e === 'k' || q.e.e === 'die' || q.e.e === 'm' || q.e.e === 'bs' || q.e.e === 'md');
 
   const sample = m.tm - performance.now() / 1000;
   if (offset === null || Math.abs(sample - offset) > 1) offset = sample;
@@ -1319,6 +1322,241 @@ function drawAwards() {
   });
   ctx.globalAlpha = 1;
 }
+// =====================================================================
+// Ribbons and medals (what they are: shared/awards.js)
+// =====================================================================
+// Every ribbon earned this battle sits in a panel at the top right with its count; a new one (or a higher count)
+// flashes and is named for a moment. Medals announce themselves with a card under that panel as they're earned,
+// and the end screen shows the whole battle's ribbons and medals.
+const AW = window.ZAWARDS || { RIBBONS: {}, MEDALS: {}, medalTiers: () => 1, medalTitle: id => id, medalDesc: () => '' };
+const RIBBON_POP = 0.3, RIBBON_LABEL = 1.8;
+let ribbonPanelBottom = 16;                   // where the ribbon panel ends (the medal card goes under it)
+const ribbonHud = { n: {}, t: {} };          // ribbon id -> count this battle, last time earned
+let battleSummary = null;                    // { rb: {id: n}, md: [[id, class]] } from the server at the end
+const medalCards = [];                       // queued medal announcements { id, k, t }
+const MEDAL_CARD = 4.2;
+function resetBattleAwards() { ribbonHud.n = {}; ribbonHud.t = {}; battleSummary = null; medalCards.length = 0; }
+function addRibbon(id) {
+  if (!AW.RIBBONS[id]) return;
+  ribbonHud.n[id] = (ribbonHud.n[id] || 0) + 1; ribbonHud.t[id] = now;
+  if (id === 'kill') Sound.click([0, 0.06], 2400, 0.16);
+  else if (id !== 'pen' && id !== 'bounce' && id !== 'ric' && id !== 'blocked') Sound.click([0], 2900, 0.12);
+}
+function addMedal(id, k) {
+  if (!AW.MEDALS[id]) return;
+  const q = medalCards.find(c => c.id === id && c.t > now);       // a higher class before the card was shown
+  if (q) { q.k = Math.max(q.k, k); return; }
+  const last = medalCards.length ? medalCards[medalCards.length - 1].t : 0;
+  medalCards.push({ id, k, t: Math.max(now, last + MEDAL_CARD * 0.8) });
+}
+// metal by class: 3rd bronze, 2nd silver, 1st (and one-class medals) gold
+function medalMetal(id, k) {
+  const n = AW.medalTiers(id), i = 3 - n + k - 1;
+  return [['#a8683a', '#e0a26a', '#5e3618'], ['#b9bec4', '#f1f4f7', '#5d6268'], ['#d6a93a', '#ffe9a0', '#7a5a14']][Math.max(0, Math.min(2, i))];
+}
+// the stripes of a ribbon, mirrored about the middle: [a, b, c] -> a b c b a
+function drawStripes(c, stripes, x, y, w, h) {
+  const seq = stripes.concat(stripes.slice(0, -1).reverse()), sw = w / seq.length;
+  seq.forEach((col, i) => { c.fillStyle = col; c.fillRect(x + i * sw, y, sw + 0.5, h); });
+}
+// a ribbon's emblem, centred on (x, y), about 2s across
+function drawDevice(c, dev, x, y, s, col = '#f4ecd0') {
+  c.save(); c.translate(x, y);
+  c.fillStyle = col; c.strokeStyle = col; c.lineWidth = Math.max(1.2, s * 0.28); c.lineCap = 'round'; c.lineJoin = 'round';
+  c.shadowColor = 'rgba(0,0,0,0.85)'; c.shadowBlur = 2;
+  const P = pts => { c.beginPath(); pts.forEach(([a, b], i) => (i ? c.lineTo(a * s, b * s) : c.moveTo(a * s, b * s))); };
+  switch (dev) {
+    case 'shell': P([[0, -1], [0.35, -0.5], [0.35, 1], [-0.35, 1], [-0.35, -0.5]]); c.closePath(); c.fill(); break;
+    case 'bounce': c.fillRect(-1 * s, -0.95 * s, 2 * s, 0.3 * s); P([[-0.6, 0.9], [0, -0.45], [0.6, 0.9]]); c.stroke(); break;
+    case 'ric': P([[-1, 0.9], [1, 0.3]]); c.stroke(); P([[-0.9, -0.9], [-0.05, 0.45], [0.9, -0.6]]); c.stroke(); break;
+    case 'cross': P([[-0.8, -0.8], [0.8, 0.8]]); c.stroke(); P([[0.8, -0.8], [-0.8, 0.8]]); c.stroke(); break;
+    case 'assist': P([[0, -0.9], [0, 0.9]]); c.stroke(); P([[-0.9, 0], [0.9, 0]]); c.stroke(); break;
+    case 'gear': {
+      c.beginPath();
+      for (let i = 0; i < 16; i++) { const a = i / 16 * TAU, r = (i % 2 ? 0.72 : 1) * s; c.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+      c.closePath(); c.fill();
+      c.globalCompositeOperation = 'destination-out'; c.beginPath(); c.arc(0, 0, 0.32 * s, 0, TAU); c.fill();
+      break;
+    }
+    case 'track': {
+      c.lineWidth = Math.max(1, s * 0.2); rrect(c, -1 * s, -0.55 * s, 2 * s, 1.1 * s, 0.55 * s); c.stroke();
+      for (let i = -1; i <= 1; i++) { c.beginPath(); c.arc(i * 0.55 * s, 0, 0.2 * s, 0, TAU); c.fill(); }
+      break;
+    }
+    case 'flame':
+      c.beginPath(); c.moveTo(0, -1 * s);
+      c.bezierCurveTo(0.9 * s, -0.1 * s, 0.75 * s, 1 * s, 0, 1 * s); c.bezierCurveTo(-0.75 * s, 1 * s, -0.9 * s, 0.1 * s, -0.2 * s, -0.35 * s);
+      c.quadraticCurveTo(-0.05 * s, 0.1 * s, 0, -1 * s); c.fill(); break;
+    case 'burst':
+      c.beginPath();
+      for (let i = 0; i < 16; i++) { const a = i / 16 * TAU, r = (i % 2 ? 0.42 : 1) * s; c.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+      c.closePath(); c.fill(); break;
+    case 'eye':
+      c.lineWidth = Math.max(1, s * 0.2);
+      c.beginPath(); c.moveTo(-1 * s, 0); c.quadraticCurveTo(0, -0.95 * s, 1 * s, 0); c.quadraticCurveTo(0, 0.95 * s, -1 * s, 0); c.stroke();
+      c.beginPath(); c.arc(0, 0, 0.3 * s, 0, TAU); c.fill(); break;
+    case 'flag':
+      c.lineWidth = Math.max(1, s * 0.2); P([[-0.6, 1], [-0.6, -1]]); c.stroke();
+      P([[-0.6, -1], [0.9, -0.6], [-0.6, -0.15]]); c.closePath(); c.fill(); break;
+    case 'ring':
+      c.lineWidth = Math.max(1, s * 0.22); c.beginPath(); c.arc(0, 0, 0.82 * s, 0, TAU); c.stroke();
+      P([[-0.58, 0.58], [0.58, -0.58]]); c.stroke(); break;
+    case 'shield':
+      P([[-0.85, -0.9], [0.85, -0.9], [0.85, 0.05]]); c.quadraticCurveTo(0.8 * s, 0.75 * s, 0, 1 * s);
+      c.quadraticCurveTo(-0.8 * s, 0.75 * s, -0.85 * s, 0.05 * s); c.closePath(); c.fill(); break;
+    case 'dagger':
+      P([[0, 1], [0.25, -0.2], [-0.25, -0.2]]); c.closePath(); c.fill();
+      c.lineWidth = Math.max(1, s * 0.22); P([[-0.6, -0.3], [0.6, -0.3]]); c.stroke(); P([[0, -0.35], [0, -1]]); c.stroke(); break;
+    case 'wall':
+      for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) {
+        const bx = -1 + k * 0.7 - (r % 2 ? 0.35 : 0), bw = 0.6, w0 = Math.max(-1, bx), w1 = Math.min(1, bx + bw);
+        if (w1 > w0) c.fillRect(w0 * s, (-0.95 + r * 0.68) * s, (w1 - w0) * s, 0.55 * s);
+      }
+      break;
+  }
+  c.restore();
+}
+// a ribbon bar, top-left at (x, y): stripes, a thin dark frame, its emblem in the middle
+function drawRibbonBar(c, id, x, y, w, h) {
+  const r = AW.RIBBONS[id]; if (!r) return;
+  c.save();
+  rrect(c, x, y, w, h, 2); c.clip();
+  drawStripes(c, r.stripes, x, y, w, h);
+  const g = c.createLinearGradient(0, y, 0, y + h);        // a little sheen on the silk
+  g.addColorStop(0, 'rgba(255,255,255,0.22)'); g.addColorStop(0.5, 'rgba(255,255,255,0)'); g.addColorStop(1, 'rgba(0,0,0,0.25)');
+  c.fillStyle = g; c.fillRect(x, y, w, h);
+  c.restore();
+  c.strokeStyle = 'rgba(0,0,0,0.7)'; c.lineWidth = 1; rrect(c, x + 0.5, y + 0.5, w - 1, h - 1, 2); c.stroke();
+  drawDevice(c, r.device, x + w / 2, y + h / 2, h * 0.34);
+}
+// a medal hanging from its ribbon; (x, y) is the top of the ribbon, s about the medal's radius
+function drawMedal(c, id, k, x, y, s) {
+  const m = AW.MEDALS[id]; if (!m) return;
+  const [base, hi, lo] = medalMetal(id, k), rw = s * 1.2, rh = s * 1.1;
+  c.save();
+  // the ribbon: a folded drape, pointed at the bottom
+  c.beginPath(); c.moveTo(x - rw / 2, y); c.lineTo(x + rw / 2, y); c.lineTo(x + rw / 2, y + rh); c.lineTo(x, y + rh + s * 0.25); c.lineTo(x - rw / 2, y + rh); c.closePath();
+  c.save(); c.clip(); drawStripes(c, m.stripes, x - rw / 2, y, rw, rh + s * 0.3);
+  c.fillStyle = 'rgba(0,0,0,0.18)'; c.fillRect(x - rw / 2, y + rh * 0.55, rw, rh); c.restore();
+  c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 1; c.stroke();
+  // the medal itself, in its class's metal
+  const cy = y + rh + s * 0.85;
+  const g = c.createRadialGradient(x - s * 0.35, cy - s * 0.4, s * 0.1, x, cy, s * 1.1);
+  g.addColorStop(0, hi); g.addColorStop(0.55, base); g.addColorStop(1, lo);
+  c.fillStyle = g; c.strokeStyle = lo; c.lineWidth = Math.max(1, s * 0.08);
+  c.shadowColor = 'rgba(0,0,0,0.6)'; c.shadowBlur = s * 0.25; c.shadowOffsetY = s * 0.08;
+  c.beginPath();
+  if (m.shape === 'star') {
+    for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i / 10 * TAU, r = (i % 2 ? 0.45 : 1) * s; c.lineTo(x + Math.cos(a) * r, cy + Math.sin(a) * r); }
+  } else if (m.shape === 'cross') {           // four flared arms
+    for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI / 2, ca = Math.cos(a), sa = Math.sin(a), L = (u, v) => [x + (ca * u - sa * v) * s, cy + (sa * u + ca * v) * s];
+      for (const [u, v] of [[0.22, -0.16], [1, -0.5], [1, 0.5], [0.22, 0.16]]) c.lineTo(...L(u, v));
+    }
+  } else if (m.shape === 'shield') {
+    c.moveTo(x - 0.85 * s, cy - 0.9 * s); c.lineTo(x + 0.85 * s, cy - 0.9 * s); c.lineTo(x + 0.85 * s, cy);
+    c.quadraticCurveTo(x + 0.8 * s, cy + 0.75 * s, x, cy + 1.05 * s); c.quadraticCurveTo(x - 0.8 * s, cy + 0.75 * s, x - 0.85 * s, cy);
+  } else c.arc(x, cy, s * 0.92, 0, TAU);
+  c.closePath(); c.fill();
+  c.shadowColor = 'transparent'; c.stroke();
+  // a raised centre boss
+  c.beginPath(); c.arc(x, cy, s * 0.3, 0, TAU); c.fillStyle = lo; c.globalAlpha = 0.35; c.fill(); c.globalAlpha = 1;
+  c.beginPath(); c.arc(x - s * 0.04, cy - s * 0.04, s * 0.22, 0, TAU); c.fillStyle = hi; c.globalAlpha = 0.6; c.fill();
+  c.restore();
+  return cy + s;                                 // bottom of the medal
+}
+const ribbonOrder = (a, b) => (AW.RIBBONS[a].order || 0) - (AW.RIBBONS[b].order || 0);
+// in battle: every ribbon earned so far, in a grid at the top right (RIBBON_COLS across, in ribbon order), each
+// with its count; the newest flashes and its name shows to the left of it for a moment
+const RIBBON_COLS = 3;
+function drawRibbons() {
+  const ids = Object.keys(ribbonHud.n).sort(ribbonOrder);
+  if (!ids.length) { ribbonPanelBottom = 16; return; }
+  const w = 46, h = 15, cellW = w + 34, cellH = 24, pad = 8;
+  const cols = Math.min(RIBBON_COLS, ids.length), rows = Math.ceil(ids.length / RIBBON_COLS);
+  const pw = cols * cellW + pad * 2 - 6, ph = rows * cellH + pad * 2 - 6, px = W - 16 - pw, py = 16;
+  ctx.fillStyle = 'rgba(14,14,10,0.45)'; rrect(ctx, px, py, pw, ph, 4); ctx.fill();
+  ctx.strokeStyle = 'rgba(231,220,177,0.15)'; ctx.lineWidth = 1; rrect(ctx, px + 0.5, py + 0.5, pw - 1, ph - 1, 4); ctx.stroke();
+  let newest = ids[0];
+  for (const id of ids) if (ribbonHud.t[id] > ribbonHud.t[newest]) newest = id;
+  ids.forEach((id, i) => {
+    const age = now - ribbonHud.t[id], col = i % RIBBON_COLS, row = Math.floor(i / RIBBON_COLS);
+    // fill rows from the right, so a short last row hugs the screen edge
+    const inRow = Math.min(RIBBON_COLS, ids.length - row * RIBBON_COLS);
+    const x = px + pad + (cols - inRow + col) * cellW, y = py + pad + row * cellH + h / 2;
+    const pop = 1 + 0.4 * Math.max(0, 1 - age / RIBBON_POP);
+    ctx.save(); ctx.translate(x + w / 2, y); ctx.scale(pop, pop);
+    if (age < RIBBON_POP * 2) { ctx.shadowColor = 'rgba(255,236,170,0.9)'; ctx.shadowBlur = 14 * Math.max(0, 1 - age / (RIBBON_POP * 2)); }
+    drawRibbonBar(ctx, id, -w / 2, -h / 2, w, h);
+    ctx.restore();
+    hudText('×' + ribbonHud.n[id], x + w + 4, y, 12, age < RIBBON_POP * 2 ? '#fff4c8' : '#e8e0c0', 'left', 600);
+    if (id === newest && age < RIBBON_LABEL) {
+      ctx.globalAlpha = clamp((RIBBON_LABEL - age) / 0.4, 0, 1) * clamp(age / 0.1, 0, 1);
+      hudText(AW.RIBBONS[id].name.toUpperCase(), px - 10, y, 13, '#f2ead0', 'right', 600);
+      ctx.globalAlpha = 1;
+    }
+  });
+  ribbonPanelBottom = py + ph;
+}
+// a medal earned mid-battle: a card slides in at the right, then away
+function drawMedalCard() {
+  while (medalCards.length && now - medalCards[0].t > MEDAL_CARD) medalCards.shift();
+  const q = medalCards[0];
+  if (!q || now < q.t) return;
+  const a = now - q.t, ease = x => 1 - Math.pow(1 - clamp(x, 0, 1), 3);
+  if (a < 0.02 && !q.rang) { q.rang = true; Sound.tone([587, 784, 988], 0.1, 0.05); }
+  const inn = ease(a / 0.4), out = clamp((MEDAL_CARD - a) / 0.5, 0, 1);
+  const w = 300, h = 76, x = W - w - 16 + (1 - inn) * 60, y = ribbonPanelBottom + 12;
+  ctx.save(); ctx.globalAlpha = inn * out;
+  ctx.fillStyle = 'rgba(20,19,14,0.9)'; rrect(ctx, x, y, w, h, 4); ctx.fill();
+  const [base] = medalMetal(q.id, q.k);
+  ctx.strokeStyle = base; ctx.globalAlpha = inn * out * 0.6; ctx.lineWidth = 1; rrect(ctx, x + 0.5, y + 0.5, w - 1, h - 1, 4); ctx.stroke();
+  ctx.globalAlpha = inn * out;
+  const pop = 1 + 0.2 * Math.max(0, 1 - Math.abs(a - 0.35) / 0.2);
+  drawMedal(ctx, q.id, q.k, x + 36, y + 8, 15 * pop);
+  hudText('MEDAL EARNED', x + 68, y + 17, 11, '#d9b46b', 'left', 600);
+  hudText(AW.medalTitle(q.id, q.k), x + 68, y + 38, 17, '#f2ead0', 'left', 600);
+  hudText(AW.medalDesc(q.id, q.k), x + 68, y + 58, 11, '#a99f78', 'left', 400);
+  ctx.restore();
+}
+// end screen: the battle's ribbons (with counts) and medals, centred on cx from y down; returns the bottom
+function drawBattleAwards(cx, y, alpha) {
+  const s = battleSummary; if (!s) return y;
+  const rb = Object.keys(s.rb || {}).filter(id => AW.RIBBONS[id]).sort(ribbonOrder);
+  const md = (s.md || []).filter(([id]) => AW.MEDALS[id]);
+  ctx.save(); ctx.globalAlpha = alpha;
+  if (rb.length) {
+    const w = 40, h = 13, gap = 26, per = Math.max(1, Math.floor((W * 0.8 + gap) / (w + gap))), rows = Math.ceil(rb.length / per);
+    for (let r = 0; r < rows; r++) {
+      const row = rb.slice(r * per, (r + 1) * per), total = row.length * w + (row.length - 1) * gap;
+      row.forEach((id, i) => {
+        const x = cx - total / 2 + i * (w + gap);
+        drawRibbonBar(ctx, id, x, y + r * 26, w, h);
+        hudText('×' + s.rb[id], x + w + 3, y + r * 26 + h / 2, 11, '#e8e0c0', 'left', 600);
+      });
+    }
+    y += rows * 26 + 8;
+  }
+  if (md.length) {
+    const ms = 13, cw = 92, per = Math.max(1, Math.floor(W * 0.85 / cw)), shown = md.slice(0, per * 2);
+    for (let r = 0; r * per < shown.length; r++) {
+      const row = shown.slice(r * per, (r + 1) * per);
+      row.forEach(([id, k], i) => {
+        const x = cx + (i - (row.length - 1) / 2) * cw;
+        const by = drawMedal(ctx, id, k, x, y, ms);
+        const t = AW.medalTitle(id, k), [nm, cl] = t.split(', ');
+        hudText(nm, x, by + 10, 11, '#f2ead0', 'center', 600);
+        if (cl) hudText(cl, x, by + 23, 10, medalMetal(id, k)[0], 'center', 400);
+      });
+      y += ms * 3.4 + 34;
+    }
+  } else if (rb.length) {
+    hudText('No medals this battle', cx, y + 6, 11, '#8d8668', 'center', 400);
+    y += 20;
+  }
+  ctx.restore();
+  return y;
+}
 // ---- battle intro: "Die Schlacht beginnt!" / "Бой начинается!" with the side's emblem ----
 const INTRO_LEN = 4.6;
 const INTRO_TEXT = {
@@ -1381,7 +1619,7 @@ function drawEndScreen(myTeam) {
   const a = now - endScreen.t, ease = x => 1 - Math.pow(1 - clamp(x, 0, 1), 3);
   const won = myTeam ? wt === myTeam : true, side = myTeam || wt;
   const accent = won ? '#f6e27a' : '#e0573f';
-  const cx = W / 2, cy = H * 0.42;
+  const cx = W / 2, cy = H * (battleSummary && you ? 0.34 : 0.42);   // higher when there are ribbons and medals to show
   ctx.save();
   // dim with a tinted vignette, letterbox bars
   const dim = ease(a / 0.6);
@@ -1431,6 +1669,8 @@ function drawEndScreen(myTeam) {
       hudText(v, sx, by + 44, 26, '#f2ead0');
       hudText(k, sx, by + 68, 11, '#8d8668', 'center', 400);
     });
+    // this battle's ribbons and medals
+    drawBattleAwards(cx, by + 96, ease((a - 1.9) / 0.6));
   }
   // countdown to the next battle: a draining bar above the bottom letterbox
   ctx.globalAlpha = ease((a - 0.6) / 0.5);
@@ -1708,6 +1948,7 @@ function handleEvent(e) {
       if (!Music.play('victory', e.w) && you) Sound.tone(e.w === you.team ? [392, 523, 659, 784] : [392, 330, 262, 196], 0.22, 0.09);
       break;
     case 'rn':
+      resetBattleAwards();
       battleIntro(you ? you.team : playerTeam);
       if (!(you && Music.play('intro', you.team))) Music.fadeOut();
       break;
@@ -1737,7 +1978,6 @@ function handleEvent(e) {
       feed.push({ kn: TEAMS[DEFENDER].name, kt: DEFENDER, vn: `Line ${e.l}`, vt: null, sym: '✖', t: now });
       if (feed.length > 6) feed.shift();
       break;
-    case 'rd': loadDone(); break;
     case 'kit': Sound.kit(); break;
     case 'd': {
       const type = OB_TYPES[e.o], col = OB_COLORS[type];
@@ -1763,6 +2003,9 @@ function handleEvent(e) {
     case 't': texts.push({ x: e.x, y: e.y, text: e.text, color: e.c, size: e.s, t: now }); break;
     case 'm': bigMessage(e.text, e.d); break;
     case 'aw': addAward(e.l, e.n); break;
+    case 'rb': addRibbon(e.r); break;
+    case 'md': addMedal(e.m, e.k); break;
+    case 'bs': battleSummary = { rb: e.rb || {}, md: e.md || [] }; break;
     case 'mk': addSpot(e); break;
     case 'chat': addChat(e); break;
     case 'intro': battleIntro(e.t); break;
@@ -2779,6 +3022,7 @@ function render() {
   if (phase) drawEndScreen(you ? you.team : null);
   else { endScreen = null; drawHUD(); }
   drawPromo();
+  drawMedalCard();
   drawIntro();
   drawBoard();
 }
@@ -3228,12 +3472,12 @@ function drawHUD() {
     if (myTeam && !Z.HOLD) hudText(myTeam === ATTACKER ? 'ATTACK' : 'DEFEND', tx, midY, 20, myTeam === ATTACKER ? '#f6e27a' : '#d9e3ea', 'left');
   }
 
-  // ---- kill feed: top right, plain outlined text, newest on top ----
-  let fy = 22;
+  // ---- kill feed: right edge, just above the minimap, plain outlined text, newest at the bottom ----
+  const live = feed.filter(f => now - f.t <= 8);
+  let fy = H - minimapSize() - 12 - 18 - (live.length - 1) * 24;
   const fx = W - 16;
-  for (let i = feed.length - 1; i >= 0; i--) {
-    const f = feed[i], age = now - f.t;
-    if (age > 8) continue;
+  for (const f of live) {
+    const age = now - f.t;
     ctx.globalAlpha = clamp(8 - age, 0, 1);
     ctx.font = '400 15px Oswald, Impact, sans-serif';
     const kText = f.kc ? `${f.kn} (${f.kc})` : f.kn, vText = f.vc ? `${f.vn} (${f.vc})` : f.vn;
@@ -3261,6 +3505,7 @@ function drawHUD() {
     ctx.globalAlpha = 1;
   }
   drawAwards();
+  drawRibbons();
   drawDamageDirs();
   drawSpots();
   drawMarkWheel();
@@ -4716,7 +4961,7 @@ function renderTechDetail() {
     ${bar('Reload', 1 / reload, `${reload.toFixed(1)} s`, best(id => 1 / (0.5 * CLASSES[id].guns[0].reload * Z.RELOAD_MULT[CLASSES[id].guns[0].kind])))}
     <div class="rdsec">Mobility and survival</div>
     ${bar('Health', c.hp, `${Math.round(c.hp * 100)}`, best(id => CLASSES[id].hp))}
-    ${bar('Speed', c.speed, `${Math.round(c.speed * 100)}%`, best(id => CLASSES[id].speed))}
+    ${bar('Speed', c.kph, `${c.kph} km/h`, best(id => CLASSES[id].kph))}
     ${parent ? `<div class="rdfrom">Researched from <b>${escapeHtml(CLASSES[parent.id].name)}</b></div>` : ''}
     ${action}`;
   drawPreview(el.querySelector('.rdimg canvas'), n.id, progNation, 0);
