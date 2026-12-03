@@ -429,6 +429,29 @@ const VEHICLES = {
     kph: 19, hp: 1.5, traverse: 3, hullTraverse: 12, fov: 1.0, ram: 1, steer: 'neutral',
     gun: { reload: 2.3, dmg: 3.3, spd: 1.75, pen: 2.5, spread: 0.03, range: 1.6, recoil: 2.8 },
   },
+
+  // ---- support trucks: unarmed, soft-skinned (sheet steel and canvas); they build anti-tank guns (support.js).
+  //      Light-tank view range (fov 1.5): a high, open cab. kph is cross-country speed, not road speed ----
+  blitz: { // Opel Blitz 3t: 90 km/h on roads, about half that across country
+    armor: [8, 5, 5], slope: 0, pen: 0, ammo: 0, apcr: 0, logi: 0, cal: 0,
+    kph: 45, hp: 0.5, traverse: 0, hullTraverse: 70, fov: 1.5, ram: 0.5, turnRadius: 7.5,
+  },
+  zis5: { // ZiS-5: 60 km/h on roads; rear-wheel drive, slow going off them
+    armor: [8, 5, 5], slope: 0, pen: 0, ammo: 0, apcr: 0, logi: 0, cal: 0,
+    kph: 35, hp: 0.5, traverse: 0, hullTraverse: 70, fov: 1.5, ram: 0.5, turnRadius: 8,
+  },
+  cckw: { // GMC CCKW 2.5t: 72 km/h on roads; 6x6, good across country
+    armor: [8, 5, 5], slope: 0, pen: 0, ammo: 0, apcr: 0, logi: 0, cal: 0,
+    kph: 45, hp: 0.55, traverse: 0, hullTraverse: 70, fov: 1.5, ram: 0.5, turnRadius: 8.5,
+  },
+  bedford: { // Bedford QL: 61 km/h on roads; 4x4
+    armor: [8, 5, 5], slope: 0, pen: 0, ammo: 0, apcr: 0, logi: 0, cal: 0,
+    kph: 42, hp: 0.5, traverse: 0, hullTraverse: 70, fov: 1.5, ram: 0.5, turnRadius: 8,
+  },
+  fiat626: { // Fiat 626: 60 km/h on roads
+    armor: [8, 5, 5], slope: 0, pen: 0, ammo: 0, apcr: 0, logi: 0, cal: 0,
+    kph: 35, hp: 0.45, traverse: 0, hullTraverse: 70, fov: 1.5, ram: 0.5, turnRadius: 7.5,
+  },
 };
 
 // ---- secondary machine guns ----
@@ -446,9 +469,10 @@ const MGS = {
 };
 
 // ---- handling and main gun stats, for shared.js to merge into the vehicle definitions ----
+// turnRadius: metres, the tightest circle a wheeled vehicle can turn (halftracks and trucks; tracks ignore it).
 // lights: headlamps across the front, as offsets from the centreline in hull half-widths (- = left). Most vehicles
 // carried a pair; late T-34s, the KV-85, IS-2, Panther and Tiger II a single lamp on the left of the glacis.
-const VEHICLE_DEFAULTS = { kph: 40, hp: 1, traverse: 12, hullTraverse: 30, fov: 1, ram: 1, capture: 1, lights: [-0.62, 0.62] };
+const VEHICLE_DEFAULTS = { kph: 40, hp: 1, traverse: 12, hullTraverse: 30, fov: 1, ram: 1, capture: 1, lights: [-0.62, 0.62], turnRadius: 9 };
 const GUN_DEFAULTS = { reload: 1, dmg: 1, spd: 1, pen: 1, spread: 0.03, range: 1, recoil: 1, splash: 0, clip: 0, cycle: 0 };
 // { vehicle: {kph, hp, traverse, hullTraverse, fov, ram, capture, lights[, steer]}, gun: {...}, cal } for a vehicle id
 function statsOf(id) {

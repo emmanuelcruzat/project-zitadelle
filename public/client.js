@@ -178,7 +178,7 @@ const KEYBINDS = [
   ['forward', 'Drive forward', 'w'], ['back', 'Reverse', 's'], ['left', 'Steer left', 'a'], ['right', 'Steer right', 'd'],
   ['xray', 'Armour x-ray', 'f'], ['mark', 'Spotting wheel', 'q'], ['board', 'Scoreboard', 'tab'],
   ['ap', 'Load AP', '1'], ['apcr', 'Load APCR', '2'], ['switch', 'Switch sides', 't'], ['mute', 'Sound on/off', 'm'],
-  ['lights', 'Headlights', 'l'],
+  ['lights', 'Headlights', 'l'], ['build', 'Build (support trucks)', 'b'],
 ];
 // particle budget per effects detail: at most cap alive, and keep this share of new ones
 const FX_DETAIL = { high: { cap: 1500, keep: 1 }, medium: { cap: 900, keep: 0.6 }, low: { cap: 400, keep: 0.3 } };
@@ -355,6 +355,7 @@ addEventListener('keydown', e => {
   if (k === 'r' && !e.repeat && you && you.alive && window.ZARMOR && ZARMOR.REPAIR_KIT.enabled) send({ t: 'kit' });
   if (isKey(k, 'ap') && !e.repeat) setAmmo('ap');
   if (isKey(k, 'apcr') && !e.repeat) setAmmo('apcr');
+  if (isKey(k, 'build') && !e.repeat && you && you.alive && state === 'play' && you.sv) send({ t: 'build' });
   if (isKey(k, 'lights') && !e.repeat && you && you.alive && state === 'play' && CONDS.HEADLIGHTS && CONDS.HEADLIGHTS.enabled) {
     const me = myTank(), on = !(me && me.lights);
     send({ t: 'lights', on: on ? 1 : 0 });
@@ -1214,7 +1215,7 @@ function onMessage(m) {
   const s = { tm: m.tm, T: new Map(), B: new Map(), O: new Map() };
   for (const a of m.T) s.T.set(a[0], { id: a[0], team: TEAM_IDS[a[1]], cls: clsByIdx(a[2]), x: a[3], y: a[4], hullA: a[5], turA: a[6], r: a[7], hp: a[8], inv: a[9], name: a[10], mgRel: Array.isArray(a[11]) ? a[11] : undefined, rank: a[12] | 0, fx: a[13] | 0, lights: !!a[14] });
   for (const a of m.B) s.B.set(a[0], { id: a[0], x: a[1], y: a[2], r: a[3], team: TEAM_IDS[a[4]], kind: KINDS[a[5]], a: a[6], mine: a[7] === 1 });
-  for (const a of m.O) s.O.set(a[0], { id: a[0], type: OB_TYPES[a[1]], x: a[2], y: a[3], a: a[4], hp: a[5], gunA: a[6], grow: a[7], r: OB[OB_TYPES[a[1]]].r });
+  for (const a of m.O) s.O.set(a[0], { id: a[0], type: OB_TYPES[a[1]], x: a[2], y: a[3], a: a[4], hp: a[5], gunA: a[6], grow: a[7], r: OB[OB_TYPES[a[1]]].r, team: a[8] >= 0 ? TEAM_IDS[a[8]] : null });
   snaps.push(s);
   if (snaps.length > 60) snaps.shift();
   // "loaded" is about your own gun, not a place on the map: handle it now, in step with your reload countdown
@@ -1487,6 +1488,11 @@ function drawDevice(c, dev, x, y, s, col = '#f4ecd0') {
     case 'dagger':
       P([[0, 1], [0.25, -0.2], [-0.25, -0.2]]); c.closePath(); c.fill();
       c.lineWidth = Math.max(1, s * 0.22); P([[-0.6, -0.3], [0.6, -0.3]]); c.stroke(); P([[0, -0.35], [0, -1]]); c.stroke(); break;
+    case 'atgun':   // a field gun side on: barrel, shield, wheel, trail
+      c.fillRect(-0.2 * s, -0.55 * s, 1.2 * s, 0.22 * s);
+      P([[-0.1, -0.95], [0.15, -0.95], [0.15, 0.2], [-0.1, 0.2]]); c.closePath(); c.fill();
+      c.beginPath(); c.arc(-0.05 * s, 0.45 * s, 0.42 * s, 0, TAU); c.stroke();
+      P([[-0.2, 0], [-1, 0.95]]); c.stroke(); break;
     case 'wall':
       for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) {
         const bx = -1 + k * 0.7 - (r % 2 ? 0.35 : 0), bw = 0.6, w0 = Math.max(-1, bx), w1 = Math.min(1, bx + bw);
@@ -2329,8 +2335,16 @@ function handleEvent(e) {
       wrecks.push({ x: e.x, y: e.y, cls: clsByIdx(e.c), r: e.r, hullA: e.h, turA: e.u, t: now });
       if (wrecks.length > 40) wrecks.shift();
       break;
+    case 'gf': {   // a built anti-tank gun fired
+      const S = clamp(Math.pow((e.mm || 75) / 75, 0.55), 0.45, 1.75);
+      addP(e.x, e.y, Math.cos(e.a) * 40, Math.sin(e.a) * 40, 0.11, 16 + e.mm * 0.12, '#fff1b8', 'flash');
+      for (let k = 0; k < 4; k++) { const sa = e.a + rand(-1.4, 1.4); addP(e.x, e.y, Math.cos(sa) * rand(40, 130), Math.sin(sa) * rand(40, 130), rand(0.6, 1.3), rand(6, 11), '#bdb7a6', 'smoke'); }
+      soundAt('cannon', e.x, e.y, 0.85 * clamp(0.3 + 0.65 * S, 0.6, 1.2), S, false, { mm: e.mm, v: 1.2, a: e.a, brake: e.mm >= 75 });
+      const near = clamp(1 - Math.hypot(e.x - cam.x, e.y - cam.y) / 1500, 0, 1);
+      cam.shake = Math.min(18, cam.shake + 2.5 * near * near);
+      break;
+    }
     case 'bf': addP(e.x, e.y, 0, 0, 0.1, 22, '#fff1b8', 'flash'); soundAt('cannon', e.x, e.y, 0.9, 1.2); break;
-    case 'bb': addP(e.x, e.y, 0, 0, 0.1, e.s, '#fff1b8', 'flash'); break;
     case 'sp': addP(e.x, e.y, rand(-60, 60), rand(-60, 60), 0.2, 3, '#ffd27a', 'spark'); break;
     case 'k':
       feed.push({ kn: e.kn, kt: e.kt, kc: e.kc, kr: e.kr, vn: e.vn, vt: e.vt, vc: e.vc, vr: e.vr, t: now });
@@ -2618,6 +2632,13 @@ function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgR
     rrect(c, L * 0.22, -hw * 0.9, L * 0.28, hw * 1.8, r * 0.12); c.fill(); c.stroke();
     c.fillStyle = 'rgba(30,40,45,0.55)';
     c.fillRect(L * 0.34, -hw * 0.7, L * 0.08, hw * 1.4);
+    if (cls.turretShape === 'cargo') {   // canvas tilt over the cargo bed, with its hoops
+      c.fillStyle = mix(T.body, '#8b8565', 0.45); c.strokeStyle = T.dark;
+      rrect(c, -L / 2 + lw * 0.5, -hw * 1.02, L * 0.66, hw * 2.04, r * 0.1); c.fill(); c.stroke();
+      c.strokeStyle = 'rgba(0,0,0,0.25)'; c.lineWidth = Math.max(1, r * 0.05); c.beginPath();
+      for (let k = 1; k < 5; k++) { const x = -L / 2 + L * 0.66 * k / 5; c.moveTo(x, -hw * 0.95); c.lineTo(x, hw * 0.95); }
+      c.stroke(); c.lineWidth = lw;
+    }
   } else {
     const hw = Wd * 0.39;
     rrect(c, -L / 2, -hw, L, hw * 2, r * 0.1); c.fill(); c.stroke();
@@ -2646,6 +2667,7 @@ function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgR
 
   drawMgs(c, cls, teamId, r, hullA, turA, mgRel, 'hull');
   if (cls.style === 'casemate') { drawMgs(c, cls, teamId, r, hullA, turA, mgRel, 'turret'); return; }
+  if (!cls.guns.length && cls.turretShape === 'cargo') return;   // support trucks: nothing on top
 
   const tr = cls.turret * r;
   c.save();
@@ -3080,6 +3102,56 @@ function drawWrecks() {
   ctx.globalAlpha = 1;
 }
 
+// an anti-tank gun built by a support truck: sandbags round its front, split trails and wheels (fixed the way it
+// was set down), the shield and barrel on top (traversing). Being built: faint, with a progress ring. Your own
+// side's guns show the edges of their arc of fire.
+function drawEmplacement(o) {
+  const c = ctx, E = OB[o.type].E, T = TEAMS[E.faction] || TEAMS.x, r = o.r, building = o.grow < 1;
+  const fr = o.team && you && o.team === you.team;
+  c.save(); c.translate(o.x, o.y);
+  if (building) c.globalAlpha = 0.35 + 0.35 * o.grow;
+  c.lineJoin = 'round';
+  c.save(); c.rotate(o.a);
+  if (fr && !building) {   // arc of fire
+    c.strokeStyle = 'rgba(230,225,200,0.22)'; c.lineWidth = 2; c.setLineDash([8, 10]);
+    c.beginPath();
+    for (const sd of [-1, 1]) { c.moveTo(Math.cos(E.arc * sd) * r * 1.8, Math.sin(E.arc * sd) * r * 1.8); c.lineTo(Math.cos(E.arc * sd) * r * 7, Math.sin(E.arc * sd) * r * 7); }
+    c.stroke(); c.setLineDash([]);
+  }
+  // sandbags: a crescent of bags across the front
+  c.fillStyle = '#a89a72'; c.strokeStyle = '#6d6247'; c.lineWidth = 1.5;
+  const n = 9;
+  for (let i = 0; i < n; i++) {
+    const a = -E.arc - 0.35 + (i / (n - 1)) * (E.arc + 0.35) * 2;
+    c.save(); c.rotate(a); c.translate(r * 1.35, 0);
+    c.beginPath(); c.ellipse(0, 0, r * 0.2, r * 0.36, 0, 0, TAU); c.fill(); c.stroke(); c.restore();
+  }
+  // split trails, back from the axle, and the wheels
+  c.strokeStyle = T.dark; c.lineWidth = Math.max(2, r * 0.16); c.lineCap = 'round';
+  c.beginPath();
+  for (const sd of [-1, 1]) { c.moveTo(0, sd * r * 0.15); c.lineTo(-r * 1.6, sd * r * 0.75); }
+  c.stroke(); c.lineCap = 'butt';
+  for (const sd of [-1, 1]) drawWheel(c, -r * 0.05, sd * r * 0.62, r * 0.55, r * 0.22);
+  c.restore();
+  // shield and barrel
+  c.save(); c.rotate(o.gunA);
+  const bl = E.barrel[0] * r, bw = E.barrel[1] * r, sw = E.shield * r / 2;
+  c.fillStyle = '#2b2c28'; c.strokeStyle = '#151512'; c.lineWidth = 1.5;
+  c.fillRect(0, -bw / 2, bl, bw); c.strokeRect(0, -bw / 2, bl, bw);
+  if (E.calMm >= 75) { c.fillRect(bl - bw * 1.2, -bw * 0.85, bw * 1.2, bw * 1.7); }   // muzzle brake
+  c.fillStyle = T.body; c.strokeStyle = T.dark; c.lineWidth = 2.5;
+  polyPath(c, [r * 0.28, -sw, r * 0.42, -sw * 0.35, r * 0.42, sw * 0.35, r * 0.28, sw, r * 0.12, sw, r * 0.25, 0, r * 0.12, -sw]);
+  c.fill(); c.stroke();
+  c.fillStyle = T.top; c.beginPath(); c.arc(0, 0, r * 0.26, 0, TAU); c.fill(); c.stroke();
+  c.restore();
+  c.globalAlpha = 1;
+  if (building) {   // build progress
+    c.strokeStyle = 'rgba(0,0,0,0.5)'; c.lineWidth = 5; c.beginPath(); c.arc(0, 0, r * 2, 0, TAU); c.stroke();
+    c.strokeStyle = '#e6c86a'; c.lineWidth = 3; c.beginPath(); c.arc(0, 0, r * 2, -Math.PI / 2, -Math.PI / 2 + TAU * o.grow); c.stroke();
+  }
+  c.restore();
+  if (!building && o.hp < 0.999) hpBar(o.x, o.y + r * 1.9, r * 2.4, o.hp, !you || fr ? '#86c25a' : '#d6553f');
+}
 function hpBar(x, y, w, f, color) {
   ctx.fillStyle = 'rgba(0,0,0,0.6)';
   rrect(ctx, x - w / 2 - 2, y - 4, w + 4, 8, 4); ctx.fill();
@@ -3088,6 +3160,7 @@ function hpBar(x, y, w, f, color) {
 }
 
 function drawObstacle(o) {
+  if (OB[o.type] && OB[o.type].E) { drawEmplacement(o); return; }
   const c = ctx;
   const s = o.grow < 1 ? 0.4 + 0.6 * o.grow : 1;
   const fl = (o.flash || 0) * 0.5, r = o.r;
@@ -3674,6 +3747,7 @@ function drawCatIcon(c, cat, x, y, s, col, edge = 'rgba(0,0,0,0.75)') {
   const shape = () => {
     c.beginPath();
     if (cat <= 2) { c.moveTo(0, -s); c.lineTo(s * 0.8, 0); c.lineTo(0, s); c.lineTo(-s * 0.8, 0); }
+    else if (CATS[cat] && CATS[cat].key === 'sv') { const h = s * 0.72; c.rect(-h, -h, h * 2, h * 2); }   // support: a square
     else { c.moveTo(-s * 0.95, -s * 0.75); c.lineTo(s * 0.95, -s * 0.75); c.lineTo(0, s * 0.85); }
     c.closePath();
   };
@@ -3709,8 +3783,26 @@ function drawPointIcon(i, x, y, R) {
   }
 }
 
+// support truck: guns on board, the build key, guns standing, and the build progress
+function drawSupportHud() {
+  if (!you || !you.alive || !you.sv || state !== 'play') return;
+  const SUP = window.ZSUPPORT, cls = clsByIdx(you.c);
+  const E = SUP && cls ? SUP.EMPLACEMENTS[SUP.TRUCK_BUILDS[cls.id]] : null;
+  if (!E) return;
+  const [left, prog, up] = you.sv, B = SUP.BUILD, y = H - 112, key = (SET.keys.build || 'b').toUpperCase();
+  hudText(`${E.name.toUpperCase()}  ×${left}`, W / 2, y, 14, left ? '#e8e0c0' : '#ff9a7a', 'center', 600);
+  const line = prog > 0 ? 'BUILDING · KEEP STILL' : !left ? 'EMPTY · RELOAD AT YOUR REAR' : up >= B.maxAlive ? `${up}/${B.maxAlive} GUNS STANDING`
+    : `[${key}] STOP AND BUILD · ${up}/${B.maxAlive} STANDING`;
+  hudText(line, W / 2, y + 17, 10, '#b9b195', 'center', 400);
+  if (prog > 0) {
+    const w = 180, x0 = W / 2 - w / 2, y0 = y + 26;
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(x0 - 2, y0 - 2, w + 4, 9);
+    ctx.fillStyle = '#e6c86a'; ctx.fillRect(x0, y0, w * prog, 5);
+  }
+}
 function drawHUD() {
   const cx = W / 2;
+  drawSupportHud();
   rsvDrops = rsvDrops.filter(d => now - d.t < 1.2);
   // ---- battle status: one group per goal with its attack lines converging on it, and both sides' reserves ----
   const myTeam = you ? you.team : null;
@@ -3963,7 +4055,7 @@ function drawHUD() {
     }
     // ---- main gun state around the cursor: a reload ring (fills clockwise in amber while loading, a thin
     // green ring when ready; magazine guns show one segment per round left), and the loaded ammo type below ----
-    if (cls.guns[0].kind !== 'mg') {
+    if (cls.guns.length && cls.guns[0].kind !== 'mg') {
       // the band sits right against the dot's dark outline (radius 3.5), with no gap
       const rl = you.rl || 0, clip = cls.guns[0].clip, BW = 4, R = 3.5 + BW / 2, top = -Math.PI / 2;
       ctx.save();
@@ -3986,7 +4078,7 @@ function drawHUD() {
         hudText(loaded + next, mx, my + R + 13, 11, you.as ? '#9fd1ff' : '#e8e0c0', 'center', 600);
       }
     }
-    if (me) {
+    if (me && me.cls.guns.length) {
       // ---- aim line: from the main gun's muzzle to the cursor ----
       const ga = me.turA, c0 = me.cls, g0 = c0.guns[0], sc = cam.scale;
       const pv = (c0.style === 'casemate' ? c0.caseX : c0.turretX) * me.r;
@@ -5140,7 +5232,7 @@ function setAmmo(s) {
 // (a display only: switched with 1 / 2)
 function updateAmmoBar() {
   const cls = you ? clsByIdx(you.c) : null;
-  const show = state === 'play' && you && you.alive && cls && cls.guns[0].kind === 'shell' && you.ap !== undefined;
+  const show = state === 'play' && you && you.alive && cls && cls.guns.length && cls.guns[0].kind === 'shell' && you.ap !== undefined;
   ammoBar.classList.toggle('hidden', !show);
   if (!show) { ammoSig = ''; partsSig = ''; mgSig = ''; kitSig = ''; return; }
   updatePartsRack();
@@ -5204,7 +5296,7 @@ factionBtns.forEach(b => {
 // from. Saved in this browser only, and it doesn't lock anything in battle yet.
 // =====================================================================
 const TECH = window.ZTECH || { RANKS: [], NATIONS: [], TREES: {} };
-const TYPE_ORDER = ['lt', 'mt', 'ht', 'td', 'htd'];
+const TYPE_ORDER = ['lt', 'mt', 'ht', 'td', 'htd', 'sv'];
 // a nation's tree laid out: each vehicle's row (by type: carrying on along its parent's row where it can) and
 // the type bands down the left
 function techLayout(nation) {
@@ -5316,10 +5408,11 @@ function renderTechDetail() {
   if (!n) { el.innerHTML = ''; return; }
   const c = CLASSES[n.id], A = window.ZARMOR, st = techState(T, n), free = progFree();
   const arm = (A && A.armorOf(n.id)) || [0, 0, 0], pen = A ? A.penOf(n.id) : 0, apcr = A && A.apcrPenOf ? A.apcrPenOf(n.id) : 0;
-  const g = c.guns[0];
+  const g = c.guns[0] || { reload: 1, dmg: 0, kind: 'shell' };
   const reload = 0.5 * g.reload * Z.RELOAD_MULT[g.kind], dmg = Math.round(13 * g.dmg * Z.DMG_MULT[g.kind]);
-  // bars against the best in the whole tree, so they mean the same on every nation
-  const all = Object.values(TECH.TREES).flat().map(q => q.id).filter(id => CLASSES[id]);
+  // bars against the best in the whole tree, so they mean the same on every nation (armed vehicles only)
+  const all = Object.values(TECH.TREES).flat().map(q => q.id).filter(id => CLASSES[id] && CLASSES[id].guns.length);
+  const SUP = window.ZSUPPORT, built = c.support && SUP ? SUP.EMPLACEMENTS[SUP.TRUCK_BUILDS[c.id]] : null;
   const best = f => Math.max(...all.map(f));
   const bar = (label, val, txt, max) => `<div class="rstat"><span>${label}</span><b>${txt}</b><i><u style="width:${Math.min(100, val / max * 100)}%"></u></i></div>`;
   const parent = T.byId[n.from];
@@ -5336,10 +5429,11 @@ function renderTechDetail() {
     <div class="rdsec">Armour</div>
     ${bar('Front', arm[0], `${arm[0]} mm`, best(id => (A ? A.armorOf(id) || [0] : [0])[0]))}
     ${bar('Side', arm[1], `${arm[1]} mm`, best(id => (A ? A.armorOf(id) || [0, 0] : [0, 0])[1]))}
-    <div class="rdsec">Firepower</div>
+    ${built ? `<div class="rdsec">Builds</div>
+    <div class="rdfrom"><b>${escapeHtml(built.name)}</b> anti-tank guns: ${built.penMm} mm penetration, ${built.reload} s reload, ${Math.round(built.arc * 360 / Math.PI)}° arc of fire. ${SUP.BUILD.carry} per trip; ${SUP.BUILD.time} s to emplace.</div>` : `<div class="rdsec">Firepower</div>
     ${bar('Penetration', pen, `${pen} mm${apcr ? ` · ${apcr} APCR` : ''}`, best(id => (A ? A.penOf(id) : 0)))}
     ${bar('Damage', dmg, `${dmg} · ${g.mm || '?'} mm`, best(id => 13 * CLASSES[id].guns[0].dmg * Z.DMG_MULT[CLASSES[id].guns[0].kind]))}
-    ${bar('Reload', 1 / reload, `${reload.toFixed(1)} s`, best(id => 1 / (0.5 * CLASSES[id].guns[0].reload * Z.RELOAD_MULT[CLASSES[id].guns[0].kind])))}
+    ${bar('Reload', 1 / reload, `${reload.toFixed(1)} s`, best(id => 1 / (0.5 * CLASSES[id].guns[0].reload * Z.RELOAD_MULT[CLASSES[id].guns[0].kind])))}`}
     <div class="rdsec">Mobility and survival</div>
     ${bar('Health', c.hp, `${Math.round(c.hp * 100)}`, best(id => CLASSES[id].hp))}
     ${bar('Speed', c.kph, `${c.kph} km/h`, best(id => CLASSES[id].kph))}

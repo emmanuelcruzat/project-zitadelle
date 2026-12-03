@@ -22,7 +22,7 @@
 'use strict';
 
 // emblems a ribbon can carry (the client has a drawing for each)
-const DEVICES = ['shell', 'bounce', 'ric', 'cross', 'gear', 'track', 'flame', 'burst', 'assist', 'eye', 'flag', 'ring', 'shield', 'dagger', 'wall'];
+const DEVICES = ['shell', 'bounce', 'ric', 'cross', 'gear', 'track', 'flame', 'burst', 'assist', 'eye', 'flag', 'ring', 'shield', 'dagger', 'wall', 'atgun'];
 
 const RIBBONS = {
   pen:     { name: 'Penetration',     stripes: ['#7a1c14', '#c8a24a', '#7a1c14'],              device: 'shell',  order: 10 },
@@ -39,6 +39,7 @@ const RIBBONS = {
   neutral: { name: 'Neutralized',     stripes: ['#4a4a3a', '#e8e0c0', '#8a8a6a'],              device: 'ring',   order: 32 },
   defend:  { name: 'Defended',        stripes: ['#1e2f4a', '#e8e0c0', '#3a5a8a'],              device: 'shield', order: 33 },
   raid:    { name: 'Raider',          stripes: ['#4a1e2f', '#e8e0c0', '#8a3a5a'],              device: 'dagger', order: 34 },
+  built:   { name: 'Gun Emplaced',    stripes: ['#3d3a2a', '#c8a24a', '#5c5a3a'],              device: 'atgun',  order: 35 },
   blocked: { name: 'Armour Held',     stripes: ['#3a3a3a', '#b0b0a0', '#6a6a60', '#d8d8c8'],    device: 'wall',   order: 40 },
 };
 
@@ -84,6 +85,8 @@ const MEDALS = {
                desc: 'Destroy {n} enemies from inside an objective the enemy holds.' },
   scout:     { name: 'Eyes Forward',      shape: 'disc',   stripes: ['#1f3b3a', '#7fc1b6', '#1f3b3a'], need: { spot: [3, 6, 10] },
                desc: 'Spot {n} enemy vehicles for your side.' },
+  sapper:    { name: 'Sapper',            shape: 'cross',  stripes: ['#3d3a2a', '#c8a24a', '#3d3a2a'], need: { built: [3, 6, 10] },
+               desc: 'Emplace {n} anti-tank guns from a support truck.' },
   first:     { name: 'First Blood',       shape: 'star',   stripes: ['#a3241a', '#1b1b1b', '#a3241a'], need: { first: 1 },
                desc: 'Make the first kill of the battle.' },
   unbroken:  { name: 'Unbroken',          shape: 'cross',  stripes: ['#2f3a2a', '#c8a24a', '#2f3a2a'], need: { kills: 3 }, most: { deaths: 0 },
