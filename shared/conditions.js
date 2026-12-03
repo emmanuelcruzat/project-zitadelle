@@ -60,7 +60,16 @@ function pickConditions(over = {}, rnd = Math.random) {
 // how far vehicles can see under these conditions, as a multiplier
 const sightOf = c => ((TIMES[c && c.t] || TIMES.day).sight) * ((WEATHER[c && c.w] || WEATHER.clear).sight);
 
-const api = { TIMES, WEATHER, pickConditions, sightOf };
+// do these conditions darken or veil the field (so headlights matter)?
+const darkOf = c => !!((TIMES[c && c.t] || TIMES.day).veil || (WEATHER[c && c.w] || WEATHER.clear).veil);
+
+// Headlights (enabled: false turns the whole feature off: no key, bots keep them off, nothing drawn) (toggled with a key; bots switch theirs on in the dark while they have nothing to shoot at). Each
+// vehicle's lamps are in shared/armor.js (lights). range: beam length in world units; spread: half-angle of the
+// beam, radians; color: the beam's light. A vehicle with its lights on in the dark is seen as if it were a clear
+// day (bots spot it at their full sight distance; players see its lamps glowing through the dark).
+const HEADLIGHTS = { enabled: false, range: 430, spread: 0.36, color: '255,236,196' };
+
+const api = { TIMES, WEATHER, HEADLIGHTS, pickConditions, sightOf, darkOf };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.ZCOND = api;
 })(typeof self !== 'undefined' ? self : this);

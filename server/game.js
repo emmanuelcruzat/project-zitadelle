@@ -256,7 +256,7 @@ function createGame(opts = {}) {
         this.x = clamp(c.x + Math.cos(a) * d, 60, WORLD - 60); this.y = clamp(c.y + Math.sin(a) * d, 60, WORLD - 60);
         if (!bldHit(this.x, this.y, this.r + 12)) break;
       }
-      this.vx = this.vy = 0; this.invuln = 3;
+      this.vx = this.vy = 0; this.invuln = 3; this.lights = false;
       this.hullA = Math.atan2(CENTER - this.y, CENTER - this.x); this.turA = this.hullA; this.gunRel = 0;
     }
     gunReload(i) {
@@ -1148,7 +1148,7 @@ function createGame(opts = {}) {
   function botThink(t, dt) {
     const ai = t.ai, c = t.cls;
     if (ARMOR.REPAIR_KIT.enabled && phase === 'play' && time >= (t.kitAt || 0) && ARMOR.COMPONENT_IDS.some(k => t.parts[k].down > 4)) t.useKit();
-    const sight = 900 * t.fov * COND.sightOf(cond);   // night, fog and rain shorten it
+    const sight = 900 * t.fov * COND.sightOf(cond);   // night, fog and rain shorten it (not for a vehicle showing lights)
     ai.timer -= dt;
     if (ai.timer <= 0) {
       ai.timer = rand(0.25, 0.45);
@@ -1164,10 +1164,13 @@ function createGame(opts = {}) {
         const d = Math.hypot(e.x - t.x, e.y - t.y) * (bldLine(t.x, t.y, e.x, e.y) ? 1.6 : 1)
           * (ws.ratio >= 1 ? 1 : tracksTarget ? 1.3 : ws.ratio >= 0.7 ? 1.6 : 2.6)
           / (isSpotted(t.team, e) ? SPOT_REACH : 1)
-          * (WOODS.inside(e.x, e.y) && !isSpotted(t.team, e) ? WOODS.HIDE : 1);   // hard to pick out among the trees
+          * (WOODS.inside(e.x, e.y) && !isSpotted(t.team, e) ? WOODS.HIDE : 1)   // hard to pick out among the trees
+          * (e.lights ? COND.sightOf(cond) : 1);   // headlights in the dark: seen as far as on a clear day
         if (d < bd) { bd = d; best = e; }
       }
       ai.tgt = best;
+      // headlights: on in the dark while there's nothing to shoot at, off the moment there is
+      t.lights = COND.HEADLIGHTS.enabled && !best && COND.darkOf(cond);
       // scouts mark the nearest enemy they can see that isn't marked already
       if (ai.scout && time >= ai.markT && phase === 'play') {
         let m = null, md = sight;
@@ -1760,6 +1763,9 @@ function createGame(opts = {}) {
         }
         break;
       // repair kit (R)
+      case 'lights':
+        if (t && t.alive && COND.HEADLIGHTS.enabled) t.lights = !!m.on;
+        break;
       case 'kit':
         if (ARMOR.REPAIR_KIT.enabled && t && t.alive && phase === 'play' && !t.useKit()) {
           if (time < (t.kitAt || 0)) pev(t, { e: 'm', text: `Repair kit ready in ${Math.ceil(t.kitAt - time)} s`, d: 1.5 });
@@ -1819,7 +1825,7 @@ function createGame(opts = {}) {
     for (const k of tanks) {
       if (!k.alive) continue;
       T.push([k.id, TEAM_IDS.indexOf(k.team), k.cls.idx, r1(k.x), r1(k.y), r3(k.hullA), r3(k.turA), r1(k.r),
-        r2(k.hp / k.maxHp), k.invuln > 0 ? 1 : 0, k.name, k.cls.mgs ? k.mgRel.map(r2) : 0, k.rank, k.partsFx()]);
+        r2(k.hp / k.maxHp), k.invuln > 0 ? 1 : 0, k.name, k.cls.mgs ? k.mgRel.map(r2) : 0, k.rank, k.partsFx(), k.lights ? 1 : 0]);
     }
     const B = [];
     // last field: 1 if this client fired it (so it can draw its own rounds differently)

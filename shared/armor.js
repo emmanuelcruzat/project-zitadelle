@@ -111,6 +111,7 @@ const VEHICLES = {
   },
   panther: { // 75mm KwK 42 L/70
     armor: [80, 40, 40],    slope: 55, pen: 124, ammo: 79, apcr: 6, logi: 180, cal: 75,
+    lights: [-0.62],
     kph: 46, hp: 1, traverse: 15, hullTraverse: 32, fov: 1.2, ram: 1, steer: 'neutral',
     gun: { reload: 1.05, dmg: 1.4, spd: 1.55, pen: 1.45, spread: 0.03, range: 1.4, recoil: 1 },
   },
@@ -139,6 +140,7 @@ const VEHICLES = {
   },
   tiger2: { // 88mm KwK 43 L/71
     armor: [150, 80, 80],   slope: 50, pen: 185, ammo: 86, apcr: 6, logi: 420, cal: 88,
+    lights: [-0.62],
     kph: 38, hp: 1.7, traverse: 10, hullTraverse: 22, fov: 1, ram: 1.7, steer: 'neutral',
     gun: { reload: 1.9, dmg: 2.5, spd: 1.35, pen: 1.95, spread: 0.03, range: 1.3, recoil: 2.2 },
   },
@@ -178,6 +180,7 @@ const VEHICLES = {
   },
   t34: { // 76mm F-34
     armor: [45, 40, 40],    slope: 60, pen: 61, ammo: 77, apcr: 8, logi: 45, cal: 76,
+    lights: [-0.62],
     kph: 53, hp: 1, traverse: 25, hullTraverse: 32, fov: 1.2, ram: 1,
     gun: { reload: 1, dmg: 1, spd: 1, pen: 1, spread: 0.03, range: 1, recoil: 1 },
   },
@@ -208,11 +211,13 @@ const VEHICLES = {
   },
   kv85: { // 85mm D-5T
     armor: [75, 60, 60],    slope: 25, pen: 102, ammo: 70, apcr: 6, logi: 210, cal: 85,
+    lights: [-0.62],
     kph: 42, hp: 1.7, traverse: 18, hullTraverse: 26, fov: 1, ram: 1.4,
     gun: { reload: 1.4, dmg: 2, spd: 1.2, pen: 1.6, spread: 0.03, range: 1, recoil: 2 },
   },
   t3485: { // 85mm ZiS-S-53
     armor: [45, 45, 45],    slope: 60, pen: 102, ammo: 56, apcr: 6, logi: 90, cal: 85,
+    lights: [-0.62],
     kph: 54, hp: 1, traverse: 30, hullTraverse: 30, fov: 1.2, ram: 1,
     gun: { reload: 1.05, dmg: 1.35, spd: 1.45, pen: 1.4, spread: 0.03, range: 1.35, recoil: 1 },
   },
@@ -236,6 +241,7 @@ const VEHICLES = {
   },
   is2: { // 122mm D-25T
     armor: [120, 90, 60],   slope: 60, pen: 142, ammo: 28, apcr: 0, logi: 300, cal: 122,
+    lights: [-0.62],
     kph: 37, hp: 1.7, traverse: 16, hullTraverse: 26, fov: 1, ram: 1.7,
     gun: { reload: 1.85, dmg: 3, spd: 1.25, pen: 2.1, spread: 0.03, range: 1, recoil: 2.6 },
   },
@@ -440,9 +446,11 @@ const MGS = {
 };
 
 // ---- handling and main gun stats, for shared.js to merge into the vehicle definitions ----
-const VEHICLE_DEFAULTS = { kph: 40, hp: 1, traverse: 12, hullTraverse: 30, fov: 1, ram: 1, capture: 1 };
+// lights: headlamps across the front, as offsets from the centreline in hull half-widths (- = left). Most vehicles
+// carried a pair; late T-34s, the KV-85, IS-2, Panther and Tiger II a single lamp on the left of the glacis.
+const VEHICLE_DEFAULTS = { kph: 40, hp: 1, traverse: 12, hullTraverse: 30, fov: 1, ram: 1, capture: 1, lights: [-0.62, 0.62] };
 const GUN_DEFAULTS = { reload: 1, dmg: 1, spd: 1, pen: 1, spread: 0.03, range: 1, recoil: 1, splash: 0, clip: 0, cycle: 0 };
-// { vehicle: {kph, hp, traverse, hullTraverse, fov, ram, capture[, steer]}, gun: {...}, cal } for a vehicle id
+// { vehicle: {kph, hp, traverse, hullTraverse, fov, ram, capture, lights[, steer]}, gun: {...}, cal } for a vehicle id
 function statsOf(id) {
   const v = VEHICLES[id] || {}, vehicle = {};
   for (const k in VEHICLE_DEFAULTS) vehicle[k] = v[k] !== undefined ? v[k] : VEHICLE_DEFAULTS[k];

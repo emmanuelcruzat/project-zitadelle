@@ -178,6 +178,7 @@ const KEYBINDS = [
   ['forward', 'Drive forward', 'w'], ['back', 'Reverse', 's'], ['left', 'Steer left', 'a'], ['right', 'Steer right', 'd'],
   ['xray', 'Armour x-ray', 'f'], ['mark', 'Spotting wheel', 'q'], ['board', 'Scoreboard', 'tab'],
   ['ap', 'Load AP', '1'], ['apcr', 'Load APCR', '2'], ['switch', 'Switch sides', 't'], ['mute', 'Sound on/off', 'm'],
+  ['lights', 'Headlights', 'l'],
 ];
 // particle budget per effects detail: at most cap alive, and keep this share of new ones
 const FX_DETAIL = { high: { cap: 1500, keep: 1 }, medium: { cap: 900, keep: 0.6 }, low: { cap: 400, keep: 0.3 } };
@@ -228,6 +229,7 @@ function buildSettings() {
   if (setPage === 'Keys') {
     body.append(mkEl('p', 'setintro', 'Click a key, then press the new one. A key already in use swaps with it. Esc cancels. The arrow keys always drive as well.'));
     for (const [a, label] of KEYBINDS) {
+      if (a === 'lights' && !(window.ZCOND && ZCOND.HEADLIGHTS.enabled)) continue;   // headlights switched off
       const r = row(label), b = mkEl('button', 'setkey' + (rebinding && rebinding[0] === a ? ' wait' : ''), rebinding && rebinding[0] === a ? 'Press a key…' : keyLabel(SET.keys[a]));
       b.type = 'button'; b.onclick = () => { rebinding = [a]; buildSettings(); };
       r.append(b);
@@ -353,6 +355,12 @@ addEventListener('keydown', e => {
   if (k === 'r' && !e.repeat && you && you.alive && window.ZARMOR && ZARMOR.REPAIR_KIT.enabled) send({ t: 'kit' });
   if (isKey(k, 'ap') && !e.repeat) setAmmo('ap');
   if (isKey(k, 'apcr') && !e.repeat) setAmmo('apcr');
+  if (isKey(k, 'lights') && !e.repeat && you && you.alive && state === 'play' && CONDS.HEADLIGHTS && CONDS.HEADLIGHTS.enabled) {
+    const me = myTank(), on = !(me && me.lights);
+    send({ t: 'lights', on: on ? 1 : 0 });
+    Sound.tone([on ? 880 : 660], 0.03, 0.04);   // the switch's click
+    bigMessage(on ? 'Headlights ON' + (condDark() ? ' · you can be seen from afar' : '') : 'Headlights OFF', 1.4);
+  }
   // minimap size: + / - (main keyboard or numpad)
   if (k === '+' || k === '=') setMinimapScale(minimapScale * 1.15);
   if (k === '-' || k === '_') setMinimapScale(minimapScale / 1.15);
@@ -827,10 +835,61 @@ const Sound = (() => {
     }
     if (rainNode) rainNode.g.gain.setTargetAtTime(on && !api.muted ? 0.022 * on : 0, ac.currentTime, 0.8);
   };
-  // thunder: a far, deep, rolling boom (k 0..1: how near the strike was)
+  // thunder (k 0..1: how near the strike was). Everything is deep, filtered noise, nothing bright: a near strike
+  // opens with a heavy clap (a dull, broadband crash) and a low, gritty crackle; then the rumble, brown noise whose
+  // low-pass falls as it rolls, swelling and fading in uneven waves over 4-9 s (the sound arriving from different
+  // parts of the bolt) with a slow, irregular flutter, panned off to one side, with reverb. Far strikes only rumble.
+  let brown = null;
   api.thunder = k => {
     if (!ac || api.muted) return;
-    api.play('boom', 0.5 + 0.5 * k, 0.75 - 0.35 * k, 3);
+    const t0 = ac.currentTime + 0.02, out = ac.createGain(), vol = 0.7 + 0.6 * k;
+    out.gain.value = vol;
+    const pan = ac.createStereoPanner ? ac.createStereoPanner() : null;
+    if (pan) { pan.pan.value = rand(-0.6, 0.6); out.connect(pan); pan.connect(master); } else out.connect(master);
+    const send = ac.createGain(); send.gain.value = 0.6; out.connect(send); send.connect(verbIn);
+    if (!brown) {   // brown (red) noise: deep and soft, 6 s, looped
+      const len = ac.sampleRate * 6; brown = ac.createBuffer(1, len, ac.sampleRate);
+      const d = brown.getChannelData(0); let v = 0;
+      for (let i = 0; i < len; i++) { v = (v + 0.02 * (Math.random() * 2 - 1)) / 1.02; d[i] = v * 3.5; }
+    }
+    const src = (buf, dur, rate = 1) => { const n = ac.createBufferSource(); n.buffer = buf; n.loop = true; n.playbackRate.value = rate; n.start(t0, rand(0, 1.5)); n.stop(t0 + dur); return n; };
+    const filt = (type, f, q) => { const b = ac.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; return b; };
+    // the rumble, its gain shaped by uneven rolls and multiplied by a slow random flutter
+    const dur = 4 + 5 * rand(0.5, 1) * (0.6 + 0.4 * k), r = src(brown, dur + 0.2);
+    const lp = filt('lowpass', 0, 0.6);
+    lp.frequency.setValueAtTime(320 + 380 * k, t0); lp.frequency.exponentialRampToValueAtTime(90, t0 + dur);   // high enough for laptop speakers
+    const rg = ac.createGain(); rg.gain.setValueAtTime(0.0001, t0);
+    rg.gain.exponentialRampToValueAtTime(1, t0 + (k > 0.75 ? 0.25 : rand(0.6, 1.2)));
+    let t = t0 + 0.5, lvl = 1;
+    const waves = 2 + Math.floor(rand(0, 4));
+    for (let i = 0; i < waves && t < t0 + dur - 1; i++) {
+      t += rand(0.6, 1.6); lvl *= rand(0.6, 0.88);
+      rg.gain.exponentialRampToValueAtTime(Math.max(0.05, lvl * rand(0.35, 0.6)), t);
+      t += rand(0.35, 0.8); rg.gain.exponentialRampToValueAtTime(lvl, t);
+    }
+    rg.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    const flutter = ac.createGain(); flutter.gain.value = 0.7;
+    const mod = src(noise, dur + 0.2, 0.002), modLp = filt('lowpass', 5, 0.5), modG = ac.createGain(); modG.gain.value = 1.2;
+    mod.connect(modLp); modLp.connect(modG); modG.connect(flutter.gain);
+    r.connect(lp); lp.connect(rg); rg.connect(flutter); flutter.connect(out);
+    if (k > 0.75) {
+      // near: the clap, a dull crash with its top cut off (no hiss), and under it a deep thump
+      const c = src(noise, 1.4), clp = filt('lowpass', 900, 0.5);
+      const cg = ac.createGain(); cg.gain.setValueAtTime(0.0001, t0); cg.gain.exponentialRampToValueAtTime(0.9, t0 + 0.015);
+      cg.gain.exponentialRampToValueAtTime(0.001, t0 + 1.3);
+      c.connect(clp); clp.connect(cg); cg.connect(out);
+      const b = src(brown, 1.8), blp = filt('lowpass', 110, 0.7);
+      const bg = ac.createGain(); bg.gain.setValueAtTime(0.0001, t0); bg.gain.exponentialRampToValueAtTime(1.6, t0 + 0.03);
+      bg.gain.exponentialRampToValueAtTime(0.001, t0 + 1.7);
+      b.connect(blp); blp.connect(bg); bg.connect(out);
+      // a low, gritty crackle as the bolt's nearer branches arrive
+      const tr = src(brown, 2), bp = filt('bandpass', 230, 0.7);
+      const tg = ac.createGain(); tg.gain.setValueAtTime(0.0001, t0);
+      for (let x = 0.05; x < 1.8; x += rand(0.04, 0.12)) tg.gain.linearRampToValueAtTime(rand(0.2, 1) * (1 - x / 1.8), t0 + x);   // ramps, not steps: no clicks
+      tg.gain.linearRampToValueAtTime(0, t0 + 1.9);
+      tr.connect(bp); bp.connect(tg); tg.connect(out);
+    }
+    setTimeout(() => { try { out.disconnect(); send.disconnect(); if (pan) pan.disconnect(); } catch (e) { /* gone */ } }, (dur + 4) * 1000);
   };
   api.kit = () => {
     if (!ac || api.muted) return;
@@ -1153,7 +1212,7 @@ function onMessage(m) {
   if (m.t === 'pong') { ping = performance.now() - m.c; return; }
   if (m.t !== 's') return;
   const s = { tm: m.tm, T: new Map(), B: new Map(), O: new Map() };
-  for (const a of m.T) s.T.set(a[0], { id: a[0], team: TEAM_IDS[a[1]], cls: clsByIdx(a[2]), x: a[3], y: a[4], hullA: a[5], turA: a[6], r: a[7], hp: a[8], inv: a[9], name: a[10], mgRel: Array.isArray(a[11]) ? a[11] : undefined, rank: a[12] | 0, fx: a[13] | 0 });
+  for (const a of m.T) s.T.set(a[0], { id: a[0], team: TEAM_IDS[a[1]], cls: clsByIdx(a[2]), x: a[3], y: a[4], hullA: a[5], turA: a[6], r: a[7], hp: a[8], inv: a[9], name: a[10], mgRel: Array.isArray(a[11]) ? a[11] : undefined, rank: a[12] | 0, fx: a[13] | 0, lights: !!a[14] });
   for (const a of m.B) s.B.set(a[0], { id: a[0], x: a[1], y: a[2], r: a[3], team: TEAM_IDS[a[4]], kind: KINDS[a[5]], a: a[6], mine: a[7] === 1 });
   for (const a of m.O) s.O.set(a[0], { id: a[0], type: OB_TYPES[a[1]], x: a[2], y: a[3], a: a[4], hp: a[5], gunA: a[6], grow: a[7], r: OB[OB_TYPES[a[1]]].r });
   snaps.push(s);
@@ -1610,8 +1669,12 @@ function drawConditions(fade) {
   const R = condSightR() * sc;
   // light: multiply the whole scene (time, then weather). The time's light eases off inside your sight circle,
   // halfway back to full light, so what you can see reads clearly while the dark closes in beyond it
+  // headlight beams in view: the darkness and the veil are drawn on a layer with the beams cut out of it
+  const beams = condDark() ? headBeams() : null, dst = beams ? beamLayer() : ctx;
+  if (beams) { dst.globalCompositeOperation = 'copy'; dst.fillStyle = '#ffffff'; dst.fillRect(0, 0, W, H); }
   for (const l of [T.light, Wt.light]) {
     if (!l || l === '#ffffff') continue;
+    const ctx = dst;
     ctx.globalCompositeOperation = 'multiply';
     if (l === T.light && T.veil) {
       const g = ctx.createRadialGradient(cx, cy, R * 0.3, cx, cy, R);
@@ -1620,6 +1683,10 @@ function drawConditions(fade) {
     } else ctx.fillStyle = l;
     ctx.fillRect(0, 0, W, H);
   }
+  if (beams) {   // the beams light the ground back up to full, then the dark layer multiplies over the scene
+    dst.globalCompositeOperation = 'lighter'; drawBeams(dst, beams, 1);
+    ctx.globalCompositeOperation = 'multiply'; ctx.drawImage(dst.canvas, 0, 0, W, H);
+  }
   ctx.globalCompositeOperation = 'source-over';
   for (const h of [T.haze, Wt.haze]) if (h) { ctx.fillStyle = h; ctx.fillRect(0, 0, W, H); }
   // the veil beyond your sight distance
@@ -1627,9 +1694,23 @@ function drawConditions(fade) {
   const lit = lightningNow(Wt);                       // a lightning strike pulls the veil back for a moment
   if (v.veil && v.veilA > 0) {
     const va = v.veilA * (1 - 0.7 * lit);
-    const g = ctx.createRadialGradient(cx, cy, R * 0.55, cx, cy, R * 1.1);
+    const g = dst.createRadialGradient(cx, cy, R * 0.55, cx, cy, R * 1.1);
     g.addColorStop(0, hexA(v.veil, 0)); g.addColorStop(0.6, hexA(v.veil, va * 0.6)); g.addColorStop(1, hexA(v.veil, va));
-    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    if (beams) {   // the veil with the beams cut out of it
+      dst.globalCompositeOperation = 'copy'; dst.fillStyle = g; dst.fillRect(0, 0, W, H);
+      dst.globalCompositeOperation = 'destination-out'; drawBeams(dst, beams, 1);
+      ctx.drawImage(dst.canvas, 0, 0, W, H);
+    } else { ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); }
+  }
+  if (beams) {   // the beam itself, faint in the air (stronger in rain and fog), and each lamp's glare
+    ctx.globalCompositeOperation = 'lighter';
+    drawBeams(ctx, beams, (Wt.haze ? 0.16 : 0.08));
+    for (const b of beams) {
+      const rr = 16 * sc, gl = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, rr);
+      gl.addColorStop(0, `rgba(${CONDS.HEADLIGHTS.color},0.95)`); gl.addColorStop(1, `rgba(${CONDS.HEADLIGHTS.color},0)`);
+      ctx.fillStyle = gl; ctx.fillRect(b.x - rr, b.y - rr, rr * 2, rr * 2);
+    }
+    ctx.globalCompositeOperation = 'source-over';
   }
   if (lit > 0) { ctx.fillStyle = `rgba(225,232,255,${0.45 * lit})`; ctx.fillRect(0, 0, W, H); }
   // light sources glow through the dark, the rain and the fog
@@ -1658,6 +1739,39 @@ function drawConditions(fade) {
   }
   drawPrecip(Wt.precip);
   ctx.restore();
+}
+// headlight beams of every vehicle in view with its lights on: [{ x, y, a }] in screen pixels (lamp, heading)
+function headBeams() {
+  const out = [], sc = cam.scale, L = CONDS.HEADLIGHTS.range * sc;
+  for (const t of vTanks) {
+    if (!t.lights || !t.cls) continue;
+    const c = Math.cos(t.hullA), s = Math.sin(t.hullA), hl = t.cls.hull[0] * t.r / 2, hw = t.cls.hull[1] * t.r / 2;
+    for (const off of t.cls.lights || []) {
+      const wx = t.x + c * hl - s * off * hw, wy = t.y + s * hl + c * off * hw;
+      const x = W / 2 + (wx - cam.x) * sc, y = H / 2 + (wy - cam.y) * sc;
+      if (x < -L || y < -L || x > W + L || y > H + L) continue;
+      out.push({ x, y, a: t.hullA });
+    }
+  }
+  return out.length ? out : null;
+}
+// each beam: a cone fading with distance, brightest along its middle; a = strength (1 for the masks)
+function drawBeams(c, beams, a) {
+  const H0 = CONDS.HEADLIGHTS, L = H0.range * cam.scale, sp = H0.spread;
+  for (const b of beams) {
+    const g = c.createRadialGradient(b.x, b.y, 0, b.x, b.y, L);
+    g.addColorStop(0, `rgba(${H0.color},${a})`); g.addColorStop(0.45, `rgba(${H0.color},${a * 0.7})`); g.addColorStop(1, `rgba(${H0.color},0)`);
+    c.fillStyle = g; c.beginPath(); c.moveTo(b.x, b.y);
+    c.arc(b.x, b.y, L, b.a - sp, b.a + sp); c.closePath(); c.fill();
+  }
+}
+// an offscreen layer the size of the screen, for the darkness and veil with the beams cut out
+let beamCv = null;
+function beamLayer() {
+  if (!beamCv) beamCv = document.createElement('canvas');
+  if (beamCv.width !== Math.round(W * DPR) || beamCv.height !== Math.round(H * DPR)) { beamCv.width = Math.round(W * DPR); beamCv.height = Math.round(H * DPR); }
+  const c = beamCv.getContext('2d'); c.setTransform(DPR, 0, 0, DPR, 0, 0); c.globalAlpha = 1;
+  return c;
 }
 // lightning: strikes at random intervals (each player's own sky); returns how bright the sky is now, 0..1. A
 // strike is a quick double flicker; its thunder follows a second or few later, nearer strikes sooner and louder.
@@ -3031,12 +3145,10 @@ function drawObstacle(o) {
 // your own shell or rocket: an extra cyan streak, longer than any side's tracer, so you can follow it
 // tracer length, never longer than the round has travelled (so it grows out of the muzzle)
 const trailLen = (b, len) => Math.min(len, b.trav === undefined ? len : b.trav);
-// When the time of day or weather darkens the ground, the streak waits for renderWorldUI and is drawn over it.
-const ownTracers = [];
-function drawOwnTracer(b, len, w, late) {
+// (When the time of day or weather darkens the ground, every round is drawn over it, in renderWorldUI.)
+function drawOwnTracer(b, len, w) {
   len = trailLen(b, len);
   if (len < 1) return;
-  if (!late && condDark()) { ownTracers.push([b, len, w]); return; }
   const ca = Math.cos(b.a), sa = Math.sin(b.a), tx = b.x - ca * len, ty = b.y - sa * len;
   const g = ctx.createLinearGradient(tx, ty, b.x, b.y);
   g.addColorStop(0, 'rgba(120,230,255,0)'); g.addColorStop(1, 'rgba(170,242,255,0.95)');
@@ -3102,10 +3214,18 @@ function drawBullet(b) {
   ctx.restore();
 }
 
+// things that give off light: drawn over the time of day and weather (in renderWorldUI) when those darken the field
+const LUMINOUS = { flash: 1, fire: 1, spark: 1 };
+// layer: 'bottom' | 'top' | 'lit' (only the luminous ones, over the weather)
 function drawParticles(layer) {
+  const split = condDark();
   for (const p of particles) {
-    const isTop = p.type === 'smoke' || p.type === 'fire' || p.type === 'flash' || p.type === 'ring';
-    if (isTop !== (layer === 'top')) continue;
+    if (layer === 'lit') { if (!LUMINOUS[p.type]) continue; }
+    else {
+      if (split && LUMINOUS[p.type]) continue;
+      const isTop = p.type === 'smoke' || p.type === 'fire' || p.type === 'flash' || p.type === 'ring';
+      if (isTop !== (layer === 'top')) continue;
+    }
     if (!inView(p.x, p.y, p.size * 2)) continue;
     const t = p.life / p.max;
     switch (p.type) {
@@ -3278,25 +3398,28 @@ function renderWorld() {
   drawBuildings();
   drawParticles('bottom');
   for (const o of vObs) if (inView(o.x, o.y, o.r * 1.5)) drawObstacle(o);
-  for (const b of vBullets) if (inView(b.x, b.y, 30)) drawBullet(b);
+  if (!condDark()) for (const b of vBullets) if (inView(b.x, b.y, 30)) drawBullet(b);   // else over the weather
   for (const t of vTanks) if (inView(t.x, t.y, t.r * 4)) drawTankWorld(t);
   drawBushes();
   drawTrees();
   drawCanopy();
   drawParticles('top');
 }
-// world-space UI, drawn over the time of day and weather so it always reads the same: zone rings (when the
-// conditions darken the ground), your own shells' cyan streak, the x-ray, nametags and health bars, floating text
+// drawn over the time of day and weather so it always reads the same, when those darken the field: rounds and
+// their tracers, muzzle flashes, fire and sparks (they give off light), and zone rings; and always the x-ray, nametags and health bars, floating text
 function renderWorldUI() {
-  for (const [b, len, w] of ownTracers) drawOwnTracer(b, len, w, true);
-  ownTracers.length = 0;
+  if (condDark()) {   // rounds, tracers, muzzle flashes, fire and sparks shine through the dark and the weather
+    for (const b of vBullets) if (inView(b.x, b.y, 30)) drawBullet(b);
+    drawParticles('lit');
+    ctx.globalAlpha = 1;
+  }
   if (condDark()) CAP_POINTS.forEach((p, i) => { if (inView(p.x, p.y, p.r + 120)) drawPointRing(p, i); });
   xrayA = clamp(xrayA + ((armorView && state === 'play' && !escOpen()) ? 1 : -1) * 0.12, 0, 1);   // ~150 ms in, ~150 ms out
   if (xrayA > 0 && you && state === 'play') drawArmorXray();
   // enemies' labels fade with them into the dark beyond your sight, so a health bar can't give one away
   for (const t of vTanks) {
     if (!inView(t.x, t.y, t.r * 4)) continue;
-    ctx.globalAlpha = you && t.team !== you.team ? condVisibility(t.x, t.y) : 1;
+    ctx.globalAlpha = you && t.team !== you.team && !t.lights ? condVisibility(t.x, t.y) : 1;
     if (ctx.globalAlpha > 0.02) drawLabels(t);
   }
   ctx.globalAlpha = 1;
