@@ -32,6 +32,8 @@ const TREES = {
     { id: 'jagdtiger', rank: 6, cost: 10000, from: 'jagdpanther' },
     { id: 'brummbaer', rank: 4, cost: 3000, from: 'stug' },
     { id: 'ferdinand', rank: 5, cost: 7000, from: 'brummbaer' },
+    { id: 'blitz', rank: 1, cost: 0 },
+    { id: 'bussing', rank: 2, cost: 1500, from: 'blitz' },
   ],
   su: [
     { id: 't26', rank: 1, cost: 0 },
@@ -49,6 +51,8 @@ const TREES = {
     { id: 'su122', rank: 3, cost: 3000, from: 'su76' },
     { id: 'su152', rank: 4, cost: 7000, from: 'su122' },
     { id: 'isu152', rank: 5, cost: 10000, from: 'su152' },
+    { id: 'zis5', rank: 1, cost: 0 },
+    { id: 'us6', rank: 2, cost: 1500, from: 'zis5' },
   ],
   us: [
     { id: 'm3stuart', rank: 1, cost: 0 },
@@ -63,6 +67,8 @@ const TREES = {
     { id: 'm18', rank: 3, cost: 2000, from: 'm10' },
     { id: 'm36', rank: 4, cost: 4500, from: 'm18' },
     { id: 't28gmc', rank: 5, cost: 10000, from: 'm36' },
+    { id: 'cckw', rank: 1, cost: 0 },
+    { id: 'diamondt', rank: 2, cost: 1500, from: 'cckw' },
   ],
   gb: [
     { id: 'tetrarch', rank: 1, cost: 0 },
@@ -75,6 +81,8 @@ const TREES = {
     { id: 'achilles', rank: 3, cost: 2500, from: 'cromwell' },
     { id: 'archer', rank: 4, cost: 4000, from: 'achilles' },
     { id: 'tortoise', rank: 5, cost: 10000, from: 'churchill' },
+    { id: 'bedford', rank: 1, cost: 0 },
+    { id: 'matador', rank: 2, cost: 1500, from: 'bedford' },
   ],
 };
 

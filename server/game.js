@@ -6,11 +6,30 @@ const {
   WORLD, CENTER, REARS, TEAM_SIZE, enemyOf, viewSize, bldCollide, bldHit, bldLine,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, TEAM_IDS, KINDS,
   RANKS, rankForScore, ATTACKER, DEFENDER, CAP_R, CAP_POINTS, GOALS, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, HOLD, RANGE, TICKETS, TICKET_DRAIN, CATS, RESERVES,
-  RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, CASEMATE_ARC, WATER, OPEN_LINES, WOODS,
+  RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, HULL_TRAVERSE_MULT, SPEED_PER_KPH, SPEED_MULT, UNITS_PER_M, CASEMATE_ARC, WATER, OPEN_LINES, WOODS,
   SIDE_NATIONS, LINE_NATIONS, nationsAt, sideName, classOk, startClass,
 } = Z;
 // armour / penetration data lives in its own file, keyed by vehicle id
 const ARMOR = require('../shared/armor.js');
+// ribbons and medals: what they are and how medals are graded (stats are counted here)
+const AWARDS = require('../shared/awards.js');
+// time of day and weather: the odds (default, then the map's front's, then the map's own) and what they do to sight
+const COND = require('../shared/conditions.js');
+const SUPPORT = require('../shared/support.js');
+const { FRONTS } = require('../shared/fronts.js');
+const COND_ODDS = (() => {
+  const f = (FRONTS.find(q => q.id === Z.MAP.front) || {}).conditions || {}, m = Z.MAP.conditions || {};
+  return { time: Object.assign({}, f.time, m.time), weather: Object.assign({}, f.weather, m.weather) };
+})();
+// this battle's conditions: the test range is always clear day; ZITADELLE_TIME / ZITADELLE_WEATHER force one (testing)
+function pickConditions() {
+  if (RANGE) return { t: 'day', w: 'clear' };
+  const c = COND.pickConditions(COND_ODDS);
+  const ft = process.env.ZITADELLE_TIME, fw = process.env.ZITADELLE_WEATHER;
+  if (ft && COND.TIMES[ft]) c.t = ft;
+  if (fw && COND.WEATHER[fw]) c.w = fw;
+  return c;
+}
 // Armour model. A round that reaches a hull face either:
 //   ricochets   impact more than RICOCHET_DEG from the plate's normal (unless it overmatches) -> no damage,
 //               it skips off and keeps flying
@@ -53,8 +72,17 @@ const SCORE = { assist: 50, damage: 60, capture: 150, neutral: 50, raid: 50, def
   partHit: 10,                                                      // a hit that damages a component
   partKill: { tracks: 40, engine: 50, ammo: 60, fuel: 40 } };       // destroying one
 // a kill is worth more the bigger the vehicle destroyed (by reserve category, see CATS)
-const KILL_SCORE = { lt: 70, mt: 100, ht: 150, td: 100, htd: 150 };
+// bots against built anti-tank guns: a gun that shoots at a bot is answered with the main gun for GUN_REPLY_TIME
+// seconds; enemy bots within GUN_FLASH_SEEN of a firing gun see the flash, and GUN_HUNT_CHANCE of them go looking for
+// it (when they have nothing else to fight) until GUN_HUNT_TIME seconds after its last shot
+const GUN_REPLY_TIME = 8, GUN_FLASH_SEEN = 1400, GUN_HUNT_CHANCE = 0.5, GUN_HUNT_TIME = 20;
+const KILL_SCORE = { lt: 70, mt: 100, ht: 150, td: 100, htd: 150, sv: 60 };
 const killScore = c => (CATS[c.cat] && KILL_SCORE[CATS[c.cat].key]) || 100;
+// MGs of this calibre (mm) and up are heavy MGs (DShK, M2 .50): bigger rounds, drawn as heavier tracers
+const HMG_CAL = 12;
+// destroying a component earns this ribbon
+const PART_RIBBON = { tracks: 'track', engine: 'crit', fuel: 'fire', ammo: 'ammo' };
+const SPOT_RIBBON_R = 160, SPOT_RIBBON_EVERY = 15;   // a mark this close to an enemy, at most once per enemy this often
 const ASSIST_SHARE = 0.15, ASSIST_WINDOW = 30, DAMAGE_STEP = 0.1;
 
 function createGame(opts = {}) {
@@ -109,6 +137,8 @@ function createGame(opts = {}) {
   // points the attacker has taken this battle (each earns CAP_BONUS once), and whether it's sudden death
   const taken = new Set();
   let suddenDeath = false;
+  let firstKill = false;      // someone has made this battle's first kill (First Blood)
+  let cond = pickConditions(); // this battle's time of day and weather { t, w } (shared/conditions.js)
   // capture and hold: each side's tickets
   const tickets = { axis: TICKETS, allies: TICKETS };
   // the next battle's map, { id, name }: chosen when a battle ends (opts.pickNext), so the break can announce it.
@@ -174,7 +204,7 @@ function createGame(opts = {}) {
       this.client = client || null; this.isBot = !client;
       this.input = { th: 0, rot: 0, ax: 0, ay: 0, fire: false, mg: false };
       this.clsId = startClass(team, null);
-      this.score = 0; this.kills = 0; this.deaths = 0;
+      this.resetStats();
       this.reset();
     }
     reset(spawn) {
@@ -190,6 +220,31 @@ function createGame(opts = {}) {
       this.lastHit = -99; this.ai = null;
       this.resetParts();
       this.dmgBy = new Map();   // enemy tank -> { amt: damage dealt this life, pend: not yet paid out, t: last hit }
+      this.lifeKills = 0;
+    }
+    // ---- ribbons and medals (shared/awards.js) ----
+    // a fresh battle (or side): score, battle stats, ribbon counts and medals all start over
+    resetStats() {
+      this.score = this.kills = this.deaths = 0;
+      this.stats = {};            // stat or ribbon id -> count (AWARDS.STATS, AWARDS.RIBBONS)
+      this.medals = {};           // medal id -> class earned so far
+      this.killTimes = []; this.lifeKills = 0; this.spotSeen = new Map();
+    }
+    ribbon(id) {
+      if (!id || !AWARDS.RIBBONS[id] || phase !== 'play') return;
+      this.stats[id] = (this.stats[id] || 0) + 1;
+      if (this.client) pev(this, { e: 'rb', r: id });
+      this.checkMedals();
+    }
+    statView() { return Object.assign({}, this.stats, { score: this.score, kills: this.kills, deaths: this.deaths }); }
+    // newly earned medals (or a higher class) are announced as they come; end: also the ones only the end decides
+    checkMedals(end, topScore) {
+      if (!this.client) return;
+      const st = this.statView(), ctx = { end: !!end, topScore };
+      for (const id in AWARDS.MEDALS) {
+        const k = AWARDS.medalTier(AWARDS.MEDALS[id], st, ctx);
+        if (k > (this.medals[id] || 0)) { this.medals[id] = k; if (!end) pev(this, { e: 'md', m: id, k }); }
+      }
     }
     // spawn code: >= 0 = inside that held capture point, -1-k = rear assembly area k, null = any live rear
     placeAt(spawn) {
@@ -206,7 +261,8 @@ function createGame(opts = {}) {
         this.x = clamp(c.x + Math.cos(a) * d, 60, WORLD - 60); this.y = clamp(c.y + Math.sin(a) * d, 60, WORLD - 60);
         if (!bldHit(this.x, this.y, this.r + 12)) break;
       }
-      this.vx = this.vy = 0; this.invuln = 3;
+      this.vx = this.vy = 0; this.invuln = 3; this.lights = false;
+      this.supply = this.cls.support ? SUPPORT.BUILD.carry : 0; this.build = null;   // support trucks: guns carried
       this.hullA = Math.atan2(CENTER - this.y, CENTER - this.x); this.turA = this.hullA; this.gunRel = 0;
     }
     gunReload(i) {
@@ -265,10 +321,11 @@ function createGame(opts = {}) {
       this.regen = this.maxHp * 0.012;
       this.bodyDps = 60 * c.ram;
       // Heavy, sluggish drivetrains: lower top speed, slow acceleration, slow pivot.
-      this.speed = 150 * c.speed;
+      this.speed = c.kph * SPEED_PER_KPH * SPEED_MULT;                // world units/s (armor.js kph is km/h)
       const wheeled = c.style === 'halftrack' || c.style === 'truck';
       this.accel = 1.15 * (wheeled ? 1.3 : 1) / Math.pow(c.size, 1.5);
-      this.hullTurn = (wheeled ? 1.6 : 1.3) / Math.sqrt(c.size);
+      this.hullTurn = c.hullTraverse * Math.PI / 180 * HULL_TRAVERSE_MULT;   // rad/s (armor.js hullTraverse is degrees/s)
+      this.turnR = c.turnRadius * UNITS_PER_M;                       // wheels: tightest turn (armor.js turnRadius, metres)
       this.reloadT = 0.5;
       this.bSpd = 620;
       this.bDmg = 13;
@@ -335,7 +392,7 @@ function createGame(opts = {}) {
       bullets.push({
         id: nextId++, x: mx, y: my, a: fa,
         vx: Math.cos(fa) * spd + this.vx * 0.2, vy: Math.sin(fa) * spd + this.vy * 0.2,
-        r: 3, dmg: this.bDmg * m.dmg, hp: 8 * m.pen,
+        r: (m.cal || 7.9) >= HMG_CAL ? 4.2 : 3, dmg: this.bDmg * m.dmg, hp: 8 * m.pen,   // heavy MG rounds are bigger (drawn heavier too)
         team: this.team, owner: this, life: 1.45 * m.range, kind: 'mg',
         pen: m.penMm || 8, cal: m.cal || 7.9, splash: 0, accel: 0, maxSpd: 0, hits: [],
       });
@@ -414,13 +471,15 @@ function createGame(opts = {}) {
       // Hull-relative controls: A/D steer the hull, W/S throttle along it. No sideways movement.
       const th = inp.th, rot = inp.rot;
       const aimA = Math.atan2(inp.ay - this.y, inp.ax - this.x);
-      const trav = c.traverse * TRAVERSE_MULT * dt;
+      const trav = c.traverse * Math.PI / 180 * TRAVERSE_MULT * dt;   // traverse is in degrees/s (armor.js)
       const fwd0 = this.vx * Math.cos(this.hullA) + this.vy * Math.sin(this.hullA);
       const sf = clamp(fwd0 / this.speed, -1, 1);                   // signed speed fraction
       let turn;
       if (c.steer === 'neutral') turn = 1;                           // tracks counter-rotate: full pivot
       else if (c.steer === 'clutch') turn = 0.4 + 0.6 * Math.min(1, Math.abs(sf) * 2.5); // swing on a braked track
-      else turn = clamp(sf * 3, -1, 1);                              // wheels: no roll, no turn; reverse flips it
+      // wheels: the hull turns at speed / turning radius (tight when slow), up to its hullTraverse; no roll, no turn;
+      // reverse flips it
+      else turn = Math.sign(sf) * Math.min(1, Math.abs(fwd0) / this.turnR / this.hullTurn);
       // no tracks: the hull can't turn; a dead engine turns it slowly
       const dHull = rot * this.hullTurn * turn * dt * (tracksDown ? 0 : engineDown ? ARMOR.ENGINE_TURN : 1);
       this.hullA += dHull;
@@ -476,6 +535,9 @@ function createGame(opts = {}) {
         this.hp = Math.min(this.maxHp, this.hp + this.regen * dt * boost);
       }
 
+      updateBuild(this, dt);                                          // support trucks: building, refilling
+      // support trucks have no gun: the left button sounds the horn for as long as it's held (sent in the snapshot)
+      this.honk = !!(c.support && inp.fire);
       const firing = inp.fire && phase === 'play';
       if (firing && !this.wasFiring) {
         for (let i = 0; i < c.guns.length; i++) this.cds[i] = Math.max(this.cds[i], c.guns[i].delay * this.gunReload(i));
@@ -517,6 +579,7 @@ function createGame(opts = {}) {
   }
 
   function killTank(t, src) {
+    if (t.build) cancelBuild(t);                                       // a half-built gun goes with its truck
     t.alive = false; t.hp = 0; t.deathTime = time;
     t.deathX = t.x; t.deathY = t.y;
     t.deaths++;
@@ -524,22 +587,32 @@ function createGame(opts = {}) {
     ev({ e: 'w', x: r1(t.x), y: r1(t.y), c: t.cls.idx, r: r1(t.r), h: r3(t.hullA), u: r3(t.turA) });
     let kn = 'Defensive line', kt = null, kc = '';
     if (src && src.kind === 'tank') {
-      kn = src.name; kt = src.team; kc = src.cls.name;
+      kn = src.name; kt = src.team; kc = src.via || src.cls.name;   // via: the built gun that fired
       if (src.team !== t.team) {
         src.award('Armor Destroyed', killScore(t.cls)); src.kills++;
+        // battle stats for medals: heavies (and a light tank getting one), kills close together, kills in one
+        // life, the battle's first kill
+        const catOf = k => CATS[k.cls.cat] && CATS[k.cls.cat].key, st = src.stats;
+        if (/^ht/.test(catOf(t) || '')) { st.heavy = (st.heavy || 0) + 1; if (catOf(src) === 'lt') st.giant = (st.giant || 0) + 1; }
+        if (!firstKill && phase === 'play') { firstKill = true; st.first = 1; }
+        src.killTimes = src.killTimes.filter(k => time - k <= AWARDS.MULTI_WINDOW); src.killTimes.push(time);
+        st.multi = Math.max(st.multi || 0, src.killTimes.length);
+        st.streak = Math.max(st.streak || 0, ++src.lifeKills);
+        src.ribbon('kill');
         // where the killer is: inside a point the enemy holds (raiding) or one its own side holds (defending)
         const at = points.find(p => p.owner && inZone(src, p));
-        if (at && at.owner === t.team) src.award('Raiding', SCORE.raid);
-        if (at && at.owner === src.team) src.award('Defending', SCORE.defend);
+        if (at && at.owner === t.team) { src.award('Raiding', SCORE.raid); src.ribbon('raid'); }
+        if (at && at.owner === src.team) { src.award('Defending', SCORE.defend); src.ribbon('defend'); }
       }
     } else if (src && src.kind === 'ob') {
-      kn = src.type === 'bunker' ? 'Pillbox' : 'Fuel drum';
+      kn = src.E ? src.E.name : src.type === 'bunker' ? 'Pillbox' : 'Fuel drum';
     }
     // everyone else who did real damage recently gets an assist
     for (const [a, d] of t.dmgBy) {
-      if (a !== src && a.team !== t.team && d.amt >= ASSIST_SHARE * t.maxHp && time - d.t <= ASSIST_WINDOW) a.award('Armor Destroyed Assist', SCORE.assist);
+      if (a !== src && a.team !== t.team && d.amt >= ASSIST_SHARE * t.maxHp && time - d.t <= ASSIST_WINDOW) { a.award('Armor Destroyed Assist', SCORE.assist); a.ribbon('assist'); }
     }
     t.dmgBy.clear();
+    t.lifeKills = 0;
     ev({ e: 'k', kn, kt, kc, kr: src && src.kind === 'tank' ? src.rank : -1, vn: t.name, vt: t.team, vc: t.cls.name, vr: t.rank });
     if (t.client) {
       pev(t, { e: 'die', kn, kt, kc, score: t.score, kills: t.kills, deaths: t.deaths, secs: Math.floor(time - t.spawnTime),
@@ -556,16 +629,20 @@ function createGame(opts = {}) {
   // 1, 1.5, 2x for a 1, 2, 3+ strength edge; a point's capScale makes it that many times slower (O1: 2)
   const capRate = (n, p) => (1 + 0.5 * (Math.min(n, 3) - 1)) / CAP_TIME / (p.capScale || 1);
 
-  function rewardZone(p, team, n, text) {
-    for (const t of tanks) if (t.alive && t.team === team && inZone(t, p)) t.award(text, n);
+  function rewardZone(p, team, n, text, rib) {
+    for (const t of tanks) if (t.alive && t.team === team && inZone(t, p)) { t.award(text, n); t.ribbon(rib); }
   }
 
   function updatePoints(dt) {
     for (const p of points) {
       // each vehicle counts its capture weight (light tanks 2, see armor.js), not just 1
-      let nd = 0, ns = 0;
-      for (const t of tanks) if (t.alive && inZone(t, p)) { if (t.team === 'axis') nd += t.cls.capture; else ns += t.cls.capture; }
-      p.nd = nd; p.ns = ns;
+      // svd / svs: how much of each side's count its support trucks add beyond 1 each (shown on the HUD as "(+n)")
+      let nd = 0, ns = 0, svd = 0, svs = 0;
+      for (const t of tanks) if (t.alive && inZone(t, p)) {
+        const extra = t.cls.support ? t.cls.capture - 1 : 0;
+        if (t.team === 'axis') { nd += t.cls.capture; svd += extra; } else { ns += t.cls.capture; svs += extra; }
+      }
+      p.nd = nd; p.ns = ns; p.svd = svd; p.svs = svs;
       if (!p.active) {
         // locked: nobody can fight for it until a neighbouring point changes hands
         p.contested = false;
@@ -590,14 +667,14 @@ function createGame(opts = {}) {
         const by = enemyOf(p.owner);
         p.owner = null;
         ev({ e: 'cp', i: p.i, t: by, n: 1 });
-        rewardZone(p, by, SCORE.neutral, 'Point Neutralized');
+        rewardZone(p, by, SCORE.neutral, 'Point Neutralized', 'neutral');
         if (!p.line && by === ATTACKER) cutOff(p);
         updateAccess();
       }
       if (!p.owner && Math.abs(p.prog) >= 1) {
         p.owner = p.prog > 0 ? 'axis' : 'allies';
         ev({ e: 'cp', i: p.i, t: p.owner, n: 0 });
-        rewardZone(p, p.owner, SCORE.capture, 'Point Captured');
+        rewardZone(p, p.owner, SCORE.capture, 'Point Captured', 'capture');
         // the defender reaching an attack line's start point defeats that line
         if (p.line && p.k === 0 && p.owner === DEFENDER && !lineDead[p.line]) {
           lineDead[p.line] = true;
@@ -663,8 +740,11 @@ function createGame(opts = {}) {
       // fresh battle, fresh logistics (before the bots below redeploy)
       for (const c of clients) c.logiEnd = 0;
       for (const t of tanks) t.logiEnd = 0;
+      for (let i = obstacles.length - 1; i >= 0; i--) if (obstacles[i].E) obstacles.splice(i, 1);   // built guns go with the battle
+      firstKill = false;
+      cond = pickConditions();
       for (const t of tanks) {
-        t.score = t.kills = t.deaths = 0;
+        t.resetStats();
         if (t.isBot) { if (t.alive) { t.placeAt(null); t.hp = t.maxHp; t.resetParts(); } else respawnBot(t); }
         else if (t.alive) { t.placeAt(null); t.hp = t.maxHp; t.resetParts(); }
       }
@@ -695,6 +775,15 @@ function createGame(opts = {}) {
   }
   function forceWin(w, why = 0) {
     winner = w; winWhy = why;
+    // each player's battle in ribbons and medals, for the end screen (graded before the phase changes)
+    const topScore = Math.max(0, ...tanks.filter(k => !k.dummy).map(k => k.score));
+    for (const t of tanks) {
+      if (!t.client) continue;
+      t.checkMedals(true, topScore);
+      const rb = {};
+      for (const id in AWARDS.RIBBONS) if (t.stats[id]) rb[id] = t.stats[id];
+      pev(t, { e: 'bs', rb, md: Object.entries(t.medals) });
+    }
     phase = 'end'; phaseEnd = time + ROUND_END;
     nextMap = opts.pickNext ? opts.pickNext() : null;
     ev({ e: 're', w: winner, why, nx: nextMap ? nextMap.name : '' });
@@ -800,7 +889,15 @@ function createGame(opts = {}) {
     if (o.dead) return;
     o.hp -= amt;
     if (o.hp <= 0) {
-      o.dead = true; obCount[o.type]--;
+      o.dead = true; if (obCount[o.type] !== undefined) obCount[o.type]--;
+      if (o.E) {   // a built anti-tank gun knocked out
+        if (o.owner && o.owner.build && o.owner.build.o === o) o.owner.build = null;
+        ev({ e: 'x', x: r1(o.x), y: r1(o.y), s: 34 });
+        if (src && src.kind === 'tank' && src.team !== o.team) {
+          src.award('Gun Destroyed', SUPPORT.BUILD.score);
+          ev({ e: 'k', kn: src.name, kt: src.team, kc: src.via || src.cls.name, vn: o.E.name, vt: o.team, vc: '' });
+        }
+      }
       ev({ e: 'd', x: r1(o.x), y: r1(o.y), o: o.ti, r: o.r });
       if (o.T.explosive) explode(o.x, o.y, 100, 42, null, src, o);
       if (o.type === 'bunker') {
@@ -819,7 +916,7 @@ function createGame(opts = {}) {
       if (d < rad) t.damage(dmg * (1 - Math.max(0, d) / rad * 0.6), src);
     }
     for (const o of obstacles) {
-      if (o.dead || o === self) continue;
+      if (o.dead || o === self || (team && o.team === team)) continue;
       const dx = o.x - x, dy = o.y - y, d = Math.hypot(dx, dy) - o.r;
       if (d < rad) {
         damageOb(o, dmg * (1 - Math.max(0, d) / rad * 0.6), src);
@@ -851,6 +948,7 @@ function createGame(opts = {}) {
   // Bots
   // =====================================================================
   function botRange(c) {
+    if (!c.guns.length) return 0;
     if (c.guns.some(g => g.kind === 'rocket')) return 520;
     if (c.guns[0].kind === 'mg') return 300;
     if (isScout(c)) return 650;                              // scouts keep their distance
@@ -986,10 +1084,20 @@ function createGame(opts = {}) {
     const ai = t.ai, c = t.cls;
     t.input.mg = false; t.input.mgx = t.input.mgy = undefined;
     if (!c.mgs || phase !== 'play') return;
-    // they mostly leave the MGs alone: every few seconds there's only a small chance they'll use them for a while
+    // something the MGs actually go through: a vehicle whose side or rear armour they can penetrate (trucks), or an
+    // enemy gun's crew. Those they always shoot at; otherwise they mostly leave the MGs alone (every few seconds a
+    // small chance they'll use them for a while)
+    const mgPen = Math.max(...c.mgs.map(m => m.penMm || 8));
+    const soft = e => { const a = ARMOR.armorOf(e.clsId); return !a || Math.min(a[1], a[2]) <= mgPen; };
+    ai.softT = (ai.softT || 0) - dt;
+    if (ai.softT <= 0) {
+      ai.softT = 0.5;
+      ai.softNear = tanks.some(e => e.alive && e.team !== t.team && soft(e) && Math.hypot(e.x - t.x, e.y - t.y) < MG_RANGE)
+        || obstacles.some(o => o.E && !o.dead && o.team !== t.team && Math.hypot(o.x - t.x, o.y - t.y) < MG_RANGE && !bldLine(t.x, t.y, o.x, o.y));
+    }
     ai.mgMoodT = (ai.mgMoodT || 0) - dt;
     if (ai.mgMoodT <= 0) { ai.mgMoodT = rand(4, 8); ai.mgMood = Math.random() < 0.12; }
-    if (!ai.mgMood) return;
+    if (!ai.mgMood && !ai.softNear) return;
     ai.mgT = (ai.mgT || 0) - dt;
     if (ai.mgT <= 0) {
       ai.mgT = rand(0.2, 0.35);
@@ -998,9 +1106,14 @@ function createGame(opts = {}) {
         if (!e.alive || e.team === t.team || e.invuln > 0) continue;
         const d = Math.hypot(e.x - t.x, e.y - t.y);
         if (d > MG_RANGE) continue;
-        const soft = e.cls.style === 'halftrack' || e.cls.style === 'truck';
-        const s = d * (soft ? 0.5 : 1);
+        const s = d * (soft(e) ? 0.3 : 1);
         if (s < bs) { bs = s; best = e; }
+      }
+      for (const o of obstacles) {   // enemy gun crews behind their shields: worth a burst
+        if (!o.E || o.dead || o.team === t.team || o.grow < 0.2) continue;
+        const d = Math.hypot(o.x - t.x, o.y - t.y);
+        if (d > MG_RANGE || bldLine(t.x, t.y, o.x, o.y)) continue;
+        if (d * 0.4 < bs) { bs = d * 0.4; best = o; }
       }
       // nothing to shoot at: rake nearby supplies
       if (!best && ai.ob && !ai.ob.dead && Math.hypot(ai.ob.x - t.x, ai.ob.y - t.y) < 420) best = ai.ob;
@@ -1077,7 +1190,8 @@ function createGame(opts = {}) {
   function botThink(t, dt) {
     const ai = t.ai, c = t.cls;
     if (ARMOR.REPAIR_KIT.enabled && phase === 'play' && time >= (t.kitAt || 0) && ARMOR.COMPONENT_IDS.some(k => t.parts[k].down > 4)) t.useKit();
-    const sight = 900 * t.fov;
+    const sight = 900 * t.fov * COND.sightOf(cond);   // night, fog and rain shorten it (not for a vehicle showing lights)
+    if (c.support) { truckThink(t, dt, sight); return; }
     ai.timer -= dt;
     if (ai.timer <= 0) {
       ai.timer = rand(0.25, 0.45);
@@ -1093,10 +1207,13 @@ function createGame(opts = {}) {
         const d = Math.hypot(e.x - t.x, e.y - t.y) * (bldLine(t.x, t.y, e.x, e.y) ? 1.6 : 1)
           * (ws.ratio >= 1 ? 1 : tracksTarget ? 1.3 : ws.ratio >= 0.7 ? 1.6 : 2.6)
           / (isSpotted(t.team, e) ? SPOT_REACH : 1)
-          * (WOODS.inside(e.x, e.y) && !isSpotted(t.team, e) ? WOODS.HIDE : 1);   // hard to pick out among the trees
+          * (WOODS.inside(e.x, e.y) && !isSpotted(t.team, e) ? WOODS.HIDE : 1)   // hard to pick out among the trees
+          * (e.lights ? COND.sightOf(cond) : 1);   // headlights in the dark: seen as far as on a clear day
         if (d < bd) { bd = d; best = e; }
       }
       ai.tgt = best;
+      // headlights: on in the dark while there's nothing to shoot at, off the moment there is
+      t.lights = COND.HEADLIGHTS.enabled && !best && COND.darkOf(cond);
       // scouts mark the nearest enemy they can see that isn't marked already
       if (ai.scout && time >= ai.markT && phase === 'play') {
         let m = null, md = sight;
@@ -1115,13 +1232,22 @@ function createGame(opts = {}) {
       // only plink at nearby obstacles; bots no longer drive off to farm them
       let bo = null, bs = 0;
       for (const o of obstacles) {
-        if (o.dead) continue;
+        if (o.dead || o.team === t.team) continue;
         const d = Math.hypot(o.x - t.x, o.y - t.y);
-        if (d > 480) continue;
-        const s = (o.T.explosive ? 2 : 1) / (d + 150);
+        if (d > (o.E ? sight * 0.8 : 480) || (o.E && bldLine(t.x, t.y, o.x, o.y))) continue;
+        const s = (o.E ? 3 : o.T.explosive ? 2 : 1) / (d + 150);
         if (s > bs) { bs = s; bo = o; }
       }
       ai.ob = bo;
+      // a gun that has just fired at it: return fire with the main gun, ahead of any vehicle not much closer
+      ai.gunTgt = null;
+      const sb = ai.shotBy;
+      if (sb && !sb.o.dead && time - sb.at < GUN_REPLY_TIME) {
+        const gd = Math.hypot(sb.o.x - t.x, sb.o.y - t.y);
+        if (gd < sight * 1.3 && !bldLine(t.x, t.y, sb.o.x, sb.o.y) && (!best || gd * 0.6 < bd)) {
+          ai.gunTgt = sb.o; ai.tgt = null; ai.ob = sb.o;
+        }
+      }
     }
     ai.objT -= dt;
     const curObj = points[ai.obj];
@@ -1183,6 +1309,16 @@ function createGame(opts = {}) {
         onObj = Math.hypot(p.x - t.x, p.y - t.y) < p.r * 0.8;
         if (d > 60) { mx = dx / d; my = dy / d; }
       }
+      const fl = ai.flash;
+      if (!e && !ai.gunTgt && fl && fl.go && !fl.o.dead && time - fl.at < GUN_HUNT_TIME && c.style !== 'casemate') {
+        const fd = Math.hypot(fl.o.x - t.x, fl.o.y - t.y);
+        // close in until it can see the gun past any cover, then the plinking above takes over
+        if (fd > sight * 0.55 || bldLine(t.x, t.y, fl.o.x, fl.o.y)) {
+          const via = WATER.route(t.x, t.y, fl.o.x, fl.o.y) || fl.o;
+          const hx = via.x - t.x, hy = via.y - t.y, hd = Math.hypot(hx, hy) || 1;
+          mx = hx / hd; my = hy / hd;
+        }
+      }
       if (e) {
         const dx = e.x - t.x, dy = e.y - t.y, d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
         const desired = botRange(c);
@@ -1203,7 +1339,7 @@ function createGame(opts = {}) {
         fire = aimAt(spot.x, spot.y, e.vx, e.vy) && d < reach * 0.85;
       } else if (ai.ob && !ai.ob.dead) {
         const o = ai.ob;
-        fire = aimAt(o.x, o.y, o.vx, o.vy) && Math.hypot(o.x - t.x, o.y - t.y) < 480;
+        fire = aimAt(o.x, o.y, o.vx, o.vy) && Math.hypot(o.x - t.x, o.y - t.y) < (o === ai.gunTgt ? sight * 1.3 : o.E ? sight * 0.8 : 480);
       }
     }
     if (phase !== 'play') { mx = my = 0; fire = false; }
@@ -1344,8 +1480,10 @@ function createGame(opts = {}) {
           o.x += nx * ov * so; o.y += ny * ov * so;
           t.vx -= nx * ov * 2 * st; t.vy -= ny * ov * 2 * st;
           o.vx += nx * ov * 3 * so; o.vy += ny * ov * 3 * so;
-          t.damage(o.T.body * dt, o);
-          damageOb(o, t.bodyDps * dt, t);
+          if (!(o.team && o.team === t.team)) {   // no ramming damage either way between a side and its own guns
+            t.damage(o.T.body * dt, o);
+            damageOb(o, t.bodyDps * dt, t);
+          }
           if (!t.alive) break outer;
         }
       }
@@ -1362,17 +1500,181 @@ function createGame(opts = {}) {
     for (let i = obstacles.length - 1; i >= 0; i--) if (obstacles[i].dead) obstacles.splice(i, 1);
   }
 
+  // =====================================================================
+  // Support trucks and the anti-tank guns they build (shared/support.js)
+  // =====================================================================
+  const BUILD = SUPPORT.BUILD;
+  const emplOf = t => SUPPORT.EMPLACEMENTS[SUPPORT.TRUCK_BUILDS[t.clsId]];
+  // guns of t's standing (finished or being built)
+  const gunsOf = (t, E) => obstacles.reduce((n, o) => n + (o.E && !o.dead && o.owner === t && (!E || o.E === E) ? 1 : 0), 0);
+  // how many guns this player has standing that count against the limit for the gun its truck builds, and that limit:
+  // a gun with its own max (the heavy ones) counts only its own kind; the rest count all of the player's guns
+  const gunLimit = t => {
+    const E = emplOf(t);
+    return E && E.max ? [gunsOf(t, E), E.max] : [gunsOf(t), BUILD.maxAlive];
+  };
+  // start building in front of the truck (or, while building, stop); returns a message if it can't
+  function startBuild(t) {
+    if (!t.cls.support) return null;
+    if (t.build) { cancelBuild(t, 'Building cancelled'); return null; }
+    if (phase !== 'play') return 'Wait for the battle to start';
+    const E = emplOf(t);
+    if (!E) return null;
+    if (t.supply <= 0) return 'No guns left on the truck: drive back to your rear to reload';
+    const [up, lim] = gunLimit(t);
+    if (up >= lim) return `You already have ${lim} ${E.max ? E.name + 's' : 'guns'} standing`;
+    if (Math.hypot(t.vx, t.vy) > BUILD.still) return 'Stop the truck to build';
+    const c = Math.cos(t.hullA), sn = Math.sin(t.hullA), d = t.hl + BUILD.ahead + E.r;
+    const x = t.x + c * d, y = t.y + sn * d;
+    const room = x > E.r && y > E.r && x < WORLD - E.r && y < WORLD - E.r && !bldHit(x, y, E.r + 6) && !WATER.hit(x, y, E.r + 4)
+      && !obstacles.some(o => !o.dead && Math.hypot(o.x - x, o.y - y) < o.r + E.r + 6)
+      && !tanks.some(k => k.alive && k !== t && Math.hypot(k.x - x, k.y - y) < k.r + E.r);
+    if (!room) return 'No room to set a gun down there';
+    const id = SUPPORT.TRUCK_BUILDS[t.clsId];
+    const o = { id: nextId++, kind: 'ob', type: id, ti: OB_TYPES.indexOf(id), T: OB[id], E, x, y, vx: 0, vy: 0, r: E.r,
+      hp: E.hp, maxHp: E.hp, a: t.hullA, grow: 0, cd: 1.5, gunA: t.hullA, dead: false, team: t.team, owner: t };
+    obstacles.push(o);
+    t.build = { o, t: 0 };
+    if (t.client) pev(t, { e: 'm', text: `Emplacing a ${E.name}: keep the truck still`, d: 2 });
+    return null;
+  }
+  function cancelBuild(t, msg) {
+    if (!t.build) return;
+    t.build.o.dead = true;
+    t.build = null;
+    if (msg && t.client) pev(t, { e: 'm', text: msg, d: 1.6 });
+  }
+  function updateBuild(t, dt) {
+    if (!t.cls.support) return;
+    // reload at one of your side's rears
+    if (t.supply < BUILD.carry && rearsOf(t.team).some(k => Math.hypot(REARS[k].x - t.x, REARS[k].y - t.y) < 320)) {
+      t.supply = BUILD.carry;
+      if (t.client) pev(t, { e: 'm', text: `Truck reloaded: ${BUILD.carry} guns`, d: 1.6 });
+    }
+    const b = t.build;
+    if (!b) return;
+    if (b.o.dead) { t.build = null; if (t.client) pev(t, { e: 'm', text: 'The gun was knocked out before it was ready', d: 1.8 }); return; }
+    if (Math.hypot(t.vx, t.vy) > BUILD.still * 1.5 || phase !== 'play') { cancelBuild(t, 'Building stopped: the truck moved'); return; }
+    b.t += dt;
+    b.o.grow = Math.min(1, b.t / BUILD.time);
+    if (b.t >= BUILD.time) {
+      t.build = null; t.supply--;
+      t.award('Gun Emplaced', BUILD.score); t.ribbon('built');
+    }
+  }
+  // a built gun's crew: engage the nearest enemy vehicle it can see inside its arc
+  function gunThink(o, dt) {
+    if (o.grow < 1) {   // still being built (a builder that's gone leaves nothing behind)
+      if (!o.owner || !o.owner.build || o.owner.build.o !== o) o.dead = true;
+      return;
+    }
+    const E = o.E, sight = 900 * E.fov * COND.sightOf(cond);   // the same rule as vehicles' sight
+    let best = null, bd = sight;
+    for (const t of tanks) {
+      if (!t.alive || t.team === o.team || t.invuln > 0) continue;
+      const brg = Math.atan2(t.y - o.y, t.x - o.x), inArc = Math.abs(angDiff(brg, o.a)) <= E.arc + 0.08;
+      const d = Math.hypot(t.x - o.x, t.y - o.y) * (inArc ? 1 : 1.5)   // ones it must swing round for count as further
+        * (WOODS.inside(t.x, t.y) && !isSpotted(o.team, t) ? WOODS.HIDE : 1)
+        / (isSpotted(o.team, t) ? SPOT_REACH : 1)
+        * (t.lights ? COND.sightOf(cond) : 1);
+      if (d < bd && !bldLine(o.x, o.y, t.x, t.y)) { bd = d; best = t; }
+    }
+    o.cd -= dt;
+    const turn = E.traverse * Math.PI / 180 * TRAVERSE_MULT * dt, spd = 620 * E.gun.spd;
+    if (!best) { o.gunA = angDiff(turnToward(o.gunA, o.a, turn * 0.5), 0); return; }
+    const d = Math.hypot(best.x - o.x, best.y - o.y), tt = d / spd;
+    let ta = Math.atan2(best.y + best.vy * tt - o.y, best.x + best.vx * tt - o.x);
+    // outside the arc: the crew heaves the trails round, slowly, until it's inside
+    if (Math.abs(angDiff(ta, o.a)) > E.arc * 0.85) o.a = angDiff(turnToward(o.a, ta, E.shift * Math.PI / 180 * dt), 0);
+    ta = o.a + clamp(angDiff(ta, o.a), -E.arc, E.arc);
+    o.gunA = angDiff(turnToward(o.gunA, ta, turn), 0);
+    if (o.cd > 0 || Math.abs(angDiff(o.gunA, ta)) > 0.04) return;
+    o.cd = E.reload;
+    const fa = o.gunA + (Math.random() - 0.5) * 2 * E.gun.spread, L = o.r * E.barrel[0] * 0.95;
+    const mx = o.x + Math.cos(o.gunA) * L, my = o.y + Math.sin(o.gunA) * L;
+    const owner = o.owner && tanks.includes(o.owner) ? o.owner : o;
+    bullets.push({ id: nextId++, x: mx, y: my, a: fa, vx: Math.cos(fa) * spd, vy: Math.sin(fa) * spd,
+      r: Math.max(3, E.calMm / 20), dmg: 13 * E.gun.dmg * DMG_MULT.shell, hp: 13 * 1.2, team: o.team, owner, src: o, via: E.name,
+      life: 1.45 * E.gun.range, kind: 'shell', pen: E.penMm, cal: E.calMm, splash: 0, accel: 0, maxSpd: spd * 1.15, hits: [] });
+    ev({ e: 'gf', x: r1(mx), y: r1(my), a: r3(fa), mm: E.calMm });
+    // the flash gives it away: the vehicle it's shooting at knows exactly where it is, and enemy bots nearby
+    // that see the flash may go and look for it
+    if (best.ai) best.ai.shotBy = { o, at: time };
+    for (const k of tanks) {
+      if (!k.ai || !k.alive || k.team === o.team || k.cls.support) continue;
+      const kd = Math.hypot(k.x - o.x, k.y - o.y);
+      if (kd < GUN_FLASH_SEEN && (!k.ai.flash || k.ai.flash.o !== o)) k.ai.flash = { o, at: time, go: Math.random() < GUN_HUNT_CHANCE };
+      else if (k.ai.flash && k.ai.flash.o === o) k.ai.flash.at = time;
+    }
+  }
+  // A bot in a truck: picks a spot a little behind the objective it's working toward, drives there (front toward
+  // the enemy), stops and builds; runs from any enemy it sees; drives home to reload when it's out of guns.
+  function truckThink(t, dt, sight) {
+    const ai = t.ai;
+    ai.timer -= dt;
+    if (ai.timer <= 0) {
+      ai.timer = rand(0.3, 0.5);
+      let thr = null, td = Math.min(sight * 0.5, 420);   // only a close enemy sends it running
+      for (const e of tanks) {
+        if (!e.alive || e.team === t.team) continue;
+        const d = Math.hypot(e.x - t.x, e.y - t.y);
+        if (d < td && !bldLine(t.x, t.y, e.x, e.y)) { td = d; thr = e; }
+      }
+      ai.tgt = thr;
+    }
+    ai.objT -= dt;
+    if (ai.objT <= 0 || !points[ai.obj]) { ai.objT = rand(12, 20); ai.obj = pickObjective(t); ai.site = null; }
+    const rks = rearsOf(t.team), home = rks.length ? REARS[rks.reduce((a, b) => (Math.hypot(REARS[a].x - t.x, REARS[a].y - t.y) < Math.hypot(REARS[b].x - t.x, REARS[b].y - t.y) ? a : b))] : null;
+    t.input.ax = t.x + Math.cos(t.hullA) * 200; t.input.ay = t.y + Math.sin(t.hullA) * 200; t.input.fire = false;
+    if (t.build) { t.input.th = 0; t.input.rot = 0; return; }   // hold still while the gun goes in
+    let gx = null, gy = null, stopThere = false;
+    const p = points[ai.obj];
+    if (ai.tgt && home) { gx = home.x; gy = home.y; ai.site = null; }      // run for it
+    else if (t.supply <= 0 && home) { gx = home.x; gy = home.y; }          // reload at the rear
+    else if (p && home && gunLimit(t)[0] < gunLimit(t)[1] && phase === 'play') {
+      if (!ai.site) {   // behind the objective, toward home, a little to one side
+        const hx = home.x - p.x, hy = home.y - p.y, hd = Math.hypot(hx, hy) || 1, back = p.r + rand(40, 160), side = rand(-1, 1) * p.r * 0.8;
+        ai.site = { x: p.x + hx / hd * back - hy / hd * side, y: p.y + hy / hd * back + hx / hd * side };
+      }
+      gx = ai.site.x; gy = ai.site.y; stopThere = true;
+    }
+    let mx = 0, my = 0;
+    if (gx !== null && phase === 'play') {
+      const via = WATER.route(t.x, t.y, gx, gy) || { x: gx, y: gy };
+      const dx = via.x - t.x, dy = via.y - t.y, d = Math.hypot(dx, dy);
+      if (stopThere && Math.hypot(gx - t.x, gy - t.y) < 110) {   // near enough: brake, and build where it stops
+        if (Math.hypot(t.vx, t.vy) <= BUILD.still) {
+          const err = startBuild(t);
+          ai.site = null;                                                  // next gun: somewhere else
+          if (err && /room/.test(err)) ai.objT = Math.min(ai.objT, rand(1, 3));
+        }
+      } else if (d > 20) { mx = dx / d; my = dy / d; }
+    }
+    if (mx || my) [mx, my] = steerAround(t, mx, my);
+    let th = 0, rot = 0;
+    if (mx || my) {   // wheels: steer while rolling forward, never pivot
+      const dd = angDiff(Math.atan2(my, mx), t.hullA);
+      rot = clamp(dd * 3, -1, 1);
+      th = Math.max(0.55, Math.max(0, Math.cos(dd)) ** 2);
+    }
+    if (Math.abs(th) > 0.3 && Math.hypot(t.vx, t.vy) < 12) ai.stuckT += dt; else ai.stuckT = Math.max(0, ai.stuckT - dt * 2);
+    if (ai.stuckT > 1.2) { ai.stuckT = 0; ai.unstick = rand(0.8, 1.4); ai.unTh = -Math.sign(th || 1); ai.side = -ai.side; }
+    if (ai.unstick > 0) { ai.unstick -= dt; th = ai.unTh; rot = ai.side; }
+    t.input.th = th; t.input.rot = rot;
+  }
+
   function updateObstacles(dt) {
     for (const o of obstacles) {
       if (o.dead) continue;
-      o.grow = Math.min(1, o.grow + dt * 3);
+      if (!o.E) o.grow = Math.min(1, o.grow + dt * 3);   // built guns grow as they are built
       if (o.T.mass < Infinity) {
         const f = Math.exp(-dt * 3);
         o.vx *= f; o.vy *= f;
         o.x = clamp(o.x + o.vx * dt, o.r, WORLD - o.r); o.y = clamp(o.y + o.vy * dt, o.r, WORLD - o.r);
         bldCollide(o, o.r);
-        o.a += (Math.abs(o.vx) + Math.abs(o.vy)) * 0.0015 * dt * (o.id % 2 ? 1 : -1);
+        if (!o.E) o.a += (Math.abs(o.vx) + Math.abs(o.vy)) * 0.0015 * dt * (o.id % 2 ? 1 : -1);
       }
+      if (o.E) { gunThink(o, dt); continue; }
       if (o.T.gun) {
         let best = null, bd = 600;
         for (const t of tanks) {
@@ -1451,7 +1753,7 @@ function createGame(opts = {}) {
     const label = ARMOR.COMPONENTS[k].name.split(' ').map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
     const scorer = src && src.kind === 'tank' && src.team !== e.team ? src : null;
     if (p.hp > 0) { if (scorer) scorer.award(label + ' Damaged', SCORE.partHit); return; }
-    if (scorer) scorer.award(label + ' Destroyed', SCORE.partKill[k] || 40);
+    if (scorer) { scorer.award(label + ' Destroyed', SCORE.partKill[k] || 40); scorer.stats.parts = (scorer.stats.parts || 0) + 1; scorer.ribbon(PART_RIBBON[k]); }
     p.hp = 0; p.down = ARMOR.COMPONENTS[k].repair; p.side = v >= 0 ? 1 : -1; p.fxT = ARMOR.COMPONENTS[k].fx || 0;
     const name = ARMOR.COMPONENTS[k].name.toUpperCase() + ' DESTROYED';
     if (src && src.client) pev(src, { e: 't', x: r1(at.x), y: r1(at.y - 24), text: name, c: '#ffb347', s: 15 });
@@ -1507,12 +1809,20 @@ function createGame(opts = {}) {
           b.x = hit.x; b.y = hit.y;
           const hp0 = e.hp;
           hitParts(e, b, hit, res);
+          if (b.via && b.owner) b.owner.via = b.via;   // so a kill names the gun
           if (res.out === 'pen') e.damage(b.dmg, b.owner);
           else if (res.out === 'bounce' && NONPEN_DMG > 0 && b.kind !== 'mg') e.damage(b.dmg * NONPEN_DMG, b.owner, false, true);
+          if (b.via && b.owner) b.owner.via = null;
           if (e.dummy && b.kind !== 'mg' && b.owner && b.owner.client) rangeReadout(b, e, hit, res, hp0);
+          // ribbons: the shooter's for how the shell landed, the target's when its armour held
+          if (b.kind !== 'mg' && b.owner && b.owner.kind === 'tank') {
+            b.owner.ribbon(res.out === 'pen' ? 'pen' : res.out === 'ric' ? 'ric' : 'bounce');
+            if (res.out !== 'pen' && !e.dummy && b.owner.team !== e.team) e.ribbon('blocked');
+          }
           // a shell bounced off a player's tank: a distinct clang for them, and a grey direction marker
-          if (res.out !== 'pen' && b.kind !== 'mg' && e.client && b.owner && b.owner.x !== undefined)
-            pev(e, { e: 'dh', x: r1(b.owner.x), y: r1(b.owner.y), s: 0.2, g: 1, r: res.out === 'ric' ? 1 : 0 });
+          const from = b.src || b.owner;   // a built gun's round: from the gun, not the truck that built it
+          if (res.out !== 'pen' && b.kind !== 'mg' && e.client && from && from.x !== undefined)
+            pev(e, { e: 'dh', x: r1(from.x), y: r1(from.y), s: 0.2, g: 1, r: res.out === 'ric' ? 1 : 0 });
           // feedback: shooter and target see what happened (MG rounds only on a penetration of the rear)
           const lbl = res.out === 'ric' ? ['RICOCHET', '#c8c8c8'] : res.out === 'bounce' ? ['NON-PENETRATION', '#c8c8c8']
             : hit.face === 'rear' ? ['REAR HIT', '#ffb347'] : null;
@@ -1534,7 +1844,7 @@ function createGame(opts = {}) {
           dead = true;          // penetrated (stopped inside) or bounced off without skipping: round is spent
           break;
         }
-        if (e.dead || b.team === 'x') continue;
+        if (e.dead || b.team === 'x' || (e.team && e.team === b.team)) continue;
         const dx = e.x - b.x, dy = e.y - b.y, rr = e.r + b.r;
         if (dx * dx + dy * dy > rr * rr) continue;
         b.hits.push(e.id);
@@ -1550,22 +1860,6 @@ function createGame(opts = {}) {
       }
       if (dead) bullets.splice(i, 1);
     }
-    // shell vs shell
-    for (let i = 0; i < bullets.length; i++) {
-      const a = bullets[i];
-      if (a.hp <= 0) continue;
-      for (let j = i + 1; j < bullets.length; j++) {
-        const b = bullets[j];
-        if (a.team === b.team || b.hp <= 0) continue;
-        const dx = a.x - b.x, dy = a.y - b.y, rr = a.r + b.r;
-        if (dx * dx + dy * dy > rr * rr) continue;
-        const ad = a.dmg, bd = b.dmg;
-        a.hp -= bd; b.hp -= ad;
-        ev({ e: 'bb', x: r1((a.x + b.x) / 2), y: r1((a.y + b.y) / 2), s: r1((a.r + b.r) * 1.2) });
-        if (a.hp <= 0) break;
-      }
-    }
-    for (let i = bullets.length - 1; i >= 0; i--) if (bullets[i].hp <= 0) bullets.splice(i, 1);
   }
 
   // =====================================================================
@@ -1586,6 +1880,7 @@ function createGame(opts = {}) {
   }
   function removeTank(client) {
     if (!client.tank) return;
+    if (client.tank.build) cancelBuild(client.tank);
     const i = tanks.indexOf(client.tank);
     if (i >= 0) tanks.splice(i, 1);
     client.tank = null;
@@ -1627,7 +1922,7 @@ function createGame(opts = {}) {
           if (switched) client.lockTeam = team;
           const sp = checkSpawn(t, m.sp, team);
           client.lookX = client.lookY = undefined;
-          if (switched) { t.team = team; t.score = t.kills = t.deaths = 0; }
+          if (switched) { t.team = team; t.resetStats(); }
           deploy(t, m.c, sp);
           if (switched) balanceBots();
         }
@@ -1640,7 +1935,7 @@ function createGame(opts = {}) {
         if (!t) break;
         if (phase === 'play') { pev(t, { e: 'm', text: 'You can only switch sides between battles', d: 3 }); break; }
         t.team = enemyOf(t.team); client.lockTeam = t.team;
-        t.score = t.kills = t.deaths = 0;
+        t.resetStats();
         if (t.alive) { t.clsId = validClass(m.c, t.team, null); t.reset(null); }
         balanceBots();
         pev(t, { e: 'm', text: `Now fighting for ${SIDE_NATIONS[t.team].length > 1 ? 'the ' + sideName(t.team) : sideName(t.team)}`, d: 3 });
@@ -1673,9 +1968,25 @@ function createGame(opts = {}) {
           client.lastMark = time;
           const mk = { e: 'mk', x: r1(num(m.x, 0, WORLD, t.x)), y: r1(num(m.y, 0, WORLD, t.y)), c: m.c, by: t.name };
           for (const k of tanks) if (k.client && k.team === t.team) pev(k, mk);
+          // a mark that really is on an enemy earns a ribbon (each enemy once every so often)
+          let near = null, nd = SPOT_RIBBON_R;
+          for (const k of tanks) {
+            if (!k.alive || k.team === t.team || k.dummy) continue;
+            const d = Math.hypot(k.x - mk.x, k.y - mk.y);
+            if (d < nd) { nd = d; near = k; }
+          }
+          if (near && time - (t.spotSeen.get(near.id) ?? -99) >= SPOT_RIBBON_EVERY) { t.spotSeen.set(near.id, time); t.ribbon('spot'); }
         }
         break;
       // repair kit (R)
+      case 'build': {
+        const err = t && t.alive ? startBuild(t) : null;
+        if (err && t.client) pev(t, { e: 'm', text: err, d: 1.8 });
+        break;
+      }
+      case 'lights':
+        if (t && t.alive && COND.HEADLIGHTS.enabled) t.lights = !!m.on;
+        break;
       case 'kit':
         if (ARMOR.REPAIR_KIT.enabled && t && t.alive && phase === 'play' && !t.useKit()) {
           if (time < (t.kitAt || 0)) pev(t, { e: 'm', text: `Repair kit ready in ${Math.ceil(t.kitAt - time)} s`, d: 1.5 });
@@ -1735,13 +2046,13 @@ function createGame(opts = {}) {
     for (const k of tanks) {
       if (!k.alive) continue;
       T.push([k.id, TEAM_IDS.indexOf(k.team), k.cls.idx, r1(k.x), r1(k.y), r3(k.hullA), r3(k.turA), r1(k.r),
-        r2(k.hp / k.maxHp), k.invuln > 0 ? 1 : 0, k.name, k.cls.mgs ? k.mgRel.map(r2) : 0, k.rank, k.partsFx()]);
+        r2(k.hp / k.maxHp), k.invuln > 0 ? 1 : 0, k.name, k.cls.mgs ? k.mgRel.map(r2) : 0, k.rank, k.partsFx(), k.lights ? 1 : 0, k.honk ? 1 : 0]);
     }
     const B = [];
     // last field: 1 if this client fired it (so it can draw its own rounds differently)
     for (const b of bullets) if (near(b.x, b.y)) B.push([b.id, r1(b.x), r1(b.y), r1(b.r), TEAM_IDS.indexOf(b.team), KINDS.indexOf(b.kind), r3(b.a), t && b.owner === t ? 1 : 0]);
     const O = [];
-    for (const o of obstacles) if (!o.dead && near(o.x, o.y, o.r)) O.push([o.id, o.ti, r1(o.x), r1(o.y), r3(o.a), r2(o.hp / o.maxHp), r3(o.gunA), r2(o.grow)]);
+    for (const o of obstacles) if (!o.dead && near(o.x, o.y, o.r)) O.push([o.id, o.ti, r1(o.x), r1(o.y), r3(o.a), r2(o.hp / o.maxHp), r3(o.gunA), r2(o.grow), o.team ? TEAM_IDS.indexOf(o.team) : -1, o.E && o.owner ? o.owner.name : 0, o.E && o.owner ? o.owner.id : 0]);   // built guns: who built it
     const E = [];
     for (const e of events) if (e.x === undefined || near(e.x, e.y, 400)) E.push(e);
     for (const e of client.pending) E.push(e);
@@ -1749,9 +2060,10 @@ function createGame(opts = {}) {
 
     const snap = { t: 's', tm: r3(time), T, B, O, E };
     // conquest state is tiny, so it goes out every snapshot
-    snap.cp = points.map(p => [r2(p.prog), p.owner === 'axis' ? 1 : p.owner === 'allies' ? 2 : 0, p.contested ? 1 : 0, p.active ? 1 : 0, p.nd, p.ns, p.canAtt ? 1 : 0, p.canDef ? 1 : 0]);
+    snap.cp = points.map(p => [r2(p.prog), p.owner === 'axis' ? 1 : p.owner === 'allies' ? 2 : 0, p.contested ? 1 : 0, p.active ? 1 : 0, p.nd, p.ns, p.canAtt ? 1 : 0, p.canDef ? 1 : 0, p.svd || 0, p.svs || 0]);
     snap.ln = LINES.map(L => (lineClosed[L] ? 2 : lineDead[L] ? 1 : 0));   // 2 = closed this battle, 1 = defeated
     snap.rs = [reserveTotal('axis'), reserveTotal('allies')];
+    snap.wx = [cond.t, cond.w];   // time of day, weather
     snap.rl = LINES.map(L => (lineDead[L] ? null : reserves[ATTACKER][L]));
     snap.ph = phase === 'play' ? 0 : [winner === 'axis' ? 1 : 2, Math.max(0, Math.ceil(phaseEnd - time)), winWhy, nextMap ? nextMap.name : ''];
     if (phase === 'play' && !RANGE) snap.bt = Math.max(0, Math.ceil(battleEnd - time));   // battle clock
@@ -1768,8 +2080,10 @@ function createGame(opts = {}) {
       // per component (armor.js COMPONENT_IDS order): pt seconds until repaired (0 = working), ph health 0..1
       snap.you = { pt: ARMOR.COMPONENT_IDS.map(k => Math.ceil(t.parts[k].down)), ph: ARMOR.COMPONENT_IDS.map(k => r2(t.parts[k].hp / t.parts[k].max)), id: t.id, alive: t.alive ? 1 : 0, score: t.score, rank: t.rank, deaths: t.deaths, c: t.cls.idx, kills: t.kills, fov: r3(t.fov), team: t.team, kc: Math.max(0, Math.ceil((t.kitAt || 0) - time)),
         // reload progress; a magazine gun only shows it while changing magazines (am = rounds left)
-        rl: !t.alive ? 0 : t.cls.guns[0].clip ? (t.magLoad[0] ? r2(clamp(t.cds[0] / t.gunReload(0), 0, 1)) : 0) : r2(clamp(t.cds[0] / t.gunReload(0), 0, 1)),
-        am: t.cls.guns[0].clip ? t.ammo[0] : undefined,
+        rl: !t.alive || !t.cls.guns.length ? 0 : t.cls.guns[0].clip ? (t.magLoad[0] ? r2(clamp(t.cds[0] / t.gunReload(0), 0, 1)) : 0) : r2(clamp(t.cds[0] / t.gunReload(0), 0, 1)),
+        am: t.cls.guns.length && t.cls.guns[0].clip ? t.ammo[0] : undefined,
+        // support trucks: guns still carried, building progress (0..1), and guns of yours standing
+        sv: t.cls.support ? [t.supply, t.build ? r2(t.build.t / SUPPORT.BUILD.time) : 0, ...gunLimit(t)] : undefined,
         // main gun ammo: AP left, APCR left, which is loaded (0 AP, 1 APCR)
         ap: t.ammoAP > 0 ? 1 : 0, ar: t.ammoAPCR > 0 ? 1 : 0, as: t.ammoSel === 'apcr' ? 1 : 0, aq: t.ammoNext === 'apcr' ? 1 : 0,
         mb: t.cls.mgs ? t.mgBear.reduce((m, b, i) => m | (b ? 1 << i : 0), 0) : 0,
@@ -1792,9 +2106,10 @@ function createGame(opts = {}) {
     get time() { return time; },
     get phase() { return phase; },
     // read-only view of the battle, for tests and tools
-    inspect: () => ({ phase, winner, closed: { ...lineClosed }, dead: { ...lineDead },
+    inspect: () => ({ phase, winner, cond: { ...cond }, closed: { ...lineClosed }, dead: { ...lineDead },
       points: points.map(p => ({ id: p.id, owner: p.owner })),
-      tanks: tanks.map(t => ({ team: t.team, alive: t.alive, bot: !!t.isBot, x: t.x, y: t.y, vx: t.vx, vy: t.vy, r: t.r })) }),
+      tanks: tanks.map(t => ({ team: t.team, alive: t.alive, bot: !!t.isBot, x: t.x, y: t.y, vx: t.vx, vy: t.vy, r: t.r,
+        id: t.id, name: t.name, cls: t.clsId, score: t.score, kills: t.kills, deaths: t.deaths, stats: { ...t.stats }, medals: { ...t.medals } })) }),
     stats: () => ({ tanks: tanks.length, humans: tanks.filter(t => !t.isBot).length, bullets: bullets.length, obstacles: obstacles.length, clients: clients.size }),
   };
 }

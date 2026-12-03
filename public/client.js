@@ -3,7 +3,7 @@
 'use strict';
 const {
   TAU, rand, pick, clamp, lerp, angDiff, lerpAngle,
-  WORLD, CENTER, REARS, BUILDINGS, HAMLETS, LINES, CATS, RESERVES,
+  WORLD, CENTER, REARS, BUILDINGS, HAMLETS, LINES, CATS, CAT_ORDER, RESERVES,
   MAP, MAP_ID, GOALS, NPT, STREETS, PARKS, RIVER, WATER, FORESTS, WOODS, MAP_SIG,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, TEAM_IDS, KINDS, VIEW_W,
   CAP_POINTS, CAP_R, ATTACKER, DEFENDER, RANKS, RANK_SCORE,
@@ -159,6 +159,7 @@ const SETTINGS = [
   { group: 'Audio', id: 'engine', label: 'Engine noise', type: 'range', def: 1, min: 0, max: 1.5, step: 0.05, fmt: pct, desc: 'Your own engine and tracks.' },
   { group: 'Display', id: 'shake', label: 'Screen shake', type: 'toggle', def: true, desc: 'The view jolts when you fire and when shells land close.' },
   { group: 'Display', id: 'aimLine', label: 'Aim line', type: 'toggle', def: true, desc: 'The line from your gun to the cursor: amber while the turret traverses, red when something is in the way.' },
+  { group: 'Display', id: 'weatherFx', label: 'Rain and snow', type: 'toggle', def: true, desc: 'Falling rain and snow. Darkness and fog always show.' },
   { group: 'Display', id: 'floatText', label: 'Floating text', type: 'toggle', def: true, desc: 'Hit and repair callouts over vehicles: AMMO RACK DESTROYED, ENGINE REPAIRED.' },
   { group: 'Display', id: 'nameTags', label: 'Name tags', type: 'select', def: 'allies', options: [['allies', 'Allies'], ['self', 'Only me'], ['off', 'Off']], desc: 'Names and vehicles over tanks. Enemy crews always stay anonymous.' },
   { group: 'Display', id: 'bannerLang', label: 'Battle banners', type: 'select', def: 'native', options: [['native', 'Native'], ['english', 'English']], desc: 'Start and end of battle in your side\'s language (Бой начинается!, SIEG) or in English.' },
@@ -177,6 +178,7 @@ const KEYBINDS = [
   ['forward', 'Drive forward', 'w'], ['back', 'Reverse', 's'], ['left', 'Steer left', 'a'], ['right', 'Steer right', 'd'],
   ['xray', 'Armour x-ray', 'f'], ['mark', 'Spotting wheel', 'q'], ['board', 'Scoreboard', 'tab'],
   ['ap', 'Load AP', '1'], ['apcr', 'Load APCR', '2'], ['switch', 'Switch sides', 't'], ['mute', 'Sound on/off', 'm'],
+  ['lights', 'Headlights', 'l'], ['build', 'Build (support trucks)', 'b'],
 ];
 // particle budget per effects detail: at most cap alive, and keep this share of new ones
 const FX_DETAIL = { high: { cap: 1500, keep: 1 }, medium: { cap: 900, keep: 0.6 }, low: { cap: 400, keep: 0.3 } };
@@ -227,6 +229,7 @@ function buildSettings() {
   if (setPage === 'Keys') {
     body.append(mkEl('p', 'setintro', 'Click a key, then press the new one. A key already in use swaps with it. Esc cancels. The arrow keys always drive as well.'));
     for (const [a, label] of KEYBINDS) {
+      if (a === 'lights' && !(window.ZCOND && ZCOND.HEADLIGHTS.enabled)) continue;   // headlights switched off
       const r = row(label), b = mkEl('button', 'setkey' + (rebinding && rebinding[0] === a ? ' wait' : ''), rebinding && rebinding[0] === a ? 'Press a key…' : keyLabel(SET.keys[a]));
       b.type = 'button'; b.onclick = () => { rebinding = [a]; buildSettings(); };
       r.append(b);
@@ -352,6 +355,13 @@ addEventListener('keydown', e => {
   if (k === 'r' && !e.repeat && you && you.alive && window.ZARMOR && ZARMOR.REPAIR_KIT.enabled) send({ t: 'kit' });
   if (isKey(k, 'ap') && !e.repeat) setAmmo('ap');
   if (isKey(k, 'apcr') && !e.repeat) setAmmo('apcr');
+  if (isKey(k, 'build') && !e.repeat && you && you.alive && state === 'play' && you.sv) send({ t: 'build' });
+  if (isKey(k, 'lights') && !e.repeat && you && you.alive && state === 'play' && CONDS.HEADLIGHTS && CONDS.HEADLIGHTS.enabled) {
+    const me = myTank(), on = !(me && me.lights);
+    send({ t: 'lights', on: on ? 1 : 0 });
+    Sound.tone([on ? 880 : 660], 0.03, 0.04);   // the switch's click
+    bigMessage(on ? 'Headlights ON' + (condDark() ? ' · you can be seen from afar' : '') : 'Headlights OFF', 1.4);
+  }
   // minimap size: + / - (main keyboard or numpad)
   if (k === '+' || k === '=') setMinimapScale(minimapScale * 1.15);
   if (k === '-' || k === '_') setMinimapScale(minimapScale / 1.15);
@@ -804,14 +814,125 @@ const Sound = (() => {
     const { buf, lead } = loadBuffer(mm || 75, !!clip);
     const from = slamOnly ? Math.max(0, lead - 0.03) : Math.max(0, lead - inSecs);
     const src = ac.createBufferSource(), g = ac.createGain();
-    src.buffer = buf; g.gain.value = 0.38; src.connect(g); g.connect(master);
-    const wet = ac.createGain(); wet.gain.value = 0.08; g.connect(wet); wet.connect(verbIn);
+    src.buffer = buf; g.gain.value = 0.55; src.connect(g); g.connect(master);
+    const wet = ac.createGain(); wet.gain.value = 0.11; g.connect(wet); wet.connect(verbIn);
     src.start(ac.currentTime + Math.max(0, inSecs - (lead - from)), from);
   };
   api.loadLead = loadLead;
   // the repair kit: a wrench ratcheting a few quick turns, a couple of solid knocks, and a heavy clank as the
   // last part goes home (the same dead, heavy metal as the loading sounds)
   let kitBuf = null;
+  // rain: a soft, steady hiss of filtered noise, faded in and out as the battle's weather says (on: loudness, 0 = off)
+  let rainNode = null;
+  // Truck horns, sustained: horn(id, h, v, pan) keeps that truck's horn sounding at loudness v (0 = let go), where
+  // h is its nation's entry in support.js HORNS. Called every frame for each truck that's honking.
+  const horns = new Map(), HORN_LEVEL = 0.037;   // its loudness up close: well under a gun, about the engine's
+  api.horn = (id, h, v, pan = 0) => {
+    if (!ac) return;
+    let n = horns.get(id);
+    if (v > 0.01 && !api.muted && !n) {
+      const t = ac.currentTime;
+      const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = h.tone; lp.Q.value = 1.2;
+      const body = ac.createBiquadFilter(); body.type = 'peaking'; body.frequency.value = 1100; body.gain.value = 6; body.Q.value = 1.4;
+      const g = ac.createGain(); g.gain.setValueAtTime(0.0001, t);
+      const p = ac.createStereoPanner ? ac.createStereoPanner() : null;
+      const trem = ac.createGain(); trem.gain.value = 1 - h.buzz * 0.5;      // the diaphragm's rattle: a fast tremolo
+      const lfo = ac.createOscillator(); lfo.frequency.value = 55 + Math.random() * 10;
+      const lfoG = ac.createGain(); lfoG.gain.value = h.buzz * 0.5;
+      lfo.connect(lfoG); lfoG.connect(trem.gain); lfo.start(t);
+      const oscs = [lfo];
+      for (const f of h.tones) {
+        const o = ac.createOscillator(); o.type = h.wave;
+        o.frequency.setValueAtTime(f * 0.97, t); o.frequency.linearRampToValueAtTime(f, t + 0.04);   // it comes up to pitch
+        o.connect(trem); o.start(t); oscs.push(o);
+      }
+      trem.connect(lp); lp.connect(body); body.connect(g);
+      if (p) { g.connect(p); p.connect(master); } else g.connect(master);
+      const wet = ac.createGain(); wet.gain.value = 0.25; g.connect(wet); wet.connect(verbIn);
+      n = { g, p, oscs, wet, lvl: HORN_LEVEL / Math.sqrt(h.tones.length) };   // two-note horns aren't twice as loud
+      horns.set(id, n);
+    }
+    if (!n) return;
+    const t = ac.currentTime;
+    if (v > 0.01 && !api.muted) {
+      n.g.gain.setTargetAtTime(n.lvl * v, t, 0.012);
+      if (n.p) n.p.pan.setTargetAtTime(clamp(pan, -1, 1), t, 0.05);
+      n.wet.gain.setTargetAtTime(0.15 + 0.6 * (1 - v), t, 0.05);
+    } else {   // let go: a quick release, then tear it down
+      n.g.gain.setTargetAtTime(0.0001, t, 0.015);
+      for (const o of n.oscs) o.stop(t + 0.12);
+      horns.delete(id);
+    }
+  };
+  api.hornIds = () => [...horns.keys()];
+  api.rain = on => {
+    if (!ac) return;
+    if (!rainNode && on) {
+      const src = ac.createBufferSource(); src.buffer = noise; src.loop = true;
+      const hp = ac.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 900;
+      const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3200;
+      const g = ac.createGain(); g.gain.value = 0;
+      src.connect(hp); hp.connect(lp); lp.connect(g); g.connect(master); src.start();
+      rainNode = { g };
+    }
+    if (rainNode) rainNode.g.gain.setTargetAtTime(on && !api.muted ? 0.022 * on : 0, ac.currentTime, 0.8);
+  };
+  // thunder (k 0..1: how near the strike was). Everything is deep, filtered noise, nothing bright: a near strike
+  // opens with a heavy clap (a dull, broadband crash) and a low, gritty crackle; then the rumble, brown noise whose
+  // low-pass falls as it rolls, swelling and fading in uneven waves over 4-9 s (the sound arriving from different
+  // parts of the bolt) with a slow, irregular flutter, panned off to one side, with reverb. Far strikes only rumble.
+  let brown = null;
+  api.thunder = k => {
+    if (!ac || api.muted) return;
+    const t0 = ac.currentTime + 0.02, out = ac.createGain(), vol = 0.7 + 0.6 * k;
+    out.gain.value = vol;
+    const pan = ac.createStereoPanner ? ac.createStereoPanner() : null;
+    if (pan) { pan.pan.value = rand(-0.6, 0.6); out.connect(pan); pan.connect(master); } else out.connect(master);
+    const send = ac.createGain(); send.gain.value = 0.6; out.connect(send); send.connect(verbIn);
+    if (!brown) {   // brown (red) noise: deep and soft, 6 s, looped
+      const len = ac.sampleRate * 6; brown = ac.createBuffer(1, len, ac.sampleRate);
+      const d = brown.getChannelData(0); let v = 0;
+      for (let i = 0; i < len; i++) { v = (v + 0.02 * (Math.random() * 2 - 1)) / 1.02; d[i] = v * 3.5; }
+    }
+    const src = (buf, dur, rate = 1) => { const n = ac.createBufferSource(); n.buffer = buf; n.loop = true; n.playbackRate.value = rate; n.start(t0, rand(0, 1.5)); n.stop(t0 + dur); return n; };
+    const filt = (type, f, q) => { const b = ac.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; return b; };
+    // the rumble, its gain shaped by uneven rolls and multiplied by a slow random flutter
+    const dur = 4 + 5 * rand(0.5, 1) * (0.6 + 0.4 * k), r = src(brown, dur + 0.2);
+    const lp = filt('lowpass', 0, 0.6);
+    lp.frequency.setValueAtTime(320 + 380 * k, t0); lp.frequency.exponentialRampToValueAtTime(90, t0 + dur);   // high enough for laptop speakers
+    const rg = ac.createGain(); rg.gain.setValueAtTime(0.0001, t0);
+    rg.gain.exponentialRampToValueAtTime(1, t0 + (k > 0.75 ? 0.25 : rand(0.6, 1.2)));
+    let t = t0 + 0.5, lvl = 1;
+    const waves = 2 + Math.floor(rand(0, 4));
+    for (let i = 0; i < waves && t < t0 + dur - 1; i++) {
+      t += rand(0.6, 1.6); lvl *= rand(0.6, 0.88);
+      rg.gain.exponentialRampToValueAtTime(Math.max(0.05, lvl * rand(0.35, 0.6)), t);
+      t += rand(0.35, 0.8); rg.gain.exponentialRampToValueAtTime(lvl, t);
+    }
+    rg.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    const flutter = ac.createGain(); flutter.gain.value = 0.7;
+    const mod = src(noise, dur + 0.2, 0.002), modLp = filt('lowpass', 5, 0.5), modG = ac.createGain(); modG.gain.value = 1.2;
+    mod.connect(modLp); modLp.connect(modG); modG.connect(flutter.gain);
+    r.connect(lp); lp.connect(rg); rg.connect(flutter); flutter.connect(out);
+    if (k > 0.75) {
+      // near: the clap, a dull crash with its top cut off (no hiss), and under it a deep thump
+      const c = src(noise, 1.4), clp = filt('lowpass', 900, 0.5);
+      const cg = ac.createGain(); cg.gain.setValueAtTime(0.0001, t0); cg.gain.exponentialRampToValueAtTime(0.9, t0 + 0.015);
+      cg.gain.exponentialRampToValueAtTime(0.001, t0 + 1.3);
+      c.connect(clp); clp.connect(cg); cg.connect(out);
+      const b = src(brown, 1.8), blp = filt('lowpass', 110, 0.7);
+      const bg = ac.createGain(); bg.gain.setValueAtTime(0.0001, t0); bg.gain.exponentialRampToValueAtTime(1.6, t0 + 0.03);
+      bg.gain.exponentialRampToValueAtTime(0.001, t0 + 1.7);
+      b.connect(blp); blp.connect(bg); bg.connect(out);
+      // a low, gritty crackle as the bolt's nearer branches arrive
+      const tr = src(brown, 2), bp = filt('bandpass', 230, 0.7);
+      const tg = ac.createGain(); tg.gain.setValueAtTime(0.0001, t0);
+      for (let x = 0.05; x < 1.8; x += rand(0.04, 0.12)) tg.gain.linearRampToValueAtTime(rand(0.2, 1) * (1 - x / 1.8), t0 + x);   // ramps, not steps: no clicks
+      tg.gain.linearRampToValueAtTime(0, t0 + 1.9);
+      tr.connect(bp); bp.connect(tg); tg.connect(out);
+    }
+    setTimeout(() => { try { out.disconnect(); send.disconnect(); if (pan) pan.disconnect(); } catch (e) { /* gone */ } }, (dur + 4) * 1000);
+  };
   api.kit = () => {
     if (!ac || api.muted) return;
     if (!kitBuf) {
@@ -1133,13 +1254,16 @@ function onMessage(m) {
   if (m.t === 'pong') { ping = performance.now() - m.c; return; }
   if (m.t !== 's') return;
   const s = { tm: m.tm, T: new Map(), B: new Map(), O: new Map() };
-  for (const a of m.T) s.T.set(a[0], { id: a[0], team: TEAM_IDS[a[1]], cls: clsByIdx(a[2]), x: a[3], y: a[4], hullA: a[5], turA: a[6], r: a[7], hp: a[8], inv: a[9], name: a[10], mgRel: Array.isArray(a[11]) ? a[11] : undefined, rank: a[12] | 0, fx: a[13] | 0 });
+  for (const a of m.T) s.T.set(a[0], { id: a[0], team: TEAM_IDS[a[1]], cls: clsByIdx(a[2]), x: a[3], y: a[4], hullA: a[5], turA: a[6], r: a[7], hp: a[8], inv: a[9], name: a[10], mgRel: Array.isArray(a[11]) ? a[11] : undefined, rank: a[12] | 0, fx: a[13] | 0, lights: !!a[14], honk: !!a[15] });
   for (const a of m.B) s.B.set(a[0], { id: a[0], x: a[1], y: a[2], r: a[3], team: TEAM_IDS[a[4]], kind: KINDS[a[5]], a: a[6], mine: a[7] === 1 });
-  for (const a of m.O) s.O.set(a[0], { id: a[0], type: OB_TYPES[a[1]], x: a[2], y: a[3], a: a[4], hp: a[5], gunA: a[6], grow: a[7], r: OB[OB_TYPES[a[1]]].r });
+  for (const a of m.O) s.O.set(a[0], { id: a[0], type: OB_TYPES[a[1]], x: a[2], y: a[3], a: a[4], hp: a[5], gunA: a[6], grow: a[7], r: OB[OB_TYPES[a[1]]].r, team: a[8] >= 0 ? TEAM_IDS[a[8]] : null, owner: a[9] || null, ownerId: a[10] || 0 });
   snaps.push(s);
   if (snaps.length > 60) snaps.shift();
-  for (const e of m.E) eventQ.push({ tm: m.tm, e });
-  if (eventQ.length > 800) eventQ = eventQ.filter(q => q.e.e === 'k' || q.e.e === 'die' || q.e.e === 'm');
+  // "loaded" is about your own gun, not a place on the map: handle it now, in step with your reload countdown
+  // (you.rl, read just below). Queued behind the render delay it could land after the next reload had already
+  // started and use up that reload's sound, leaving it silent.
+  for (const e of m.E) { if (e.e === 'rd') loadDone(); else eventQ.push({ tm: m.tm, e }); }
+  if (eventQ.length > 800) eventQ = eventQ.filter(q => q.e.e === 'k' || q.e.e === 'die' || q.e.e === 'm' || q.e.e === 'bs' || q.e.e === 'md');
 
   const sample = m.tm - performance.now() / 1000;
   if (offset === null || Math.abs(sample - offset) > 1) offset = sample;
@@ -1161,6 +1285,7 @@ function onMessage(m) {
   sp = m.sp === undefined ? null : m.sp;
   if (m.cp) cps = m.cp;
   if (m.ln) lineDead = m.ln;
+  if (m.wx) cond = { t: m.wx[0], w: m.wx[1] };   // this battle's time of day and weather
   if (m.rs) {
     // a reserve went down: float a "-1" off that count in the battle bar
     m.rs.forEach((row, ti) => row.forEach((n, k) => {
@@ -1319,6 +1444,513 @@ function drawAwards() {
   });
   ctx.globalAlpha = 1;
 }
+// =====================================================================
+// Ribbons and medals (what they are: shared/awards.js)
+// =====================================================================
+// Every ribbon earned this battle sits in a panel at the top right with its count; a new one (or a higher count)
+// flashes and is named for a moment. Medals announce themselves with a card under that panel as they're earned,
+// and the end screen shows the whole battle's ribbons and medals.
+const AW = window.ZAWARDS || { RIBBONS: {}, MEDALS: {}, medalTiers: () => 1, medalTitle: id => id, medalDesc: () => '' };
+const RIBBON_POP = 0.3, RIBBON_LABEL = 1.8;
+let ribbonPanelBottom = 16;                   // where the ribbon panel ends (the medal card goes under it)
+const ribbonHud = { n: {}, t: {} };          // ribbon id -> count this battle, last time earned
+let battleSummary = null;                    // { rb: {id: n}, md: [[id, class]] } from the server at the end
+const medalCards = [];                       // queued medal announcements { id, k, t }
+const MEDAL_CARD = 4.2;
+function resetBattleAwards() { ribbonHud.n = {}; ribbonHud.t = {}; battleSummary = null; medalCards.length = 0; }
+function addRibbon(id) {
+  if (!AW.RIBBONS[id]) return;
+  ribbonHud.n[id] = (ribbonHud.n[id] || 0) + 1; ribbonHud.t[id] = now;
+  if (id === 'kill') Sound.click([0, 0.06], 2400, 0.16);
+  else if (id !== 'pen' && id !== 'bounce' && id !== 'ric' && id !== 'blocked') Sound.click([0], 2900, 0.12);
+}
+function addMedal(id, k) {
+  if (!AW.MEDALS[id]) return;
+  const q = medalCards.find(c => c.id === id && c.t > now);       // a higher class before the card was shown
+  if (q) { q.k = Math.max(q.k, k); return; }
+  const last = medalCards.length ? medalCards[medalCards.length - 1].t : 0;
+  medalCards.push({ id, k, t: Math.max(now, last + MEDAL_CARD * 0.8) });
+}
+// metal by class: 3rd bronze, 2nd silver, 1st (and one-class medals) gold
+function medalMetal(id, k) {
+  const n = AW.medalTiers(id), i = 3 - n + k - 1;
+  return [['#a8683a', '#e0a26a', '#5e3618'], ['#b9bec4', '#f1f4f7', '#5d6268'], ['#d6a93a', '#ffe9a0', '#7a5a14']][Math.max(0, Math.min(2, i))];
+}
+// the stripes of a ribbon, mirrored about the middle: [a, b, c] -> a b c b a
+function drawStripes(c, stripes, x, y, w, h) {
+  const seq = stripes.concat(stripes.slice(0, -1).reverse()), sw = w / seq.length;
+  seq.forEach((col, i) => { c.fillStyle = col; c.fillRect(x + i * sw, y, sw + 0.5, h); });
+}
+// a ribbon's emblem, centred on (x, y), about 2s across
+function drawDevice(c, dev, x, y, s, col = '#f4ecd0') {
+  c.save(); c.translate(x, y);
+  c.fillStyle = col; c.strokeStyle = col; c.lineWidth = Math.max(1.2, s * 0.28); c.lineCap = 'round'; c.lineJoin = 'round';
+  c.shadowColor = 'rgba(0,0,0,0.85)'; c.shadowBlur = 2;
+  const P = pts => { c.beginPath(); pts.forEach(([a, b], i) => (i ? c.lineTo(a * s, b * s) : c.moveTo(a * s, b * s))); };
+  switch (dev) {
+    case 'shell': P([[0, -1], [0.35, -0.5], [0.35, 1], [-0.35, 1], [-0.35, -0.5]]); c.closePath(); c.fill(); break;
+    case 'bounce': c.fillRect(-1 * s, -0.95 * s, 2 * s, 0.3 * s); P([[-0.6, 0.9], [0, -0.45], [0.6, 0.9]]); c.stroke(); break;
+    case 'ric': P([[-1, 0.9], [1, 0.3]]); c.stroke(); P([[-0.9, -0.9], [-0.05, 0.45], [0.9, -0.6]]); c.stroke(); break;
+    case 'cross': P([[-0.8, -0.8], [0.8, 0.8]]); c.stroke(); P([[0.8, -0.8], [-0.8, 0.8]]); c.stroke(); break;
+    case 'assist': P([[0, -0.9], [0, 0.9]]); c.stroke(); P([[-0.9, 0], [0.9, 0]]); c.stroke(); break;
+    case 'gear': {
+      c.beginPath();
+      for (let i = 0; i < 16; i++) { const a = i / 16 * TAU, r = (i % 2 ? 0.72 : 1) * s; c.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+      c.closePath(); c.fill();
+      c.globalCompositeOperation = 'destination-out'; c.beginPath(); c.arc(0, 0, 0.32 * s, 0, TAU); c.fill();
+      break;
+    }
+    case 'track': {
+      c.lineWidth = Math.max(1, s * 0.2); rrect(c, -1 * s, -0.55 * s, 2 * s, 1.1 * s, 0.55 * s); c.stroke();
+      for (let i = -1; i <= 1; i++) { c.beginPath(); c.arc(i * 0.55 * s, 0, 0.2 * s, 0, TAU); c.fill(); }
+      break;
+    }
+    case 'flame':
+      c.beginPath(); c.moveTo(0, -1 * s);
+      c.bezierCurveTo(0.9 * s, -0.1 * s, 0.75 * s, 1 * s, 0, 1 * s); c.bezierCurveTo(-0.75 * s, 1 * s, -0.9 * s, 0.1 * s, -0.2 * s, -0.35 * s);
+      c.quadraticCurveTo(-0.05 * s, 0.1 * s, 0, -1 * s); c.fill(); break;
+    case 'burst':
+      c.beginPath();
+      for (let i = 0; i < 16; i++) { const a = i / 16 * TAU, r = (i % 2 ? 0.42 : 1) * s; c.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+      c.closePath(); c.fill(); break;
+    case 'eye':
+      c.lineWidth = Math.max(1, s * 0.2);
+      c.beginPath(); c.moveTo(-1 * s, 0); c.quadraticCurveTo(0, -0.95 * s, 1 * s, 0); c.quadraticCurveTo(0, 0.95 * s, -1 * s, 0); c.stroke();
+      c.beginPath(); c.arc(0, 0, 0.3 * s, 0, TAU); c.fill(); break;
+    case 'flag':
+      c.lineWidth = Math.max(1, s * 0.2); P([[-0.6, 1], [-0.6, -1]]); c.stroke();
+      P([[-0.6, -1], [0.9, -0.6], [-0.6, -0.15]]); c.closePath(); c.fill(); break;
+    case 'ring':
+      c.lineWidth = Math.max(1, s * 0.22); c.beginPath(); c.arc(0, 0, 0.82 * s, 0, TAU); c.stroke();
+      P([[-0.58, 0.58], [0.58, -0.58]]); c.stroke(); break;
+    case 'shield':
+      P([[-0.85, -0.9], [0.85, -0.9], [0.85, 0.05]]); c.quadraticCurveTo(0.8 * s, 0.75 * s, 0, 1 * s);
+      c.quadraticCurveTo(-0.8 * s, 0.75 * s, -0.85 * s, 0.05 * s); c.closePath(); c.fill(); break;
+    case 'dagger':
+      P([[0, 1], [0.25, -0.2], [-0.25, -0.2]]); c.closePath(); c.fill();
+      c.lineWidth = Math.max(1, s * 0.22); P([[-0.6, -0.3], [0.6, -0.3]]); c.stroke(); P([[0, -0.35], [0, -1]]); c.stroke(); break;
+    case 'atgun': {   // a towed anti-tank gun side on, firing to the right: long barrel with a muzzle brake,
+      // an upright shield it passes through, the cradle, one big wheel and the trail down to the spade
+      const lw = c.lineWidth;
+      c.lineWidth = Math.max(1, s * 0.2);
+      P([[-0.45, -0.18], [1.3, -0.3]]); c.stroke();                                              // barrel, near level
+      P([[1.12, -0.44], [1.42, -0.46], [1.43, -0.15], [1.13, -0.13]]); c.closePath(); c.fill();   // muzzle brake
+      P([[-0.6, -0.05], [-0.1, -0.32], [0.1, -0.32], [0.1, 0.1], [-0.55, 0.18]]); c.closePath(); c.fill();   // cradle and recoil
+      P([[0.18, -0.82], [0.4, -0.8], [0.36, 0.3], [0.14, 0.3]]); c.closePath(); c.fill();          // shield, upright
+      c.lineWidth = Math.max(1, s * 0.18);
+      P([[-0.4, 0.15], [-1.3, 0.9]]); c.stroke();                                                // trail
+      P([[-1.38, 0.72], [-1.22, 1.02]]); c.stroke();                                             // spade
+      c.beginPath(); c.arc(-0.08 * s, 0.55 * s, 0.4 * s, 0, TAU); c.stroke();                     // wheel
+      c.beginPath(); c.arc(-0.08 * s, 0.55 * s, 0.11 * s, 0, TAU); c.fill();                      // hub
+      c.lineWidth = lw; break;
+    }
+    case 'wall':
+      for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) {
+        const bx = -1 + k * 0.7 - (r % 2 ? 0.35 : 0), bw = 0.6, w0 = Math.max(-1, bx), w1 = Math.min(1, bx + bw);
+        if (w1 > w0) c.fillRect(w0 * s, (-0.95 + r * 0.68) * s, (w1 - w0) * s, 0.55 * s);
+      }
+      break;
+  }
+  c.restore();
+}
+// a ribbon bar, top-left at (x, y): stripes, a thin dark frame, its emblem in the middle
+function drawRibbonBar(c, id, x, y, w, h) {
+  const r = AW.RIBBONS[id]; if (!r) return;
+  c.save();
+  rrect(c, x, y, w, h, 2); c.clip();
+  drawStripes(c, r.stripes, x, y, w, h);
+  const g = c.createLinearGradient(0, y, 0, y + h);        // a little sheen on the silk
+  g.addColorStop(0, 'rgba(255,255,255,0.22)'); g.addColorStop(0.5, 'rgba(255,255,255,0)'); g.addColorStop(1, 'rgba(0,0,0,0.25)');
+  c.fillStyle = g; c.fillRect(x, y, w, h);
+  c.restore();
+  c.strokeStyle = 'rgba(0,0,0,0.7)'; c.lineWidth = 1; rrect(c, x + 0.5, y + 0.5, w - 1, h - 1, 2); c.stroke();
+  drawDevice(c, r.device, x + w / 2, y + h / 2, h * 0.34);
+}
+// a medal hanging from its ribbon; (x, y) is the top of the ribbon, s about the medal's radius
+function drawMedal(c, id, k, x, y, s) {
+  const m = AW.MEDALS[id]; if (!m) return;
+  const [base, hi, lo] = medalMetal(id, k), rw = s * 1.2, rh = s * 1.1;
+  c.save();
+  // the ribbon: a folded drape, pointed at the bottom
+  c.beginPath(); c.moveTo(x - rw / 2, y); c.lineTo(x + rw / 2, y); c.lineTo(x + rw / 2, y + rh); c.lineTo(x, y + rh + s * 0.25); c.lineTo(x - rw / 2, y + rh); c.closePath();
+  c.save(); c.clip(); drawStripes(c, m.stripes, x - rw / 2, y, rw, rh + s * 0.3);
+  c.fillStyle = 'rgba(0,0,0,0.18)'; c.fillRect(x - rw / 2, y + rh * 0.55, rw, rh); c.restore();
+  c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 1; c.stroke();
+  // the medal itself, in its class's metal
+  const cy = y + rh + s * 0.85;
+  const g = c.createRadialGradient(x - s * 0.35, cy - s * 0.4, s * 0.1, x, cy, s * 1.1);
+  g.addColorStop(0, hi); g.addColorStop(0.55, base); g.addColorStop(1, lo);
+  c.fillStyle = g; c.strokeStyle = lo; c.lineWidth = Math.max(1, s * 0.08);
+  c.shadowColor = 'rgba(0,0,0,0.6)'; c.shadowBlur = s * 0.25; c.shadowOffsetY = s * 0.08;
+  c.beginPath();
+  if (m.shape === 'star') {
+    for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i / 10 * TAU, r = (i % 2 ? 0.45 : 1) * s; c.lineTo(x + Math.cos(a) * r, cy + Math.sin(a) * r); }
+  } else if (m.shape === 'cross') {           // four flared arms
+    for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI / 2, ca = Math.cos(a), sa = Math.sin(a), L = (u, v) => [x + (ca * u - sa * v) * s, cy + (sa * u + ca * v) * s];
+      for (const [u, v] of [[0.22, -0.16], [1, -0.5], [1, 0.5], [0.22, 0.16]]) c.lineTo(...L(u, v));
+    }
+  } else if (m.shape === 'shield') {
+    c.moveTo(x - 0.85 * s, cy - 0.9 * s); c.lineTo(x + 0.85 * s, cy - 0.9 * s); c.lineTo(x + 0.85 * s, cy);
+    c.quadraticCurveTo(x + 0.8 * s, cy + 0.75 * s, x, cy + 1.05 * s); c.quadraticCurveTo(x - 0.8 * s, cy + 0.75 * s, x - 0.85 * s, cy);
+  } else c.arc(x, cy, s * 0.92, 0, TAU);
+  c.closePath(); c.fill();
+  c.shadowColor = 'transparent'; c.stroke();
+  // a raised centre boss
+  c.beginPath(); c.arc(x, cy, s * 0.3, 0, TAU); c.fillStyle = lo; c.globalAlpha = 0.35; c.fill(); c.globalAlpha = 1;
+  c.beginPath(); c.arc(x - s * 0.04, cy - s * 0.04, s * 0.22, 0, TAU); c.fillStyle = hi; c.globalAlpha = 0.6; c.fill();
+  c.restore();
+  return cy + s;                                 // bottom of the medal
+}
+const ribbonOrder = (a, b) => (AW.RIBBONS[a].order || 0) - (AW.RIBBONS[b].order || 0);
+// in battle: every ribbon earned so far, in a grid at the top right (RIBBON_COLS across, in ribbon order), each
+// with its count; the newest flashes and its name shows to the left of it for a moment
+const RIBBON_COLS = 3;
+function drawRibbons() {
+  const ids = Object.keys(ribbonHud.n).sort(ribbonOrder);
+  if (!ids.length) { ribbonPanelBottom = 16; return; }
+  const w = 46, h = 15, cellW = w + 34, cellH = 24, pad = 8;
+  const cols = Math.min(RIBBON_COLS, ids.length), rows = Math.ceil(ids.length / RIBBON_COLS);
+  const pw = cols * cellW + pad * 2 - 6, ph = rows * cellH + pad * 2 - 6, px = W - 16 - pw, py = 16;
+  ctx.fillStyle = 'rgba(14,14,10,0.45)'; rrect(ctx, px, py, pw, ph, 4); ctx.fill();
+  ctx.strokeStyle = 'rgba(231,220,177,0.15)'; ctx.lineWidth = 1; rrect(ctx, px + 0.5, py + 0.5, pw - 1, ph - 1, 4); ctx.stroke();
+  let newest = ids[0];
+  for (const id of ids) if (ribbonHud.t[id] > ribbonHud.t[newest]) newest = id;
+  ids.forEach((id, i) => {
+    const age = now - ribbonHud.t[id], col = i % RIBBON_COLS, row = Math.floor(i / RIBBON_COLS);
+    // fill rows from the right, so a short last row hugs the screen edge
+    const inRow = Math.min(RIBBON_COLS, ids.length - row * RIBBON_COLS);
+    const x = px + pad + (cols - inRow + col) * cellW, y = py + pad + row * cellH + h / 2;
+    const pop = 1 + 0.4 * Math.max(0, 1 - age / RIBBON_POP);
+    ctx.save(); ctx.translate(x + w / 2, y); ctx.scale(pop, pop);
+    if (age < RIBBON_POP * 2) { ctx.shadowColor = 'rgba(255,236,170,0.9)'; ctx.shadowBlur = 14 * Math.max(0, 1 - age / (RIBBON_POP * 2)); }
+    drawRibbonBar(ctx, id, -w / 2, -h / 2, w, h);
+    ctx.restore();
+    hudText('×' + ribbonHud.n[id], x + w + 4, y, 12, age < RIBBON_POP * 2 ? '#fff4c8' : '#e8e0c0', 'left', 600);
+    if (id === newest && age < RIBBON_LABEL) {
+      ctx.globalAlpha = clamp((RIBBON_LABEL - age) / 0.4, 0, 1) * clamp(age / 0.1, 0, 1);
+      hudText(AW.RIBBONS[id].name.toUpperCase(), px - 10, y, 13, '#f2ead0', 'right', 600);
+      ctx.globalAlpha = 1;
+    }
+  });
+  ribbonPanelBottom = py + ph;
+}
+// a medal earned mid-battle: a card slides in at the right, then away
+function drawMedalCard() {
+  while (medalCards.length && now - medalCards[0].t > MEDAL_CARD) medalCards.shift();
+  const q = medalCards[0];
+  if (!q || now < q.t) return;
+  const a = now - q.t, ease = x => 1 - Math.pow(1 - clamp(x, 0, 1), 3);
+  if (a < 0.02 && !q.rang) { q.rang = true; Sound.tone([587, 784, 988], 0.1, 0.05); }
+  const inn = ease(a / 0.4), out = clamp((MEDAL_CARD - a) / 0.5, 0, 1);
+  const w = 300, h = 76, x = W - w - 16 + (1 - inn) * 60, y = ribbonPanelBottom + 12;
+  ctx.save(); ctx.globalAlpha = inn * out;
+  ctx.fillStyle = 'rgba(20,19,14,0.9)'; rrect(ctx, x, y, w, h, 4); ctx.fill();
+  const [base] = medalMetal(q.id, q.k);
+  ctx.strokeStyle = base; ctx.globalAlpha = inn * out * 0.6; ctx.lineWidth = 1; rrect(ctx, x + 0.5, y + 0.5, w - 1, h - 1, 4); ctx.stroke();
+  ctx.globalAlpha = inn * out;
+  const pop = 1 + 0.2 * Math.max(0, 1 - Math.abs(a - 0.35) / 0.2);
+  drawMedal(ctx, q.id, q.k, x + 36, y + 8, 15 * pop);
+  hudText('MEDAL EARNED', x + 68, y + 17, 11, '#d9b46b', 'left', 600);
+  hudText(AW.medalTitle(q.id, q.k), x + 68, y + 38, 17, '#f2ead0', 'left', 600);
+  hudText(AW.medalDesc(q.id, q.k), x + 68, y + 58, 11, '#a99f78', 'left', 400);
+  ctx.restore();
+}
+// end screen: the battle's ribbons (with counts) and medals, centred on cx from y down; returns the bottom
+function drawBattleAwards(cx, y, alpha) {
+  const s = battleSummary; if (!s) return y;
+  const rb = Object.keys(s.rb || {}).filter(id => AW.RIBBONS[id]).sort(ribbonOrder);
+  const md = (s.md || []).filter(([id]) => AW.MEDALS[id]);
+  ctx.save(); ctx.globalAlpha = alpha;
+  if (rb.length) {
+    const w = 40, h = 13, gap = 26, per = Math.max(1, Math.floor((W * 0.8 + gap) / (w + gap))), rows = Math.ceil(rb.length / per);
+    for (let r = 0; r < rows; r++) {
+      const row = rb.slice(r * per, (r + 1) * per), total = row.length * w + (row.length - 1) * gap;
+      row.forEach((id, i) => {
+        const x = cx - total / 2 + i * (w + gap);
+        drawRibbonBar(ctx, id, x, y + r * 26, w, h);
+        hudText('×' + s.rb[id], x + w + 3, y + r * 26 + h / 2, 11, '#e8e0c0', 'left', 600);
+      });
+    }
+    y += rows * 26 + 8;
+  }
+  if (md.length) {
+    const ms = 13, cw = 92, per = Math.max(1, Math.floor(W * 0.85 / cw)), shown = md.slice(0, per * 2);
+    for (let r = 0; r * per < shown.length; r++) {
+      const row = shown.slice(r * per, (r + 1) * per);
+      row.forEach(([id, k], i) => {
+        const x = cx + (i - (row.length - 1) / 2) * cw;
+        const by = drawMedal(ctx, id, k, x, y, ms);
+        const t = AW.medalTitle(id, k), [nm, cl] = t.split(', ');
+        hudText(nm, x, by + 10, 11, '#f2ead0', 'center', 600);
+        if (cl) hudText(cl, x, by + 23, 10, medalMetal(id, k)[0], 'center', 400);
+      });
+      y += ms * 3.4 + 34;
+    }
+  } else if (rb.length) {
+    hudText('No medals this battle', cx, y + 6, 11, '#8d8668', 'center', 400);
+    y += 20;
+  }
+  ctx.restore();
+  return y;
+}
+// =====================================================================
+// Time of day and weather (what each one is: shared/conditions.js; the server picks them each battle)
+// =====================================================================
+// Drawn over the world, under the HUD: the scene multiplied by the light's colour, a thin haze, and beyond your
+// sight distance a veil (darkness, fog) closing in. At night muzzle flashes, fires and tracers light up through
+// it (so firing gives you away); rain and snow fall across the screen, drifting with the camera.
+const CONDS = window.ZCOND || { TIMES: { day: { name: 'Day', sight: 1, light: '#ffffff' } }, WEATHER: { clear: { name: 'Clear', sight: 1 } }, sightOf: () => 1 };
+let cond = { t: 'day', w: 'clear' };
+let frameDt = 0.016;
+const precip = { drops: [], kind: '', camX: 0, camY: 0 };
+function condParts() { return [CONDS.TIMES[cond.t] || CONDS.TIMES.day, CONDS.WEATHER[cond.w] || CONDS.WEATHER.clear]; }
+// do the conditions darken or veil the ground at all (anything but a clear day)?
+function condDark() { const [T, Wt] = condParts(); return !!(T.veil || Wt.veil || (T.light && T.light !== '#ffffff') || Wt.light); }
+// your sight distance in world units under these conditions (the bots see as far)
+const condSightR = () => 900 * (you ? you.fov : 1.1) * CONDS.sightOf(cond);
+// how clearly a spot in the world shows through the veil: 1 inside your sight, down to 1 - veilA well beyond it
+function condVisibility(x, y) {
+  const [T, Wt] = condParts(), v = Math.max(T.veilA || 0, Wt.veilA || 0), me = myTank();
+  if (!v || !me) return 1;
+  const R = condSightR(), d = Math.hypot(x - me.x, y - me.y);
+  return 1 - v * clamp((d - R * 0.7) / (R * 0.4), 0, 1);
+}
+function drawConditions(fade) {
+  const [T, Wt] = condParts(), sc = cam.scale;
+  if (fade <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = fade;
+  // your sight circle (the same distance the bots see), centred on your tank
+  const me = myTank(), cx = me ? W / 2 + (me.x - cam.x) * sc : W / 2, cy = me ? H / 2 + (me.y - cam.y) * sc : H / 2;
+  const R = condSightR() * sc;
+  // light: multiply the whole scene (time, then weather). The time's light eases off inside your sight circle,
+  // halfway back to full light, so what you can see reads clearly while the dark closes in beyond it
+  // headlight beams in view: the darkness and the veil are drawn on a layer with the beams cut out of it
+  const beams = condDark() ? headBeams() : null, dst = beams ? beamLayer() : ctx;
+  if (beams) { dst.globalCompositeOperation = 'copy'; dst.fillStyle = '#ffffff'; dst.fillRect(0, 0, W, H); }
+  for (const l of [T.light, Wt.light]) {
+    if (!l || l === '#ffffff') continue;
+    const ctx = dst;
+    ctx.globalCompositeOperation = 'multiply';
+    if (l === T.light && T.veil) {
+      const g = ctx.createRadialGradient(cx, cy, R * 0.3, cx, cy, R);
+      g.addColorStop(0, mixHex(l, '#ffffff', 0.5)); g.addColorStop(1, l);
+      ctx.fillStyle = g;
+    } else ctx.fillStyle = l;
+    ctx.fillRect(0, 0, W, H);
+  }
+  if (beams) {   // the beams light the ground back up to full, then the dark layer multiplies over the scene
+    dst.globalCompositeOperation = 'lighter'; drawBeams(dst, beams, 1);
+    ctx.globalCompositeOperation = 'multiply'; ctx.drawImage(dst.canvas, 0, 0, W, H);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  for (const h of [T.haze, Wt.haze]) if (h) { ctx.fillStyle = h; ctx.fillRect(0, 0, W, H); }
+  // the veil beyond your sight distance
+  const v = (Wt.veilA || 0) > (T.veilA || 0) ? Wt : T;
+  const lit = lightningNow(Wt);                       // a lightning strike pulls the veil back for a moment
+  if (v.veil && v.veilA > 0) {
+    const va = v.veilA * (1 - 0.7 * lit);
+    const g = dst.createRadialGradient(cx, cy, R * 0.55, cx, cy, R * 1.1);
+    g.addColorStop(0, hexA(v.veil, 0)); g.addColorStop(0.6, hexA(v.veil, va * 0.6)); g.addColorStop(1, hexA(v.veil, va));
+    if (beams) {   // the veil with the beams cut out of it
+      dst.globalCompositeOperation = 'copy'; dst.fillStyle = g; dst.fillRect(0, 0, W, H);
+      dst.globalCompositeOperation = 'destination-out'; drawBeams(dst, beams, 1);
+      ctx.drawImage(dst.canvas, 0, 0, W, H);
+    } else { ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); }
+  }
+  if (beams) {   // the beam itself, faint in the air (stronger in rain and fog), and each lamp's glare
+    ctx.globalCompositeOperation = 'lighter';
+    drawBeams(ctx, beams, (Wt.haze ? 0.16 : 0.08));
+    for (const b of beams) {
+      const rr = 16 * sc, gl = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, rr);
+      gl.addColorStop(0, `rgba(${CONDS.HEADLIGHTS.color},0.95)`); gl.addColorStop(1, `rgba(${CONDS.HEADLIGHTS.color},0)`);
+      ctx.fillStyle = gl; ctx.fillRect(b.x - rr, b.y - rr, rr * 2, rr * 2);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  if (lit > 0) { ctx.fillStyle = `rgba(225,232,255,${0.45 * lit})`; ctx.fillRect(0, 0, W, H); }
+  // light sources glow through the dark, the rain and the fog
+  const glow = Math.max(T.glow || 0, Wt.glow || 0);
+  if (glow > 0) {
+    ctx.globalCompositeOperation = 'lighter';
+    const X = x => W / 2 + (x - cam.x) * sc, Y = y => H / 2 + (y - cam.y) * sc;
+    for (const p of particles) {
+      if (p.type !== 'flash' && p.type !== 'fire' && p.type !== 'spark') continue;
+      const t = p.life / p.max, rr = (p.type === 'spark' ? 18 : p.size * (p.type === 'flash' ? 5 : 3)) * sc;
+      const x = X(p.x), y = Y(p.y);
+      if (x < -rr || y < -rr || x > W + rr || y > H + rr) continue;
+      const a = glow * t * (p.type === 'flash' ? 0.55 : p.type === 'fire' ? 0.22 : 0.3);
+      const g = ctx.createRadialGradient(x, y, 0, x, y, rr);
+      g.addColorStop(0, `rgba(255,200,120,${a})`); g.addColorStop(1, 'rgba(255,140,60,0)');
+      ctx.fillStyle = g; ctx.fillRect(x - rr, y - rr, rr * 2, rr * 2);
+    }
+    for (const b of vBullets) {                 // tracers
+      const x = X(b.x), y = Y(b.y), rr = 14 * sc;
+      if (x < -rr || y < -rr || x > W + rr || y > H + rr) continue;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, rr);
+      g.addColorStop(0, `rgba(255,210,150,${0.45 * glow})`); g.addColorStop(1, 'rgba(255,160,80,0)');
+      ctx.fillStyle = g; ctx.fillRect(x - rr, y - rr, rr * 2, rr * 2);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  drawPrecip(Wt.precip);
+  ctx.restore();
+}
+// headlight beams of every vehicle in view with its lights on: [{ x, y, a }] in screen pixels (lamp, heading)
+function headBeams() {
+  const out = [], sc = cam.scale, L = CONDS.HEADLIGHTS.range * sc;
+  for (const t of vTanks) {
+    if (!t.lights || !t.cls) continue;
+    const c = Math.cos(t.hullA), s = Math.sin(t.hullA), hl = t.cls.hull[0] * t.r / 2, hw = t.cls.hull[1] * t.r / 2;
+    for (const off of t.cls.lights || []) {
+      const wx = t.x + c * hl - s * off * hw, wy = t.y + s * hl + c * off * hw;
+      const x = W / 2 + (wx - cam.x) * sc, y = H / 2 + (wy - cam.y) * sc;
+      if (x < -L || y < -L || x > W + L || y > H + L) continue;
+      out.push({ x, y, a: t.hullA });
+    }
+  }
+  return out.length ? out : null;
+}
+// each beam: a cone fading with distance, brightest along its middle; a = strength (1 for the masks)
+function drawBeams(c, beams, a) {
+  const H0 = CONDS.HEADLIGHTS, L = H0.range * cam.scale, sp = H0.spread;
+  for (const b of beams) {
+    const g = c.createRadialGradient(b.x, b.y, 0, b.x, b.y, L);
+    g.addColorStop(0, `rgba(${H0.color},${a})`); g.addColorStop(0.45, `rgba(${H0.color},${a * 0.7})`); g.addColorStop(1, `rgba(${H0.color},0)`);
+    c.fillStyle = g; c.beginPath(); c.moveTo(b.x, b.y);
+    c.arc(b.x, b.y, L, b.a - sp, b.a + sp); c.closePath(); c.fill();
+  }
+}
+// an offscreen layer the size of the screen, for the darkness and veil with the beams cut out
+let beamCv = null;
+function beamLayer() {
+  if (!beamCv) beamCv = document.createElement('canvas');
+  if (beamCv.width !== Math.round(W * DPR) || beamCv.height !== Math.round(H * DPR)) { beamCv.width = Math.round(W * DPR); beamCv.height = Math.round(H * DPR); }
+  const c = beamCv.getContext('2d'); c.setTransform(DPR, 0, 0, DPR, 0, 0); c.globalAlpha = 1;
+  return c;
+}
+// lightning: strikes at random intervals (each player's own sky); returns how bright the sky is now, 0..1. A
+// strike is a quick double flicker; its thunder follows a second or few later, nearer strikes sooner and louder.
+const storm = { next: 0, t: -9, k: 1 };
+function lightningNow(Wt) {
+  const L = Wt.lightning;
+  if (!L) { storm.next = 0; return 0; }
+  if (!storm.next) storm.next = now + rand(L.every[0], L.every[1]) * 0.5;
+  if (now >= storm.next) {
+    storm.t = now; storm.k = rand(0.6, 1); storm.next = now + rand(L.every[0], L.every[1]);
+    const delay = rand(0.6, 3.5) * (1.3 - storm.k);
+    setTimeout(() => Sound.thunder(storm.k), delay * 1000);
+  }
+  const a = now - storm.t;
+  if (a > 0.45) return 0;
+  const flick = a < 0.07 ? 1 : a < 0.13 ? 0.25 : a < 0.2 ? 0.85 : Math.max(0, 1 - (a - 0.2) / 0.25) * 0.6;
+  return L.flash * storm.k * flick;
+}
+// '#rrggbb' colours a and b mixed, f of the way to b
+function mixHex(a, b, f) {
+  const p = h => { const n = parseInt(h.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; }, A = p(a), B = p(b);
+  return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * f).toString(16).padStart(2, '0')).join('');
+}
+// '#rrggbb' -> rgba with alpha a
+function hexA(h, a) { const n = parseInt(h.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; }
+// rain streaks / snowflakes in screen space; they shift as the camera moves, so the ground slides under them
+function drawPrecip(pr) {
+  if (!pr || !SET.weatherFx) { precip.drops.length = 0; precip.kind = ''; return; }
+  const fx = FX_DETAIL[SET.effectsDetail] || FX_DETAIL.high;
+  const n = Math.round(pr.n * fx.keep * (W * H) / (1600 * 900));
+  if (precip.kind !== pr.kind) { precip.drops.length = 0; precip.kind = pr.kind; }
+  const sc = cam.scale, dxc = (cam.x - precip.camX) * sc, dyc = (cam.y - precip.camY) * sc;
+  precip.camX = cam.x; precip.camY = cam.y;
+  const shift = Math.hypot(dxc, dyc) < 300;          // a big camera jump (deploying): just let them be
+  while (precip.drops.length < n) precip.drops.push({ x: Math.random() * W, y: Math.random() * H, z: rand(0.6, 1.2), ph: rand(0, TAU) });
+  if (precip.drops.length > n) precip.drops.length = n;
+  const sa = Math.sin(pr.angle), ca = Math.cos(pr.angle), dt = Math.min(0.05, frameDt || 0.016);
+  ctx.strokeStyle = pr.color; ctx.fillStyle = pr.color; ctx.lineCap = 'round';
+  ctx.lineWidth = 0.9;
+  if (pr.kind === 'rain') ctx.beginPath();
+  for (const d of precip.drops) {
+    const sp = pr.speed * d.z;
+    d.x += sa * sp * dt - (shift ? dxc : 0); d.y += ca * sp * dt - (shift ? dyc : 0);
+    if (pr.kind === 'snow') d.x += Math.sin(now * 1.3 + d.ph) * 18 * dt;
+    if (d.y > H + 20) { d.y -= H + 40; d.x = Math.random() * W; }
+    if (d.y < -20) d.y += H + 40;
+    if (d.x > W + 20) d.x -= W + 40; else if (d.x < -20) d.x += W + 40;
+    if (pr.kind === 'rain') { const L = pr.len * d.z; ctx.moveTo(d.x, d.y); ctx.lineTo(d.x - sa * L, d.y - ca * L); }
+    else { ctx.globalAlpha = 0.5 + 0.5 * (d.z - 0.6) / 0.6; ctx.beginPath(); ctx.arc(d.x, d.y, pr.size * d.z, 0, TAU); ctx.fill(); }
+  }
+  if (pr.kind === 'rain') ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+// HUD: this battle's conditions, small, under the logistics ring
+// HUD: this battle's conditions as symbols (time of day, then the weather if it isn't clear), under the logistics ring
+function drawCondLabel(y) {
+  const [T, Wt] = condParts();
+  let x = 26;
+  for (const ic of [T.icon, Wt.icon]) if (ic) { drawCondIcon(ic, x, y + 4, 9); x += 26; }
+}
+// a weather/time symbol centred on (x, y), about 2s across, in the HUD's cream on a dark outline
+function drawCondIcon(ic, x, y, s) {
+  const c = ctx, col = '#e2d7aa';   // every symbol in the HUD's cream
+  c.save(); c.lineCap = 'round'; c.lineJoin = 'round';
+  c.shadowColor = 'rgba(0,0,0,0.7)'; c.shadowBlur = 3;
+  const sun = (cx, cy, r, rays) => {
+    c.fillStyle = col; c.beginPath(); c.arc(cx, cy, r, 0, TAU); c.fill();
+    c.strokeStyle = col; c.lineWidth = 1.4; c.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = i / 8 * TAU;
+      if (rays === 'up' && Math.sin(a) > 0.1) continue;
+      c.moveTo(cx + Math.cos(a) * r * 1.45, cy + Math.sin(a) * r * 1.45); c.lineTo(cx + Math.cos(a) * r * 1.9, cy + Math.sin(a) * r * 1.9);
+    }
+    c.stroke();
+  };
+  const cloud = (cx, cy, k, col) => {
+    c.fillStyle = col; c.beginPath();
+    c.arc(cx - s * 0.45 * k, cy + s * 0.1 * k, s * 0.42 * k, 0, TAU);
+    c.arc(cx + s * 0.05 * k, cy - s * 0.2 * k, s * 0.55 * k, 0, TAU);
+    c.arc(cx + s * 0.55 * k, cy + s * 0.12 * k, s * 0.4 * k, 0, TAU);
+    c.rect(cx - s * 0.45 * k, cy + s * 0.1 * k, s * k, s * 0.42 * k); c.fill();
+  };
+  if (ic === 'sun') sun(x, y, s * 0.5);
+  else if (ic === 'sunrise' || ic === 'sunset') {
+    c.save(); c.beginPath(); c.rect(x - s * 1.2, y - s * 1.3, s * 2.4, s * 1.3); c.clip();
+    sun(x, y + s * 0.25, s * 0.5, 'up'); c.restore();
+    c.strokeStyle = col; c.lineWidth = 1.4; c.beginPath(); c.moveTo(x - s, y + s * 0.25); c.lineTo(x + s, y + s * 0.25); c.stroke();
+    const up = ic === 'sunrise', ay = y + s * 0.85;   // arrow under the horizon: up for dawn, down for dusk
+    c.beginPath(); c.moveTo(x, ay + (up ? 0.3 : -0.3) * s); c.lineTo(x, ay - (up ? 0.3 : -0.3) * s); c.stroke();
+    c.beginPath(); c.moveTo(x - s * 0.25, ay + (up ? -0.05 : 0.05) * s); c.lineTo(x, ay - (up ? 0.3 : -0.3) * s); c.lineTo(x + s * 0.25, ay + (up ? -0.05 : 0.05) * s); c.stroke();
+  } else if (ic === 'moon') {
+    // crescent: the moon's disc less a second disc set up and to the right (cut where the two circles meet)
+    const R = s * 0.75, r = s * 0.62, ox = s * 0.4, oy = -s * 0.3, d = Math.hypot(ox, oy);
+    const k = (R * R - r * r + d * d) / (2 * d), h = Math.sqrt(R * R - k * k), ux = ox / d, uy = oy / d;
+    const p1 = [k * ux - h * uy, k * uy + h * ux], p2 = [k * ux + h * uy, k * uy - h * ux];
+    c.fillStyle = col; c.beginPath();
+    c.arc(x, y, R, Math.atan2(p1[1], p1[0]), Math.atan2(p2[1], p2[0]), false);
+    c.arc(x + ox, y + oy, r, Math.atan2(p2[1] - oy, p2[0] - ox), Math.atan2(p1[1] - oy, p1[0] - ox), true);
+    c.fill();
+  } else if (ic === 'cloud') cloud(x, y, 1, col);
+  else if (ic === 'rain' || ic === 'storm') {
+    cloud(x, y - s * 0.3, 0.95, col);
+    if (ic === 'storm') {
+      c.fillStyle = col; c.strokeStyle = 'rgba(0,0,0,0.75)'; c.lineWidth = 1.2; c.beginPath();
+      c.moveTo(x + s * 0.05, y + s * 0.15); c.lineTo(x - s * 0.3, y + s * 0.7); c.lineTo(x - s * 0.02, y + s * 0.7);
+      c.lineTo(x - s * 0.2, y + s * 1.2); c.lineTo(x + s * 0.35, y + s * 0.55); c.lineTo(x + s * 0.06, y + s * 0.55); c.lineTo(x + s * 0.3, y + s * 0.15);
+      c.closePath(); c.stroke(); c.fill();
+    }
+    c.strokeStyle = col; c.lineWidth = 1.3; c.beginPath();
+    for (const dx of ic === 'storm' ? [-0.65, 0.65] : [-0.5, 0, 0.5]) { c.moveTo(x + dx * s, y + s * 0.35); c.lineTo(x + dx * s - s * 0.15, y + s * 0.85); }
+    c.stroke();
+  } else if (ic === 'fog') {
+    c.strokeStyle = col; c.lineWidth = 1.6; c.beginPath();
+    [[-0.5, -0.9, 0.7], [0, -0.6, 0.9], [0.5, -0.9, 0.5]].forEach(([dy, a, b]) => { c.moveTo(x + a * s, y + dy * s); c.lineTo(x + b * s, y + dy * s); });
+    c.stroke();
+  } else if (ic === 'snow') {
+    c.strokeStyle = col; c.lineWidth = 1.4; c.beginPath();
+    for (let i = 0; i < 3; i++) { const a = i / 3 * Math.PI + Math.PI / 2; c.moveTo(x + Math.cos(a) * s * 0.85, y + Math.sin(a) * s * 0.85); c.lineTo(x - Math.cos(a) * s * 0.85, y - Math.sin(a) * s * 0.85); }
+    c.stroke();
+  }
+  c.restore();
+}
 // ---- battle intro: "Die Schlacht beginnt!" / "Бой начинается!" with the side's emblem ----
 const INTRO_LEN = 4.6;
 const INTRO_TEXT = {
@@ -1381,7 +2013,7 @@ function drawEndScreen(myTeam) {
   const a = now - endScreen.t, ease = x => 1 - Math.pow(1 - clamp(x, 0, 1), 3);
   const won = myTeam ? wt === myTeam : true, side = myTeam || wt;
   const accent = won ? '#f6e27a' : '#e0573f';
-  const cx = W / 2, cy = H * 0.42;
+  const cx = W / 2, cy = H * (battleSummary && you ? 0.34 : 0.42);   // higher when there are ribbons and medals to show
   ctx.save();
   // dim with a tinted vignette, letterbox bars
   const dim = ease(a / 0.6);
@@ -1431,6 +2063,8 @@ function drawEndScreen(myTeam) {
       hudText(v, sx, by + 44, 26, '#f2ead0');
       hudText(k, sx, by + 68, 11, '#8d8668', 'center', 400);
     });
+    // this battle's ribbons and medals
+    drawBattleAwards(cx, by + 96, ease((a - 1.9) / 0.6));
   }
   // countdown to the next battle: a draining bar above the bottom letterbox
   ctx.globalAlpha = ease((a - 0.6) / 0.5);
@@ -1708,6 +2342,7 @@ function handleEvent(e) {
       if (!Music.play('victory', e.w) && you) Sound.tone(e.w === you.team ? [392, 523, 659, 784] : [392, 330, 262, 196], 0.22, 0.09);
       break;
     case 'rn':
+      resetBattleAwards();
       battleIntro(you ? you.team : playerTeam);
       if (!(you && Music.play('intro', you.team))) Music.fadeOut();
       break;
@@ -1737,7 +2372,6 @@ function handleEvent(e) {
       feed.push({ kn: TEAMS[DEFENDER].name, kt: DEFENDER, vn: `Line ${e.l}`, vt: null, sym: '✖', t: now });
       if (feed.length > 6) feed.shift();
       break;
-    case 'rd': loadDone(); break;
     case 'kit': Sound.kit(); break;
     case 'd': {
       const type = OB_TYPES[e.o], col = OB_COLORS[type];
@@ -1752,8 +2386,16 @@ function handleEvent(e) {
       wrecks.push({ x: e.x, y: e.y, cls: clsByIdx(e.c), r: e.r, hullA: e.h, turA: e.u, t: now });
       if (wrecks.length > 40) wrecks.shift();
       break;
+    case 'gf': {   // a built anti-tank gun fired
+      const S = clamp(Math.pow((e.mm || 75) / 75, 0.55), 0.45, 1.75);
+      addP(e.x, e.y, Math.cos(e.a) * 40, Math.sin(e.a) * 40, 0.11, 16 + e.mm * 0.12, '#fff1b8', 'flash');
+      for (let k = 0; k < 4; k++) { const sa = e.a + rand(-1.4, 1.4); addP(e.x, e.y, Math.cos(sa) * rand(40, 130), Math.sin(sa) * rand(40, 130), rand(0.6, 1.3), rand(6, 11), '#bdb7a6', 'smoke'); }
+      soundAt('cannon', e.x, e.y, 0.85 * clamp(0.3 + 0.65 * S, 0.6, 1.2), S, false, { mm: e.mm, v: 1.2, a: e.a, brake: e.mm >= 75 });
+      const near = clamp(1 - Math.hypot(e.x - cam.x, e.y - cam.y) / 1500, 0, 1);
+      cam.shake = Math.min(18, cam.shake + 2.5 * near * near);
+      break;
+    }
     case 'bf': addP(e.x, e.y, 0, 0, 0.1, 22, '#fff1b8', 'flash'); soundAt('cannon', e.x, e.y, 0.9, 1.2); break;
-    case 'bb': addP(e.x, e.y, 0, 0, 0.1, e.s, '#fff1b8', 'flash'); break;
     case 'sp': addP(e.x, e.y, rand(-60, 60), rand(-60, 60), 0.2, 3, '#ffd27a', 'spark'); break;
     case 'k':
       feed.push({ kn: e.kn, kt: e.kt, kc: e.kc, kr: e.kr, vn: e.vn, vt: e.vt, vc: e.vc, vr: e.vr, t: now });
@@ -1763,6 +2405,9 @@ function handleEvent(e) {
     case 't': texts.push({ x: e.x, y: e.y, text: e.text, color: e.c, size: e.s, t: now }); break;
     case 'm': bigMessage(e.text, e.d); break;
     case 'aw': addAward(e.l, e.n); break;
+    case 'rb': addRibbon(e.r); break;
+    case 'md': addMedal(e.m, e.k); break;
+    case 'bs': battleSummary = { rb: e.rb || {}, md: e.md || [] }; break;
     case 'mk': addSpot(e); break;
     case 'chat': addChat(e); break;
     case 'intro': battleIntro(e.t); break;
@@ -2038,6 +2683,13 @@ function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgR
     rrect(c, L * 0.22, -hw * 0.9, L * 0.28, hw * 1.8, r * 0.12); c.fill(); c.stroke();
     c.fillStyle = 'rgba(30,40,45,0.55)';
     c.fillRect(L * 0.34, -hw * 0.7, L * 0.08, hw * 1.4);
+    if (cls.turretShape === 'cargo') {   // canvas tilt over the cargo bed, with its hoops
+      c.fillStyle = mix(T.body, '#8b8565', 0.45); c.strokeStyle = T.dark;
+      rrect(c, -L / 2 + lw * 0.5, -hw * 1.02, L * 0.66, hw * 2.04, r * 0.1); c.fill(); c.stroke();
+      c.strokeStyle = 'rgba(0,0,0,0.25)'; c.lineWidth = Math.max(1, r * 0.05); c.beginPath();
+      for (let k = 1; k < 5; k++) { const x = -L / 2 + L * 0.66 * k / 5; c.moveTo(x, -hw * 0.95); c.lineTo(x, hw * 0.95); }
+      c.stroke(); c.lineWidth = lw;
+    }
   } else {
     const hw = Wd * 0.39;
     rrect(c, -L / 2, -hw, L, hw * 2, r * 0.1); c.fill(); c.stroke();
@@ -2066,6 +2718,7 @@ function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgR
 
   drawMgs(c, cls, teamId, r, hullA, turA, mgRel, 'hull');
   if (cls.style === 'casemate') { drawMgs(c, cls, teamId, r, hullA, turA, mgRel, 'turret'); return; }
+  if (!cls.guns.length && cls.turretShape === 'cargo') return;   // support trucks: nothing on top
 
   const tr = cls.turret * r;
   c.save();
@@ -2320,17 +2973,7 @@ function drawPoints() {
     const [cr, cg, cb] = hexRgb(col);
     c.fillStyle = `rgba(${cr},${cg},${cb},${active ? 0.16 : 0.06})`;
     c.beginPath(); c.arc(p.x, p.y, p.r, 0, TAU); c.fill();
-    // dashed perimeter (marching while contested); locked points get a faint solid ring and a padlock
-    c.strokeStyle = contested ? `rgba(230,80,50,${0.55 + 0.35 * Math.sin(now * 8)})` : `rgba(${cr},${cg},${cb},${active ? 0.85 : 0.35})`;
-    c.lineWidth = active ? 5 : 3; c.setLineDash(active ? [26, 16] : []); c.lineDashOffset = contested ? -now * 60 : 0;
-    c.beginPath(); c.arc(p.x, p.y, p.r, 0, TAU); c.stroke();
-    if (!active) drawLock(c, p.x, p.y - p.r * 0.55, 26, `rgba(${cr * 0.4 | 0},${cg * 0.4 | 0},${cb * 0.4 | 0},0.4)`);
-    c.setLineDash([]); c.lineDashOffset = 0;
-    // capture progress arc, drawn in the colour of whoever the needle leans toward
-    if (Math.abs(prog) > 0.01 && Math.abs(prog) < 0.999) {
-      c.strokeStyle = ptColor(prog > 0 ? 'axis' : 'allies'); c.lineWidth = 12;
-      c.beginPath(); c.arc(p.x, p.y, p.r - 14, -Math.PI / 2, -Math.PI / 2 + TAU * Math.abs(prog)); c.stroke();
-    }
+    if (!condDark()) drawPointRing(p, i);   // otherwise drawn over the weather, with the other world UI
     // letter + name painted on the ground
     c.textAlign = 'center'; c.textBaseline = 'middle';
     c.fillStyle = `rgba(${cr * 0.35 | 0},${cg * 0.35 | 0},${cb * 0.35 | 0},0.28)`;
@@ -2348,6 +2991,22 @@ function drawPoints() {
     for (let k = 6; k >= 0; k--) c.lineTo(fx + k * 9, fy - 12 + Math.sin(now * 5 + k * 0.9) * 3 * k / 6);
     c.closePath(); c.fill(); c.stroke();
   });
+}
+
+// a capture point's dashed perimeter (marching while contested; locked points get a faint solid ring and a padlock)
+// and its capture progress arc, in the colour of whoever the needle leans toward
+function drawPointRing(p, i) {
+  const c = ctx, [prog, ow, contested, active] = cps[i] || [0, 0, 0, 0];
+  const [cr, cg, cb] = hexRgb(ptColor(OWNER[ow]));
+  c.strokeStyle = contested ? `rgba(230,80,50,${0.55 + 0.35 * Math.sin(now * 8)})` : `rgba(${cr},${cg},${cb},${active ? 0.85 : 0.35})`;
+  c.lineWidth = active ? 5 : 3; c.setLineDash(active ? [26, 16] : []); c.lineDashOffset = contested ? -now * 60 : 0;
+  c.beginPath(); c.arc(p.x, p.y, p.r, 0, TAU); c.stroke();
+  if (!active) drawLock(c, p.x, p.y - p.r * 0.55, 26, `rgba(${cr * 0.4 | 0},${cg * 0.4 | 0},${cb * 0.4 | 0},0.4)`);
+  c.setLineDash([]); c.lineDashOffset = 0;
+  if (Math.abs(prog) > 0.01 && Math.abs(prog) < 0.999) {
+    c.strokeStyle = ptColor(prog > 0 ? 'axis' : 'allies'); c.lineWidth = 12;
+    c.beginPath(); c.arc(p.x, p.y, p.r - 14, -Math.PI / 2, -Math.PI / 2 + TAU * Math.abs(prog)); c.stroke();
+  }
 }
 
 function drawMarks() {
@@ -2494,6 +3153,56 @@ function drawWrecks() {
   ctx.globalAlpha = 1;
 }
 
+// an anti-tank gun built by a support truck: sandbags round its front, split trails and wheels (fixed the way it
+// was set down), the shield and barrel on top (traversing). Being built: faint, with a progress ring. Your own
+// side's guns show the edges of their arc of fire.
+function drawEmplacement(o) {
+  const c = ctx, E = OB[o.type].E, T = TEAMS[E.faction] || TEAMS.x, r = o.r, building = o.grow < 1;
+  const fr = o.team && you && o.team === you.team;
+  c.save(); c.translate(o.x, o.y);
+  if (building) c.globalAlpha = 0.35 + 0.35 * o.grow;
+  c.lineJoin = 'round';
+  c.save(); c.rotate(o.a);
+  if (fr && !building) {   // arc of fire
+    c.strokeStyle = 'rgba(230,225,200,0.22)'; c.lineWidth = 2; c.setLineDash([8, 10]);
+    c.beginPath();
+    for (const sd of [-1, 1]) { c.moveTo(Math.cos(E.arc * sd) * r * 1.8, Math.sin(E.arc * sd) * r * 1.8); c.lineTo(Math.cos(E.arc * sd) * r * 7, Math.sin(E.arc * sd) * r * 7); }
+    c.stroke(); c.setLineDash([]);
+  }
+  // sandbags: a crescent of bags across the front
+  c.fillStyle = '#a89a72'; c.strokeStyle = '#6d6247'; c.lineWidth = 1.5;
+  const n = 9;
+  for (let i = 0; i < n; i++) {
+    const a = -E.arc - 0.35 + (i / (n - 1)) * (E.arc + 0.35) * 2;
+    c.save(); c.rotate(a); c.translate(r * 1.35, 0);
+    c.beginPath(); c.ellipse(0, 0, r * 0.2, r * 0.36, 0, 0, TAU); c.fill(); c.stroke(); c.restore();
+  }
+  // split trails, back from the axle, and the wheels
+  c.strokeStyle = T.dark; c.lineWidth = Math.max(2, r * 0.16); c.lineCap = 'round';
+  c.beginPath();
+  for (const sd of [-1, 1]) { c.moveTo(0, sd * r * 0.15); c.lineTo(-r * 1.6, sd * r * 0.75); }
+  c.stroke(); c.lineCap = 'butt';
+  for (const sd of [-1, 1]) drawWheel(c, -r * 0.05, sd * r * 0.62, r * 0.55, r * 0.22);
+  c.restore();
+  // shield and barrel
+  c.save(); c.rotate(o.gunA);
+  const bl = E.barrel[0] * r, bw = E.barrel[1] * r, sw = E.shield * r / 2;
+  c.fillStyle = '#2b2c28'; c.strokeStyle = '#151512'; c.lineWidth = 1.5;
+  c.fillRect(0, -bw / 2, bl, bw); c.strokeRect(0, -bw / 2, bl, bw);
+  if (E.calMm >= 75) { c.fillRect(bl - bw * 1.2, -bw * 0.85, bw * 1.2, bw * 1.7); }   // muzzle brake
+  c.fillStyle = T.body; c.strokeStyle = T.dark; c.lineWidth = 2.5;
+  polyPath(c, [r * 0.28, -sw, r * 0.42, -sw * 0.35, r * 0.42, sw * 0.35, r * 0.28, sw, r * 0.12, sw, r * 0.25, 0, r * 0.12, -sw]);
+  c.fill(); c.stroke();
+  c.fillStyle = T.top; c.beginPath(); c.arc(0, 0, r * 0.26, 0, TAU); c.fill(); c.stroke();
+  c.restore();
+  c.globalAlpha = 1;
+  if (building) {   // build progress
+    c.strokeStyle = 'rgba(0,0,0,0.5)'; c.lineWidth = 5; c.beginPath(); c.arc(0, 0, r * 2, 0, TAU); c.stroke();
+    c.strokeStyle = '#e6c86a'; c.lineWidth = 3; c.beginPath(); c.arc(0, 0, r * 2, -Math.PI / 2, -Math.PI / 2 + TAU * o.grow); c.stroke();
+  }
+  c.restore();
+  if (!building && o.hp < 0.999) hpBar(o.x, o.y + r * 1.9, r * 2.4, o.hp, !you || fr ? '#86c25a' : '#d6553f');
+}
 function hpBar(x, y, w, f, color) {
   ctx.fillStyle = 'rgba(0,0,0,0.6)';
   rrect(ctx, x - w / 2 - 2, y - 4, w + 4, 8, 4); ctx.fill();
@@ -2502,6 +3211,7 @@ function hpBar(x, y, w, f, color) {
 }
 
 function drawObstacle(o) {
+  if (OB[o.type] && OB[o.type].E) { drawEmplacement(o); return; }
   const c = ctx;
   const s = o.grow < 1 ? 0.4 + 0.6 * o.grow : 1;
   const fl = (o.flash || 0) * 0.5, r = o.r;
@@ -2559,6 +3269,7 @@ function drawObstacle(o) {
 // your own shell or rocket: an extra cyan streak, longer than any side's tracer, so you can follow it
 // tracer length, never longer than the round has travelled (so it grows out of the muzzle)
 const trailLen = (b, len) => Math.min(len, b.trav === undefined ? len : b.trav);
+// (When the time of day or weather darkens the ground, every round is drawn over it, in renderWorldUI.)
 function drawOwnTracer(b, len, w) {
   len = trailLen(b, len);
   if (len < 1) return;
@@ -2582,14 +3293,23 @@ function drawBullet(b) {
     return;
   }
   if (b.kind === 'mg') {
-    // tracer streak: glowing line trailing behind the round
-    const len = trailLen(b, 26 + b.r * 4), ca = Math.cos(b.a), sa = Math.sin(b.a);
+    // MG tracers are always smaller than any shell's (the smallest shell trail is ~97 px long, its glow ~8 px wide).
+    // Heavy MG (12.7mm; the server sends its rounds bigger): longer and thicker than a rifle-calibre one, with a
+    // white-hot core and a small bright slug at its head. Rifle-calibre: a short, thin streak.
+    const ca = Math.cos(b.a), sa = Math.sin(b.a), heavy = b.r >= 4, al = b.team === 'allies';
+    const len = trailLen(b, heavy ? 42 : 24);
     if (len < 1) return;
     ctx.lineCap = 'round';
-    ctx.strokeStyle = b.team === 'allies' ? 'rgba(255,90,60,0.35)' : 'rgba(255,200,90,0.35)'; ctx.lineWidth = b.r * 2.6;
+    ctx.strokeStyle = al ? 'rgba(255,80,50,0.32)' : 'rgba(255,195,80,0.32)'; ctx.lineWidth = heavy ? 5 : 3.2;
     ctx.beginPath(); ctx.moveTo(b.x - ca * len, b.y - sa * len); ctx.lineTo(b.x, b.y); ctx.stroke();
-    ctx.strokeStyle = b.team === 'allies' ? '#ffb09a' : '#fff0b8'; ctx.lineWidth = Math.max(1.5, b.r * 0.9);
-    ctx.beginPath(); ctx.moveTo(b.x - ca * len * 0.7, b.y - sa * len * 0.7); ctx.lineTo(b.x, b.y); ctx.stroke();
+    ctx.strokeStyle = al ? '#ffa48a' : '#ffe6a0'; ctx.lineWidth = heavy ? 2 : 1.2;
+    ctx.beginPath(); ctx.moveTo(b.x - ca * len * (heavy ? 0.85 : 0.7), b.y - sa * len * (heavy ? 0.85 : 0.7)); ctx.lineTo(b.x, b.y); ctx.stroke();
+    if (heavy) {
+      ctx.strokeStyle = '#fffaf0'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(b.x - ca * len * 0.45, b.y - sa * len * 0.45); ctx.lineTo(b.x, b.y); ctx.stroke();
+      ctx.fillStyle = '#fffdf4';
+      ctx.beginPath(); ctx.ellipse(b.x + ca * 0.6, b.y + sa * 0.6, 2.4, 1.1, b.a, 0, TAU); ctx.fill();
+    }
     ctx.lineCap = 'butt';
     return;
   }
@@ -2618,10 +3338,18 @@ function drawBullet(b) {
   ctx.restore();
 }
 
+// things that give off light: drawn over the time of day and weather (in renderWorldUI) when those darken the field
+const LUMINOUS = { flash: 1, fire: 1, spark: 1 };
+// layer: 'bottom' | 'top' | 'lit' (only the luminous ones, over the weather)
 function drawParticles(layer) {
+  const split = condDark();
   for (const p of particles) {
-    const isTop = p.type === 'smoke' || p.type === 'fire' || p.type === 'flash' || p.type === 'ring';
-    if (isTop !== (layer === 'top')) continue;
+    if (layer === 'lit') { if (!LUMINOUS[p.type]) continue; }
+    else {
+      if (split && LUMINOUS[p.type]) continue;
+      const isTop = p.type === 'smoke' || p.type === 'fire' || p.type === 'flash' || p.type === 'ring';
+      if (isTop !== (layer === 'top')) continue;
+    }
     if (!inView(p.x, p.y, p.size * 2)) continue;
     const t = p.life / p.max;
     switch (p.type) {
@@ -2688,6 +3416,25 @@ function drawLabels(t) {
     drawInsignia(ctx, t.cls.faction, t.rank, tx - tw / 2 - 10, y - fs * 0.5, fs * 1.05);
   }
   if (t.hp < 0.999 || isMe) hpBar(t.x, t.y + t.r * 1.3 + 8, t.r * 2.2, t.hp, !you || ally ? '#86c25a' : '#d6553f');
+}
+
+// your side's built anti-tank guns: "Anti-Tank Gun (builder)" over the gun type, under the same Name tags setting as vehicles (Only me: just
+// your own guns). Enemy guns stay unlabelled.
+function drawGunLabel(o) {
+  const E = OB[o.type] && OB[o.type].E;
+  if (!E || !you || o.team !== you.team || o.grow < 1) return;
+  const mine = o.ownerId === you.id;
+  if (SET.nameTags === 'off' || (SET.nameTags === 'self' && !mine)) return;
+  // laid out like a vehicle's tag: the name line above, the gun type as a small subtitle under it
+  const fs = 14, ss = Math.round(fs * 0.62), y0 = o.y - o.r * 1.6 - 4, y = y0 - ss - 1;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'; ctx.lineJoin = 'round';
+  ctx.font = `400 ${ss}px Oswald, Impact, sans-serif`;
+  ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.strokeText(E.name, o.x, y0);
+  ctx.fillStyle = 'rgba(232,226,200,0.85)'; ctx.fillText(E.name, o.x, y0);
+  const txt = `Anti-Tank Gun (${o.owner})`;
+  ctx.font = `600 ${fs}px Oswald, Impact, sans-serif`;
+  ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.strokeText(txt, o.x, y);
+  ctx.fillStyle = mine ? '#ffffff' : '#e6f2d8'; ctx.fillText(txt, o.x, y);
 }
 
 function updateCamera(dt) {
@@ -2766,12 +3513,15 @@ function render() {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   ctx.fillStyle = '#857d52';
   ctx.fillRect(0, 0, W, H);
-  ctx.setTransform(DPR * sc, 0, 0, DPR * sc, DPR * (W / 2 - cam.x * sc + shx), DPR * (H / 2 - cam.y * sc + shy));
+  const worldT = [DPR * sc, 0, 0, DPR * sc, DPR * (W / 2 - cam.x * sc + shx), DPR * (H / 2 - cam.y * sc + shy)];
+  ctx.setTransform(...worldT);
   view = { x0: cam.x - W / 2 / sc, x1: cam.x + W / 2 / sc, y0: cam.y - H / 2 / sc, y1: cam.y + H / 2 / sc };
   // battle map: fully drawn when zoomed out, fading away as the camera swoops in on a point
   const mapA = state === 'dead' && dmap.open ? clamp((0.5 - sc) / 0.2, 0, 1) : 0;
   if (mapA < 1) renderWorld();
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  drawConditions(1 - mapA);   // time of day and weather over the world, under the HUD
+  if (mapA < 1) { ctx.setTransform(...worldT); renderWorldUI(); ctx.setTransform(DPR, 0, 0, DPR, 0, 0); }
   if (mapA > 0) drawDeployMap(mapA);
   if (state === 'dead' && dmap.open && dmap.stage === 'pick') drawDeployButton();
   if (view2.sight && state === 'play') drawSightOverlay();
@@ -2779,6 +3529,7 @@ function render() {
   if (phase) drawEndScreen(you ? you.team : null);
   else { endScreen = null; drawHUD(); }
   drawPromo();
+  drawMedalCard();
   drawIntro();
   drawBoard();
 }
@@ -2790,15 +3541,32 @@ function renderWorld() {
   drawBuildings();
   drawParticles('bottom');
   for (const o of vObs) if (inView(o.x, o.y, o.r * 1.5)) drawObstacle(o);
-  for (const b of vBullets) if (inView(b.x, b.y, 30)) drawBullet(b);
+  if (!condDark()) for (const b of vBullets) if (inView(b.x, b.y, 30)) drawBullet(b);   // else over the weather
   for (const t of vTanks) if (inView(t.x, t.y, t.r * 4)) drawTankWorld(t);
   drawBushes();
   drawTrees();
   drawCanopy();
   drawParticles('top');
+}
+// drawn over the time of day and weather so it always reads the same, when those darken the field: rounds and
+// their tracers, muzzle flashes, fire and sparks (they give off light), and zone rings; and always the x-ray, nametags and health bars, floating text
+function renderWorldUI() {
+  if (condDark()) {   // rounds, tracers, muzzle flashes, fire and sparks shine through the dark and the weather
+    for (const b of vBullets) if (inView(b.x, b.y, 30)) drawBullet(b);
+    drawParticles('lit');
+    ctx.globalAlpha = 1;
+  }
+  if (condDark()) CAP_POINTS.forEach((p, i) => { if (inView(p.x, p.y, p.r + 120)) drawPointRing(p, i); });
   xrayA = clamp(xrayA + ((armorView && state === 'play' && !escOpen()) ? 1 : -1) * 0.12, 0, 1);   // ~150 ms in, ~150 ms out
   if (xrayA > 0 && you && state === 'play') drawArmorXray();
-  for (const t of vTanks) if (inView(t.x, t.y, t.r * 4)) drawLabels(t);
+  // enemies' labels fade with them into the dark beyond your sight, so a health bar can't give one away
+  for (const t of vTanks) {
+    if (!inView(t.x, t.y, t.r * 4)) continue;
+    ctx.globalAlpha = you && t.team !== you.team && !t.lights ? condVisibility(t.x, t.y) : 1;
+    if (ctx.globalAlpha > 0.02) drawLabels(t);
+  }
+  ctx.globalAlpha = 1;
+  for (const o of vObs) if (o.owner && inView(o.x, o.y, o.r * 4)) drawGunLabel(o);
 
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
   for (const tx of SET.floatText ? texts : []) {
@@ -3050,6 +3818,7 @@ function drawCatIcon(c, cat, x, y, s, col, edge = 'rgba(0,0,0,0.75)') {
   const shape = () => {
     c.beginPath();
     if (cat <= 2) { c.moveTo(0, -s); c.lineTo(s * 0.8, 0); c.lineTo(0, s); c.lineTo(-s * 0.8, 0); }
+    else if (CATS[cat] && CATS[cat].key === 'sv') { const h = s * 0.72; c.rect(-h, -h, h * 2, h * 2); }   // support: a square
     else { c.moveTo(-s * 0.95, -s * 0.75); c.lineTo(s * 0.95, -s * 0.75); c.lineTo(0, s * 0.85); }
     c.closePath();
   };
@@ -3085,8 +3854,26 @@ function drawPointIcon(i, x, y, R) {
   }
 }
 
+// support truck: guns on board, the build key, guns standing, and the build progress
+function drawSupportHud() {
+  if (!you || !you.alive || !you.sv || state !== 'play') return;
+  const SUP = window.ZSUPPORT, cls = clsByIdx(you.c);
+  const E = SUP && cls ? SUP.EMPLACEMENTS[SUP.TRUCK_BUILDS[cls.id]] : null;
+  if (!E) return;
+  const [left, prog, up, lim = SUP.BUILD.maxAlive] = you.sv, y = H - 112, key = (SET.keys.build || 'b').toUpperCase();
+  hudText(`${E.name.toUpperCase()}  ×${left}`, W / 2, y, 14, left ? '#e8e0c0' : '#ff9a7a', 'center', 600);
+  const line = prog > 0 ? 'BUILDING · KEEP STILL' : !left ? 'EMPTY · RELOAD AT YOUR REAR' : up >= lim ? `${up}/${lim} GUNS STANDING`
+    : `[${key}] STOP AND BUILD · ${up}/${lim} STANDING`;
+  hudText(line, W / 2, y + 17, 10, '#b9b195', 'center', 400);
+  if (prog > 0) {
+    const w = 180, x0 = W / 2 - w / 2, y0 = y + 26;
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(x0 - 2, y0 - 2, w + 4, 9);
+    ctx.fillStyle = '#e6c86a'; ctx.fillRect(x0, y0, w * prog, 5);
+  }
+}
 function drawHUD() {
   const cx = W / 2;
+  drawSupportHud();
   rsvDrops = rsvDrops.filter(d => now - d.t < 1.2);
   // ---- battle status: one group per goal with its attack lines converging on it, and both sides' reserves ----
   const myTeam = you ? you.team : null;
@@ -3175,7 +3962,8 @@ function drawHUD() {
       const lineView = team === ATTACKER && deployLine && rsvLines[LINES.indexOf(deployLine)];
       const r = lineView ? rsvLines[LINES.indexOf(deployLine)] : rsv[ti], y = rowY[ti];
       let x = x0 - 34 - colW / 2;
-      for (let k = CATS.length - 1; k >= 0; k--) {
+      for (let j = CAT_ORDER.length - 1; j >= 0; j--) {
+        const k = CAT_ORDER[j];
         if (!RESERVES[team][k]) continue;
         const col = r[k] <= 0 ? '#ff7a5c' : team === myTeam ? '#f6e27a' : '#e8e0c0';
         drawCatIcon(ctx, k, x, y - 7, 5.5, col);
@@ -3228,12 +4016,12 @@ function drawHUD() {
     if (myTeam && !Z.HOLD) hudText(myTeam === ATTACKER ? 'ATTACK' : 'DEFEND', tx, midY, 20, myTeam === ATTACKER ? '#f6e27a' : '#d9e3ea', 'left');
   }
 
-  // ---- kill feed: top right, plain outlined text, newest on top ----
-  let fy = 22;
+  // ---- kill feed: right edge, just above the minimap, plain outlined text, newest at the bottom ----
+  const live = feed.filter(f => now - f.t <= 8);
+  let fy = H - minimapSize() - 12 - 18 - (live.length - 1) * 24;
   const fx = W - 16;
-  for (let i = feed.length - 1; i >= 0; i--) {
-    const f = feed[i], age = now - f.t;
-    if (age > 8) continue;
+  for (const f of live) {
+    const age = now - f.t;
     ctx.globalAlpha = clamp(8 - age, 0, 1);
     ctx.font = '400 15px Oswald, Impact, sans-serif';
     const kText = f.kc ? `${f.kn} (${f.kc})` : f.kn, vText = f.vc ? `${f.vn} (${f.vc})` : f.vn;
@@ -3261,6 +4049,7 @@ function drawHUD() {
     ctx.globalAlpha = 1;
   }
   drawAwards();
+  drawRibbons();
   drawDamageDirs();
   drawSpots();
   drawMarkWheel();
@@ -3276,6 +4065,7 @@ function drawHUD() {
     hudText(`${pm} ms`, ox, 18, 12, pc, 'left', 400);
     if (SET.fps) hudText(`${Math.round(fpsAvg)} fps`, ox + ctx.measureText(`${pm} ms`).width + 10, 18, 12, '#e8e0c0', 'left', 400);
   }
+  if (connected && state !== 'menu') drawCondLabel(84);   // time of day and weather, under the logistics ring
   // logistics load, top left under the connection line: a hollow ring filling clockwise from 12 o'clock
   if (connected && state !== 'menu' && !Z.RANGE) {
     const load = logiLoad(), f = clamp(load / logiLimit(), 0, 1), x = 30, y = 52, R = 14, col = logiColor(f);
@@ -3318,12 +4108,22 @@ function drawHUD() {
         else ctx.fillRect(cx + (sw / 2 - 2) * mine, sy + 14, -(sw / 2 - 2) * mine, 6);
         ctx.fillStyle = '#fff'; ctx.fillRect(cx - 1, sy + 11, 2, 12);
         // who's in the circle: your side at the right end of the bar (the way your progress grows), the enemy at the left
+        // (+n): how much of that count support trucks add (each counts as 2)
         const enemy = you.team === 'axis' ? 'allies' : 'axis', cnt = t => (t === 'axis' ? cps[i][4] : cps[i][5]) || 0;
+        const svOf = t => (t === 'axis' ? cps[i][8] : cps[i][9]) || 0;
         [[you.team, cx + sw / 2 + 16, 'left'], [enemy, cx - sw / 2 - 16, 'right']].forEach(([t, ex, al]) => {
-          const n = cnt(t);
+          const n = cnt(t), sv = svOf(t), nx = ex + (al === 'left' ? 14 : -14);
           ctx.globalAlpha = n ? 1 : 0.45;
           ctx.save(); ctx.translate(ex, sy + 17); drawFactionMark(ctx, t, 8); ctx.restore();
-          hudText(String(n), ex + (al === 'left' ? 14 : -14), sy + 17, 16, n ? '#f3ead0' : '#8d8668', al, 600);
+          if (sv && al === 'left') {
+            hudText(String(n), nx, sy + 17, 16, '#f3ead0', 'left', 600);
+            ctx.font = '600 16px Oswald, Impact, sans-serif';
+            hudText(`(+${sv})`, nx + ctx.measureText(String(n)).width + 5, sy + 17, 13, '#c8a24a', 'left', 400);
+          } else if (sv) {
+            hudText(`(+${sv})`, nx, sy + 17, 13, '#c8a24a', 'right', 400);
+            ctx.font = '400 13px Oswald, Impact, sans-serif';
+            hudText(String(n), nx - ctx.measureText(`(+${sv})`).width - 5, sy + 17, 16, '#f3ead0', 'right', 600);
+          } else hudText(String(n), nx, sy + 17, 16, n ? '#f3ead0' : '#8d8668', al, 600);
           ctx.globalAlpha = 1;
         });
       }
@@ -3337,7 +4137,7 @@ function drawHUD() {
     }
     // ---- main gun state around the cursor: a reload ring (fills clockwise in amber while loading, a thin
     // green ring when ready; magazine guns show one segment per round left), and the loaded ammo type below ----
-    if (cls.guns[0].kind !== 'mg') {
+    if (cls.guns.length && cls.guns[0].kind !== 'mg') {
       // the band sits right against the dot's dark outline (radius 3.5), with no gap
       const rl = you.rl || 0, clip = cls.guns[0].clip, BW = 4, R = 3.5 + BW / 2, top = -Math.PI / 2;
       ctx.save();
@@ -3360,7 +4160,7 @@ function drawHUD() {
         hudText(loaded + next, mx, my + R + 13, 11, you.as ? '#9fd1ff' : '#e8e0c0', 'center', 600);
       }
     }
-    if (me) {
+    if (me && me.cls.guns.length) {
       // ---- aim line: from the main gun's muzzle to the cursor ----
       const ga = me.turA, c0 = me.cls, g0 = c0.guns[0], sc = cam.scale;
       const pv = (c0.style === 'casemate' ? c0.caseX : c0.turretX) * me.r;
@@ -4142,7 +4942,8 @@ function showInfo(team) {
   html += '</div>';
   // vehicles by category; hover one for a little of its real history
   html += '<div class="infosec">Vehicles</div>';
-  CATS.forEach((cat, ci) => {
+  CAT_ORDER.forEach(ci => {
+    const cat = CATS[ci];
     const ids = CLASS_IDS.filter(id => CLASSES[id].faction === team && CLASSES[id].cat === ci && (CLASSES[id].enabled || !Z.FACTIONS[team].playable))
       .sort((a, b) => CLASSES[a].idx - CLASSES[b].idx);
     if (!ids.length) return;
@@ -4304,7 +5105,9 @@ function fillPicker(el, team, sp, nat) {
   }
   const groups = el.querySelector('.vgroups'), grids = {};
   groups.innerHTML = '';
-  for (const id of sideClasses(team, sp).filter(id => !nat || CLASSES[id].faction === nat)) {
+  const catPos = id => CAT_ORDER.indexOf(CLASSES[id].cat);   // sections in CAT_ORDER, vehicles in their usual order within
+  for (const id of sideClasses(team, sp).filter(id => !nat || CLASSES[id].faction === nat).map((id, i) => [id, i])
+    .sort((a, b) => catPos(a[0]) - catPos(b[0]) || a[1] - b[1]).map(a => a[0])) {
     const cat = CLASSES[id].cat;
     if (!grids[cat]) {
       const sec = document.createElement('div');
@@ -4442,7 +5245,7 @@ const partsRack = (() => {
 const mgRack = document.createElement('div');
 mgRack.className = 'mgrack';
 ammoBar.appendChild(mgRack);
-const MG_POS_SHORT = p => ({ bow: 'BOW', roof: 'ROOF', 'rear turret': 'REAR', 'left MG turret': 'L TUR', 'right MG turret': 'R TUR' }[p] || p.toUpperCase());
+const MG_POS_SHORT = p => ({ coax: 'COAX', bow: 'BOW', roof: 'ROOF', 'rear turret': 'REAR', 'left MG turret': 'L TUR', 'right MG turret': 'R TUR' }[p] || p.toUpperCase());
 let mgCls = null, mgSig = '';
 function updateMgRack(cls) {
   if (cls.id !== mgCls) {
@@ -4514,7 +5317,7 @@ function setAmmo(s) {
 // (a display only: switched with 1 / 2)
 function updateAmmoBar() {
   const cls = you ? clsByIdx(you.c) : null;
-  const show = state === 'play' && you && you.alive && cls && cls.guns[0].kind === 'shell' && you.ap !== undefined;
+  const show = state === 'play' && you && you.alive && cls && cls.guns.length && cls.guns[0].kind === 'shell' && you.ap !== undefined;
   ammoBar.classList.toggle('hidden', !show);
   if (!show) { ammoSig = ''; partsSig = ''; mgSig = ''; kitSig = ''; return; }
   updatePartsRack();
@@ -4578,7 +5381,7 @@ factionBtns.forEach(b => {
 // from. Saved in this browser only, and it doesn't lock anything in battle yet.
 // =====================================================================
 const TECH = window.ZTECH || { RANKS: [], NATIONS: [], TREES: {} };
-const TYPE_ORDER = ['lt', 'mt', 'ht', 'td', 'htd'];
+const TYPE_ORDER = CAT_ORDER.map(k => CATS[k].key);
 // a nation's tree laid out: each vehicle's row (by type: carrying on along its parent's row where it can) and
 // the type bands down the left
 function techLayout(nation) {
@@ -4690,10 +5493,11 @@ function renderTechDetail() {
   if (!n) { el.innerHTML = ''; return; }
   const c = CLASSES[n.id], A = window.ZARMOR, st = techState(T, n), free = progFree();
   const arm = (A && A.armorOf(n.id)) || [0, 0, 0], pen = A ? A.penOf(n.id) : 0, apcr = A && A.apcrPenOf ? A.apcrPenOf(n.id) : 0;
-  const g = c.guns[0];
+  const g = c.guns[0] || { reload: 1, dmg: 0, kind: 'shell' };
   const reload = 0.5 * g.reload * Z.RELOAD_MULT[g.kind], dmg = Math.round(13 * g.dmg * Z.DMG_MULT[g.kind]);
-  // bars against the best in the whole tree, so they mean the same on every nation
-  const all = Object.values(TECH.TREES).flat().map(q => q.id).filter(id => CLASSES[id]);
+  // bars against the best in the whole tree, so they mean the same on every nation (armed vehicles only)
+  const all = Object.values(TECH.TREES).flat().map(q => q.id).filter(id => CLASSES[id] && CLASSES[id].guns.length);
+  const SUP = window.ZSUPPORT, built = c.support && SUP ? SUP.EMPLACEMENTS[SUP.TRUCK_BUILDS[c.id]] : null;
   const best = f => Math.max(...all.map(f));
   const bar = (label, val, txt, max) => `<div class="rstat"><span>${label}</span><b>${txt}</b><i><u style="width:${Math.min(100, val / max * 100)}%"></u></i></div>`;
   const parent = T.byId[n.from];
@@ -4710,13 +5514,14 @@ function renderTechDetail() {
     <div class="rdsec">Armour</div>
     ${bar('Front', arm[0], `${arm[0]} mm`, best(id => (A ? A.armorOf(id) || [0] : [0])[0]))}
     ${bar('Side', arm[1], `${arm[1]} mm`, best(id => (A ? A.armorOf(id) || [0, 0] : [0, 0])[1]))}
-    <div class="rdsec">Firepower</div>
+    ${built ? `<div class="rdsec">Builds</div>
+    <div class="rdfrom"><b>${escapeHtml(built.name)}</b> anti-tank guns: ${built.penMm} mm penetration, ${built.reload} s reload, ${Math.round(built.arc * 360 / Math.PI)}° arc of fire. ${SUP.BUILD.carry} per trip; ${SUP.BUILD.time} s to emplace.</div>` : `<div class="rdsec">Firepower</div>
     ${bar('Penetration', pen, `${pen} mm${apcr ? ` · ${apcr} APCR` : ''}`, best(id => (A ? A.penOf(id) : 0)))}
     ${bar('Damage', dmg, `${dmg} · ${g.mm || '?'} mm`, best(id => 13 * CLASSES[id].guns[0].dmg * Z.DMG_MULT[CLASSES[id].guns[0].kind]))}
-    ${bar('Reload', 1 / reload, `${reload.toFixed(1)} s`, best(id => 1 / (0.5 * CLASSES[id].guns[0].reload * Z.RELOAD_MULT[CLASSES[id].guns[0].kind])))}
+    ${bar('Reload', 1 / reload, `${reload.toFixed(1)} s`, best(id => 1 / (0.5 * CLASSES[id].guns[0].reload * Z.RELOAD_MULT[CLASSES[id].guns[0].kind])))}`}
     <div class="rdsec">Mobility and survival</div>
     ${bar('Health', c.hp, `${Math.round(c.hp * 100)}`, best(id => CLASSES[id].hp))}
-    ${bar('Speed', c.speed, `${Math.round(c.speed * 100)}%`, best(id => CLASSES[id].speed))}
+    ${bar('Speed', c.kph, `${c.kph} km/h`, best(id => CLASSES[id].kph))}
     ${parent ? `<div class="rdfrom">Researched from <b>${escapeHtml(CLASSES[parent.id].name)}</b></div>` : ''}
     ${action}`;
   drawPreview(el.querySelector('.rdimg canvas'), n.id, progNation, 0);
@@ -5051,6 +5856,20 @@ function updateEngine(dt) {
   Sound.engine(!!me, engSpd);
 }
 
+// truck horns: each honking truck in the snapshot keeps its horn going, louder the nearer it is; the rest stop
+const HORN_HEAR = 1800;
+function updateHorns() {
+  const H = window.ZSUPPORT && ZSUPPORT.HORNS, on = new Set();
+  if (H && you && state !== 'menu') for (const t of vTanks) {
+    if (!t.honk || !t.cls) continue;
+    const own = t.id === you.id, dn = own ? 0 : Math.hypot(t.x - cam.x, t.y - cam.y) / HORN_HEAR;
+    if (dn >= 1) continue;
+    on.add(t.id);
+    Sound.horn(t.id, H[t.cls.faction] || H.de, Math.pow(1 - dn, 1.5), own ? 0 : (t.x - cam.x) / 1400);
+  }
+  for (const id of Sound.hornIds()) if (!on.has(id)) Sound.horn(id, null, 0);
+}
+
 resize();
 connect();
 let last = performance.now();
@@ -5068,6 +5887,9 @@ function frame(ms) {
   sendInput(dt);
   updateUI(dt);
   updateEngine(dt);
+  updateHorns();
+  frameDt = dt;
+  Sound.rain(state === 'menu' ? 0 : condParts()[1].sound === 'storm' ? 1.4 : condParts()[1].sound === 'rain' ? 1 : 0);
   render();
   requestAnimationFrame(frame);
 }
