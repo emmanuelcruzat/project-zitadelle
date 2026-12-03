@@ -138,6 +138,9 @@ const CATS = [
   { key: 'htd', name: 'Heavy tank destroyers', short: 'HTD' },
   { key: 'sv', name: 'Support vehicles', short: 'SV' },
 ];
+// the order categories are listed in (deploy panel, reserve counts, nation info, research tree): indices into CATS.
+// CATS' own order is fixed (reserve arrays and the snapshot index it); this is only how they're shown
+const CAT_ORDER = ['sv', 'lt', 'mt', 'ht', 'td', 'htd'].map(k => CATS.findIndex(c => c.key === k));
 const RESERVES = {
   axis: [60, 60, 40, 30, 20, 16],      // the attacker's reserves are split evenly between its attack lines
   allies: [60, 60, 40, 30, 20, 16],
@@ -422,6 +425,17 @@ truck('bedford', 'gb', { name: 'Bedford QL', hull: [2.3, 1.3], size: 0.95,
   desc: 'Four-wheel-drive 3-tonner. Unarmed: stop and build QF 6-pounder anti-tank guns (B).' });
 truck('fiat626', 'it', { name: 'Fiat 626', hull: [2.2, 1.2], size: 0.9,
   desc: 'Medium truck. Unarmed: stop and build 47/32 anti-tank guns (B).' });
+// second tier: heavier prime movers that tow the heavy anti-tank guns
+truck('bussing', 'de', { tier: 1, name: 'Büssing-NAG 4500', hull: [2.6, 1.35], size: 1.02,
+  desc: 'A 4.5-ton heavy truck. Unarmed: stop and build 8.8 cm Pak 43/41 anti-tank guns (B).' });
+truck('us6', 'su', { tier: 1, name: 'Studebaker US6', hull: [2.55, 1.32], size: 1.0,
+  desc: 'Lend-Lease 6x6, the prime mover for Soviet heavy guns. Unarmed: stop and build 100 mm BS-3 guns (B).' });
+truck('diamondt', 'us', { tier: 1, name: 'Diamond T 968', hull: [2.6, 1.35], size: 1.02,
+  desc: 'A 4-ton 6x6 cargo and prime mover. Unarmed: stop and build 90 mm M2 guns (B).' });
+truck('matador', 'gb', { tier: 1, name: 'AEC Matador', hull: [2.55, 1.38], size: 1.02,
+  desc: 'Four-wheel-drive artillery tractor. Unarmed: stop and build QF 17-pounder anti-tank guns (B).' });
+truck('fiat666', 'it', { tier: 1, name: 'Fiat 666', hull: [2.5, 1.3], size: 1.0,
+  desc: 'Heavy truck. Unarmed: stop and build 75/39 anti-tank guns (B).' });
 
 const START_CLASS = { de: 'pz3', su: 't34', us: 'm4sherman', gb: 'cromwell', it: 'm1340' };
 const CLASS_IDS = Object.keys(CLASSES);
@@ -629,7 +643,7 @@ const ROLE = {
   stukafuss: 8, panzerwerfer: 8, katyusha: 8, bm31: 8,
   l640: 0, m3stuart: 0, tetrarch: 0, m1340: 1, m4sherman: 1, cromwell: 1,
   p2640: 2, m26: 2, churchill: 2, matilda2: 2, m10: 3, achilles: 3, sem7518: 4,
-  blitz: 9, zis5: 9, cckw: 9, bedford: 9, fiat626: 9,
+  blitz: 9, zis5: 9, cckw: 9, bedford: 9, fiat626: 9, bussing: 9, us6: 9, diamondt: 9, matador: 9, fiat666: 9,
   nashorn: 3, m1139: 0, m1441: 1, m1542: 1, sem4732: 3, sem7534: 4, sem10525: 4, sem9053: 3, m5stuart: 0, m24: 0, m4a1_76: 1, m4a3e8: 1, m18: 3, m36: 3, m4a3e2: 2, t28gmc: 3, crusader3: 1, firefly: 1, comet: 1, archer: 3, tortoise: 3,
 };
 for (const id of CLASS_IDS) { CLASSES[id].roleIdx = ROLE[id]; CLASSES[id].role = ROLES[ROLE[id]]; }
@@ -644,7 +658,7 @@ const CAT = {
   m1340: 1, m4sherman: 1, cromwell: 1,
   p2640: 2, m26: 2, churchill: 2, matilda2: 2,
   sem7518: 3, m10: 3, achilles: 3,
-  blitz: 5, zis5: 5, cckw: 5, bedford: 5, fiat626: 5,
+  blitz: 5, zis5: 5, cckw: 5, bedford: 5, fiat626: 5, bussing: 5, us6: 5, diamondt: 5, matador: 5, fiat666: 5,
   nashorn: 3, m1139: 0, m1441: 1, m1542: 1, sem4732: 3, sem7534: 3, sem10525: 4, sem9053: 4, m5stuart: 0, m24: 0, m4a1_76: 1, m4a3e8: 1, m18: 3, m36: 4, m4a3e2: 2, t28gmc: 4, crusader3: 1, firefly: 1, comet: 1, archer: 3, tortoise: 4,
 };
 for (const id of CLASS_IDS) CLASSES[id].cat = CAT[id] !== undefined ? CAT[id] : -1;
@@ -681,7 +695,7 @@ const Z = {
   BUILDINGS, HAMLETS, bldCollide, bldHit, bldLine, bldRay,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, UNITS_PER_M,
   MAP, MAP_ID, MAP_BUILT, GOALS, NPT, STREETS, PARKS, RIVER, WATER, OPEN_LINES, FORESTS, WOODS, MAP_SIG,
-  ATTACKER, DEFENDER, CAP_R, CAP_POINTS, O_IDX, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, HOLD, RANGE, TICKETS, TICKET_DRAIN, CATS, RESERVES,
+  ATTACKER, DEFENDER, CAP_R, CAP_POINTS, O_IDX, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, HOLD, RANGE, TICKETS, TICKET_DRAIN, CATS, CAT_ORDER, RESERVES,
   RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, HULL_TRAVERSE_MULT, SPEED_PER_KPH, SPEED_MULT, CASEMATE_ARC, STEER_INFO, mgSummary, ROLES, RANKS, RANK_SCORE, rankForScore, FACTIONS,
   SIDES, sideOf, SIDE_NATIONS, LINE_NATIONS, nationsAt, sideName, leadNation, classOk, startClass,
 };

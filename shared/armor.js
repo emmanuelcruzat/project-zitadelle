@@ -21,7 +21,7 @@
  *   hp, ram (collision damage), fov (view range: you see 1750 x fov
  *   world units across the screen, bots spot at 900 x fov), steer: 'neutral' (pivots in place; otherwise
  *   halftracks and trucks steer by wheel and everything else by clutch-brake)
- *   capture: how many vehicles it counts as in a capture zone (light tanks 2)
+ *   capture: how many vehicles it counts as in a capture zone (light tanks and support trucks 2)
  *
  * Top speed (an actual figure, not a multiplier):
  *   kph: km/h                    road top speed. In game: kph x SPEED_PER_KPH x SPEED_MULT (shared.js) world units/s;
@@ -434,23 +434,44 @@ const VEHICLES = {
   //      Light-tank view range (fov 1.5): a high, open cab. kph is cross-country speed, not road speed ----
   blitz: { // Opel Blitz 3t: 90 km/h on roads, about half that across country
     armor: [8, 5, 5], slope: 0, pen: 0, ammo: 0, apcr: 0, logi: 0, cal: 0,
-    kph: 45, hp: 0.5, traverse: 0, hullTraverse: 70, fov: 1.5, ram: 0.5, turnRadius: 7.5,
+    kph: 45, hp: 0.5, traverse: 0, hullTraverse: 70, fov: 1.5, ram: 0.5, turnRadius: 7.5, capture: 2,
   },
   zis5: { // ZiS-5: 60 km/h on roads; rear-wheel drive, slow going off them
     armor: [8, 5, 5], slope: 0, pen: 0, ammo: 0, apcr: 0, logi: 0, cal: 0,
-    kph: 35, hp: 0.5, traverse: 0, hullTraverse: 70, fov: 1.5, ram: 0.5, turnRadius: 8,
+    kph: 35, hp: 0.5, traverse: 0, hullTraverse: 70, fov: 1.5, ram: 0.5, turnRadius: 8, capture: 2,
   },
   cckw: { // GMC CCKW 2.5t: 72 km/h on roads; 6x6, good across country
     armor: [8, 5, 5], slope: 0, pen: 0, ammo: 0, apcr: 0, logi: 0, cal: 0,
-    kph: 45, hp: 0.55, traverse: 0, hullTraverse: 70, fov: 1.5, ram: 0.5, turnRadius: 8.5,
+    kph: 45, hp: 0.55, traverse: 0, hullTraverse: 70, fov: 1.5, ram: 0.5, turnRadius: 8.5, capture: 2,
   },
   bedford: { // Bedford QL: 61 km/h on roads; 4x4
     armor: [8, 5, 5], slope: 0, pen: 0, ammo: 0, apcr: 0, logi: 0, cal: 0,
-    kph: 42, hp: 0.5, traverse: 0, hullTraverse: 70, fov: 1.5, ram: 0.5, turnRadius: 8,
+    kph: 42, hp: 0.5, traverse: 0, hullTraverse: 70, fov: 1.5, ram: 0.5, turnRadius: 8, capture: 2,
   },
   fiat626: { // Fiat 626: 60 km/h on roads
     armor: [8, 5, 5], slope: 0, pen: 0, ammo: 0, apcr: 0, logi: 0, cal: 0,
-    kph: 35, hp: 0.45, traverse: 0, hullTraverse: 70, fov: 1.5, ram: 0.5, turnRadius: 7.5,
+    kph: 35, hp: 0.45, traverse: 0, hullTraverse: 70, fov: 1.5, ram: 0.5, turnRadius: 7.5, capture: 2,
+  },
+  // second tier: heavier, a little slower and wider-turning
+  bussing: { // Büssing-NAG 4500: 4.5 t, 4x2 (some 4x4); heavy going off the road
+    armor: [8, 5, 5], slope: 0, pen: 0, ammo: 0, apcr: 0, logi: 0, cal: 0,
+    kph: 36, hp: 0.6, traverse: 0, hullTraverse: 60, fov: 1.5, ram: 0.6, turnRadius: 9.5, capture: 2,
+  },
+  us6: { // Studebaker US6: 6x6, 72 km/h on roads
+    armor: [8, 5, 5], slope: 0, pen: 0, ammo: 0, apcr: 0, logi: 0, cal: 0,
+    kph: 42, hp: 0.6, traverse: 0, hullTraverse: 60, fov: 1.5, ram: 0.6, turnRadius: 9, capture: 2,
+  },
+  diamondt: { // Diamond T 968: 6x6, 64 km/h on roads
+    armor: [8, 5, 5], slope: 0, pen: 0, ammo: 0, apcr: 0, logi: 0, cal: 0,
+    kph: 40, hp: 0.65, traverse: 0, hullTraverse: 60, fov: 1.5, ram: 0.6, turnRadius: 10, capture: 2,
+  },
+  matador: { // AEC Matador: 4x4 gun tractor, 58 km/h on roads
+    armor: [8, 5, 5], slope: 0, pen: 0, ammo: 0, apcr: 0, logi: 0, cal: 0,
+    kph: 38, hp: 0.65, traverse: 0, hullTraverse: 60, fov: 1.5, ram: 0.6, turnRadius: 9.5, capture: 2,
+  },
+  fiat666: { // Fiat 666: 6.5 t, 4x2
+    armor: [8, 5, 5], slope: 0, pen: 0, ammo: 0, apcr: 0, logi: 0, cal: 0,
+    kph: 32, hp: 0.6, traverse: 0, hullTraverse: 60, fov: 1.5, ram: 0.6, turnRadius: 9.5, capture: 2,
   },
 };
 

@@ -3,7 +3,7 @@
 'use strict';
 const {
   TAU, rand, pick, clamp, lerp, angDiff, lerpAngle,
-  WORLD, CENTER, REARS, BUILDINGS, HAMLETS, LINES, CATS, RESERVES,
+  WORLD, CENTER, REARS, BUILDINGS, HAMLETS, LINES, CATS, CAT_ORDER, RESERVES,
   MAP, MAP_ID, GOALS, NPT, STREETS, PARKS, RIVER, WATER, FORESTS, WOODS, MAP_SIG,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, TEAM_IDS, KINDS, VIEW_W,
   CAP_POINTS, CAP_R, ATTACKER, DEFENDER, RANKS, RANK_SCORE,
@@ -824,6 +824,47 @@ const Sound = (() => {
   let kitBuf = null;
   // rain: a soft, steady hiss of filtered noise, faded in and out as the battle's weather says (on: loudness, 0 = off)
   let rainNode = null;
+  // Truck horns, sustained: horn(id, h, v, pan) keeps that truck's horn sounding at loudness v (0 = let go), where
+  // h is its nation's entry in support.js HORNS. Called every frame for each truck that's honking.
+  const horns = new Map(), HORN_LEVEL = 0.037;   // its loudness up close: well under a gun, about the engine's
+  api.horn = (id, h, v, pan = 0) => {
+    if (!ac) return;
+    let n = horns.get(id);
+    if (v > 0.01 && !api.muted && !n) {
+      const t = ac.currentTime;
+      const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = h.tone; lp.Q.value = 1.2;
+      const body = ac.createBiquadFilter(); body.type = 'peaking'; body.frequency.value = 1100; body.gain.value = 6; body.Q.value = 1.4;
+      const g = ac.createGain(); g.gain.setValueAtTime(0.0001, t);
+      const p = ac.createStereoPanner ? ac.createStereoPanner() : null;
+      const trem = ac.createGain(); trem.gain.value = 1 - h.buzz * 0.5;      // the diaphragm's rattle: a fast tremolo
+      const lfo = ac.createOscillator(); lfo.frequency.value = 55 + Math.random() * 10;
+      const lfoG = ac.createGain(); lfoG.gain.value = h.buzz * 0.5;
+      lfo.connect(lfoG); lfoG.connect(trem.gain); lfo.start(t);
+      const oscs = [lfo];
+      for (const f of h.tones) {
+        const o = ac.createOscillator(); o.type = h.wave;
+        o.frequency.setValueAtTime(f * 0.97, t); o.frequency.linearRampToValueAtTime(f, t + 0.04);   // it comes up to pitch
+        o.connect(trem); o.start(t); oscs.push(o);
+      }
+      trem.connect(lp); lp.connect(body); body.connect(g);
+      if (p) { g.connect(p); p.connect(master); } else g.connect(master);
+      const wet = ac.createGain(); wet.gain.value = 0.25; g.connect(wet); wet.connect(verbIn);
+      n = { g, p, oscs, wet, lvl: HORN_LEVEL / Math.sqrt(h.tones.length) };   // two-note horns aren't twice as loud
+      horns.set(id, n);
+    }
+    if (!n) return;
+    const t = ac.currentTime;
+    if (v > 0.01 && !api.muted) {
+      n.g.gain.setTargetAtTime(n.lvl * v, t, 0.012);
+      if (n.p) n.p.pan.setTargetAtTime(clamp(pan, -1, 1), t, 0.05);
+      n.wet.gain.setTargetAtTime(0.15 + 0.6 * (1 - v), t, 0.05);
+    } else {   // let go: a quick release, then tear it down
+      n.g.gain.setTargetAtTime(0.0001, t, 0.015);
+      for (const o of n.oscs) o.stop(t + 0.12);
+      horns.delete(id);
+    }
+  };
+  api.hornIds = () => [...horns.keys()];
   api.rain = on => {
     if (!ac) return;
     if (!rainNode && on) {
@@ -1213,9 +1254,9 @@ function onMessage(m) {
   if (m.t === 'pong') { ping = performance.now() - m.c; return; }
   if (m.t !== 's') return;
   const s = { tm: m.tm, T: new Map(), B: new Map(), O: new Map() };
-  for (const a of m.T) s.T.set(a[0], { id: a[0], team: TEAM_IDS[a[1]], cls: clsByIdx(a[2]), x: a[3], y: a[4], hullA: a[5], turA: a[6], r: a[7], hp: a[8], inv: a[9], name: a[10], mgRel: Array.isArray(a[11]) ? a[11] : undefined, rank: a[12] | 0, fx: a[13] | 0, lights: !!a[14] });
+  for (const a of m.T) s.T.set(a[0], { id: a[0], team: TEAM_IDS[a[1]], cls: clsByIdx(a[2]), x: a[3], y: a[4], hullA: a[5], turA: a[6], r: a[7], hp: a[8], inv: a[9], name: a[10], mgRel: Array.isArray(a[11]) ? a[11] : undefined, rank: a[12] | 0, fx: a[13] | 0, lights: !!a[14], honk: !!a[15] });
   for (const a of m.B) s.B.set(a[0], { id: a[0], x: a[1], y: a[2], r: a[3], team: TEAM_IDS[a[4]], kind: KINDS[a[5]], a: a[6], mine: a[7] === 1 });
-  for (const a of m.O) s.O.set(a[0], { id: a[0], type: OB_TYPES[a[1]], x: a[2], y: a[3], a: a[4], hp: a[5], gunA: a[6], grow: a[7], r: OB[OB_TYPES[a[1]]].r, team: a[8] >= 0 ? TEAM_IDS[a[8]] : null });
+  for (const a of m.O) s.O.set(a[0], { id: a[0], type: OB_TYPES[a[1]], x: a[2], y: a[3], a: a[4], hp: a[5], gunA: a[6], grow: a[7], r: OB[OB_TYPES[a[1]]].r, team: a[8] >= 0 ? TEAM_IDS[a[8]] : null, owner: a[9] || null, ownerId: a[10] || 0 });
   snaps.push(s);
   if (snaps.length > 60) snaps.shift();
   // "loaded" is about your own gun, not a place on the map: handle it now, in step with your reload countdown
@@ -1488,11 +1529,21 @@ function drawDevice(c, dev, x, y, s, col = '#f4ecd0') {
     case 'dagger':
       P([[0, 1], [0.25, -0.2], [-0.25, -0.2]]); c.closePath(); c.fill();
       c.lineWidth = Math.max(1, s * 0.22); P([[-0.6, -0.3], [0.6, -0.3]]); c.stroke(); P([[0, -0.35], [0, -1]]); c.stroke(); break;
-    case 'atgun':   // a field gun side on: barrel, shield, wheel, trail
-      c.fillRect(-0.2 * s, -0.55 * s, 1.2 * s, 0.22 * s);
-      P([[-0.1, -0.95], [0.15, -0.95], [0.15, 0.2], [-0.1, 0.2]]); c.closePath(); c.fill();
-      c.beginPath(); c.arc(-0.05 * s, 0.45 * s, 0.42 * s, 0, TAU); c.stroke();
-      P([[-0.2, 0], [-1, 0.95]]); c.stroke(); break;
+    case 'atgun': {   // a towed anti-tank gun side on, firing to the right: long barrel with a muzzle brake,
+      // an upright shield it passes through, the cradle, one big wheel and the trail down to the spade
+      const lw = c.lineWidth;
+      c.lineWidth = Math.max(1, s * 0.2);
+      P([[-0.45, -0.18], [1.3, -0.3]]); c.stroke();                                              // barrel, near level
+      P([[1.12, -0.44], [1.42, -0.46], [1.43, -0.15], [1.13, -0.13]]); c.closePath(); c.fill();   // muzzle brake
+      P([[-0.6, -0.05], [-0.1, -0.32], [0.1, -0.32], [0.1, 0.1], [-0.55, 0.18]]); c.closePath(); c.fill();   // cradle and recoil
+      P([[0.18, -0.82], [0.4, -0.8], [0.36, 0.3], [0.14, 0.3]]); c.closePath(); c.fill();          // shield, upright
+      c.lineWidth = Math.max(1, s * 0.18);
+      P([[-0.4, 0.15], [-1.3, 0.9]]); c.stroke();                                                // trail
+      P([[-1.38, 0.72], [-1.22, 1.02]]); c.stroke();                                             // spade
+      c.beginPath(); c.arc(-0.08 * s, 0.55 * s, 0.4 * s, 0, TAU); c.stroke();                     // wheel
+      c.beginPath(); c.arc(-0.08 * s, 0.55 * s, 0.11 * s, 0, TAU); c.fill();                      // hub
+      c.lineWidth = lw; break;
+    }
     case 'wall':
       for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) {
         const bx = -1 + k * 0.7 - (r % 2 ? 0.35 : 0), bw = 0.6, w0 = Math.max(-1, bx), w1 = Math.min(1, bx + bw);
@@ -3367,6 +3418,25 @@ function drawLabels(t) {
   if (t.hp < 0.999 || isMe) hpBar(t.x, t.y + t.r * 1.3 + 8, t.r * 2.2, t.hp, !you || ally ? '#86c25a' : '#d6553f');
 }
 
+// your side's built anti-tank guns: "Anti-Tank Gun (builder)" over the gun type, under the same Name tags setting as vehicles (Only me: just
+// your own guns). Enemy guns stay unlabelled.
+function drawGunLabel(o) {
+  const E = OB[o.type] && OB[o.type].E;
+  if (!E || !you || o.team !== you.team || o.grow < 1) return;
+  const mine = o.ownerId === you.id;
+  if (SET.nameTags === 'off' || (SET.nameTags === 'self' && !mine)) return;
+  // laid out like a vehicle's tag: the name line above, the gun type as a small subtitle under it
+  const fs = 14, ss = Math.round(fs * 0.62), y0 = o.y - o.r * 1.6 - 4, y = y0 - ss - 1;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'; ctx.lineJoin = 'round';
+  ctx.font = `400 ${ss}px Oswald, Impact, sans-serif`;
+  ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.strokeText(E.name, o.x, y0);
+  ctx.fillStyle = 'rgba(232,226,200,0.85)'; ctx.fillText(E.name, o.x, y0);
+  const txt = `Anti-Tank Gun (${o.owner})`;
+  ctx.font = `600 ${fs}px Oswald, Impact, sans-serif`;
+  ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.strokeText(txt, o.x, y);
+  ctx.fillStyle = mine ? '#ffffff' : '#e6f2d8'; ctx.fillText(txt, o.x, y);
+}
+
 function updateCamera(dt) {
   if (state === 'dead' && dmap.open) {
     // whole battlefield; or swooping down onto the chosen point (centred in the space left of the
@@ -3496,6 +3566,7 @@ function renderWorldUI() {
     if (ctx.globalAlpha > 0.02) drawLabels(t);
   }
   ctx.globalAlpha = 1;
+  for (const o of vObs) if (o.owner && inView(o.x, o.y, o.r * 4)) drawGunLabel(o);
 
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
   for (const tx of SET.floatText ? texts : []) {
@@ -3789,10 +3860,10 @@ function drawSupportHud() {
   const SUP = window.ZSUPPORT, cls = clsByIdx(you.c);
   const E = SUP && cls ? SUP.EMPLACEMENTS[SUP.TRUCK_BUILDS[cls.id]] : null;
   if (!E) return;
-  const [left, prog, up] = you.sv, B = SUP.BUILD, y = H - 112, key = (SET.keys.build || 'b').toUpperCase();
+  const [left, prog, up, lim = SUP.BUILD.maxAlive] = you.sv, y = H - 112, key = (SET.keys.build || 'b').toUpperCase();
   hudText(`${E.name.toUpperCase()}  ×${left}`, W / 2, y, 14, left ? '#e8e0c0' : '#ff9a7a', 'center', 600);
-  const line = prog > 0 ? 'BUILDING · KEEP STILL' : !left ? 'EMPTY · RELOAD AT YOUR REAR' : up >= B.maxAlive ? `${up}/${B.maxAlive} GUNS STANDING`
-    : `[${key}] STOP AND BUILD · ${up}/${B.maxAlive} STANDING`;
+  const line = prog > 0 ? 'BUILDING · KEEP STILL' : !left ? 'EMPTY · RELOAD AT YOUR REAR' : up >= lim ? `${up}/${lim} GUNS STANDING`
+    : `[${key}] STOP AND BUILD · ${up}/${lim} STANDING`;
   hudText(line, W / 2, y + 17, 10, '#b9b195', 'center', 400);
   if (prog > 0) {
     const w = 180, x0 = W / 2 - w / 2, y0 = y + 26;
@@ -3891,7 +3962,8 @@ function drawHUD() {
       const lineView = team === ATTACKER && deployLine && rsvLines[LINES.indexOf(deployLine)];
       const r = lineView ? rsvLines[LINES.indexOf(deployLine)] : rsv[ti], y = rowY[ti];
       let x = x0 - 34 - colW / 2;
-      for (let k = CATS.length - 1; k >= 0; k--) {
+      for (let j = CAT_ORDER.length - 1; j >= 0; j--) {
+        const k = CAT_ORDER[j];
         if (!RESERVES[team][k]) continue;
         const col = r[k] <= 0 ? '#ff7a5c' : team === myTeam ? '#f6e27a' : '#e8e0c0';
         drawCatIcon(ctx, k, x, y - 7, 5.5, col);
@@ -4036,12 +4108,22 @@ function drawHUD() {
         else ctx.fillRect(cx + (sw / 2 - 2) * mine, sy + 14, -(sw / 2 - 2) * mine, 6);
         ctx.fillStyle = '#fff'; ctx.fillRect(cx - 1, sy + 11, 2, 12);
         // who's in the circle: your side at the right end of the bar (the way your progress grows), the enemy at the left
+        // (+n): how much of that count support trucks add (each counts as 2)
         const enemy = you.team === 'axis' ? 'allies' : 'axis', cnt = t => (t === 'axis' ? cps[i][4] : cps[i][5]) || 0;
+        const svOf = t => (t === 'axis' ? cps[i][8] : cps[i][9]) || 0;
         [[you.team, cx + sw / 2 + 16, 'left'], [enemy, cx - sw / 2 - 16, 'right']].forEach(([t, ex, al]) => {
-          const n = cnt(t);
+          const n = cnt(t), sv = svOf(t), nx = ex + (al === 'left' ? 14 : -14);
           ctx.globalAlpha = n ? 1 : 0.45;
           ctx.save(); ctx.translate(ex, sy + 17); drawFactionMark(ctx, t, 8); ctx.restore();
-          hudText(String(n), ex + (al === 'left' ? 14 : -14), sy + 17, 16, n ? '#f3ead0' : '#8d8668', al, 600);
+          if (sv && al === 'left') {
+            hudText(String(n), nx, sy + 17, 16, '#f3ead0', 'left', 600);
+            ctx.font = '600 16px Oswald, Impact, sans-serif';
+            hudText(`(+${sv})`, nx + ctx.measureText(String(n)).width + 5, sy + 17, 13, '#c8a24a', 'left', 400);
+          } else if (sv) {
+            hudText(`(+${sv})`, nx, sy + 17, 13, '#c8a24a', 'right', 400);
+            ctx.font = '400 13px Oswald, Impact, sans-serif';
+            hudText(String(n), nx - ctx.measureText(`(+${sv})`).width - 5, sy + 17, 16, '#f3ead0', 'right', 600);
+          } else hudText(String(n), nx, sy + 17, 16, n ? '#f3ead0' : '#8d8668', al, 600);
           ctx.globalAlpha = 1;
         });
       }
@@ -4860,7 +4942,8 @@ function showInfo(team) {
   html += '</div>';
   // vehicles by category; hover one for a little of its real history
   html += '<div class="infosec">Vehicles</div>';
-  CATS.forEach((cat, ci) => {
+  CAT_ORDER.forEach(ci => {
+    const cat = CATS[ci];
     const ids = CLASS_IDS.filter(id => CLASSES[id].faction === team && CLASSES[id].cat === ci && (CLASSES[id].enabled || !Z.FACTIONS[team].playable))
       .sort((a, b) => CLASSES[a].idx - CLASSES[b].idx);
     if (!ids.length) return;
@@ -5022,7 +5105,9 @@ function fillPicker(el, team, sp, nat) {
   }
   const groups = el.querySelector('.vgroups'), grids = {};
   groups.innerHTML = '';
-  for (const id of sideClasses(team, sp).filter(id => !nat || CLASSES[id].faction === nat)) {
+  const catPos = id => CAT_ORDER.indexOf(CLASSES[id].cat);   // sections in CAT_ORDER, vehicles in their usual order within
+  for (const id of sideClasses(team, sp).filter(id => !nat || CLASSES[id].faction === nat).map((id, i) => [id, i])
+    .sort((a, b) => catPos(a[0]) - catPos(b[0]) || a[1] - b[1]).map(a => a[0])) {
     const cat = CLASSES[id].cat;
     if (!grids[cat]) {
       const sec = document.createElement('div');
@@ -5296,7 +5381,7 @@ factionBtns.forEach(b => {
 // from. Saved in this browser only, and it doesn't lock anything in battle yet.
 // =====================================================================
 const TECH = window.ZTECH || { RANKS: [], NATIONS: [], TREES: {} };
-const TYPE_ORDER = ['lt', 'mt', 'ht', 'td', 'htd', 'sv'];
+const TYPE_ORDER = CAT_ORDER.map(k => CATS[k].key);
 // a nation's tree laid out: each vehicle's row (by type: carrying on along its parent's row where it can) and
 // the type bands down the left
 function techLayout(nation) {
@@ -5771,6 +5856,20 @@ function updateEngine(dt) {
   Sound.engine(!!me, engSpd);
 }
 
+// truck horns: each honking truck in the snapshot keeps its horn going, louder the nearer it is; the rest stop
+const HORN_HEAR = 1800;
+function updateHorns() {
+  const H = window.ZSUPPORT && ZSUPPORT.HORNS, on = new Set();
+  if (H && you && state !== 'menu') for (const t of vTanks) {
+    if (!t.honk || !t.cls) continue;
+    const own = t.id === you.id, dn = own ? 0 : Math.hypot(t.x - cam.x, t.y - cam.y) / HORN_HEAR;
+    if (dn >= 1) continue;
+    on.add(t.id);
+    Sound.horn(t.id, H[t.cls.faction] || H.de, Math.pow(1 - dn, 1.5), own ? 0 : (t.x - cam.x) / 1400);
+  }
+  for (const id of Sound.hornIds()) if (!on.has(id)) Sound.horn(id, null, 0);
+}
+
 resize();
 connect();
 let last = performance.now();
@@ -5788,6 +5887,7 @@ function frame(ms) {
   sendInput(dt);
   updateUI(dt);
   updateEngine(dt);
+  updateHorns();
   frameDt = dt;
   Sound.rain(state === 'menu' ? 0 : condParts()[1].sound === 'storm' ? 1.4 : condParts()[1].sound === 'rain' ? 1 : 0);
   render();

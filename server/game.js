@@ -536,6 +536,8 @@ function createGame(opts = {}) {
       }
 
       updateBuild(this, dt);                                          // support trucks: building, refilling
+      // support trucks have no gun: the left button sounds the horn for as long as it's held (sent in the snapshot)
+      this.honk = !!(c.support && inp.fire);
       const firing = inp.fire && phase === 'play';
       if (firing && !this.wasFiring) {
         for (let i = 0; i < c.guns.length; i++) this.cds[i] = Math.max(this.cds[i], c.guns[i].delay * this.gunReload(i));
@@ -634,9 +636,13 @@ function createGame(opts = {}) {
   function updatePoints(dt) {
     for (const p of points) {
       // each vehicle counts its capture weight (light tanks 2, see armor.js), not just 1
-      let nd = 0, ns = 0;
-      for (const t of tanks) if (t.alive && inZone(t, p)) { if (t.team === 'axis') nd += t.cls.capture; else ns += t.cls.capture; }
-      p.nd = nd; p.ns = ns;
+      // svd / svs: how much of each side's count its support trucks add beyond 1 each (shown on the HUD as "(+n)")
+      let nd = 0, ns = 0, svd = 0, svs = 0;
+      for (const t of tanks) if (t.alive && inZone(t, p)) {
+        const extra = t.cls.support ? t.cls.capture - 1 : 0;
+        if (t.team === 'axis') { nd += t.cls.capture; svd += extra; } else { ns += t.cls.capture; svs += extra; }
+      }
+      p.nd = nd; p.ns = ns; p.svd = svd; p.svs = svs;
       if (!p.active) {
         // locked: nobody can fight for it until a neighbouring point changes hands
         p.contested = false;
@@ -1500,7 +1506,13 @@ function createGame(opts = {}) {
   const BUILD = SUPPORT.BUILD;
   const emplOf = t => SUPPORT.EMPLACEMENTS[SUPPORT.TRUCK_BUILDS[t.clsId]];
   // guns of t's standing (finished or being built)
-  const gunsOf = t => obstacles.reduce((n, o) => n + (o.E && !o.dead && o.owner === t ? 1 : 0), 0);
+  const gunsOf = (t, E) => obstacles.reduce((n, o) => n + (o.E && !o.dead && o.owner === t && (!E || o.E === E) ? 1 : 0), 0);
+  // how many guns this player has standing that count against the limit for the gun its truck builds, and that limit:
+  // a gun with its own max (the heavy ones) counts only its own kind; the rest count all of the player's guns
+  const gunLimit = t => {
+    const E = emplOf(t);
+    return E && E.max ? [gunsOf(t, E), E.max] : [gunsOf(t), BUILD.maxAlive];
+  };
   // start building in front of the truck (or, while building, stop); returns a message if it can't
   function startBuild(t) {
     if (!t.cls.support) return null;
@@ -1509,7 +1521,8 @@ function createGame(opts = {}) {
     const E = emplOf(t);
     if (!E) return null;
     if (t.supply <= 0) return 'No guns left on the truck: drive back to your rear to reload';
-    if (gunsOf(t) >= BUILD.maxAlive) return `You already have ${BUILD.maxAlive} guns standing`;
+    const [up, lim] = gunLimit(t);
+    if (up >= lim) return `You already have ${lim} ${E.max ? E.name + 's' : 'guns'} standing`;
     if (Math.hypot(t.vx, t.vy) > BUILD.still) return 'Stop the truck to build';
     const c = Math.cos(t.hullA), sn = Math.sin(t.hullA), d = t.hl + BUILD.ahead + E.r;
     const x = t.x + c * d, y = t.y + sn * d;
@@ -1618,7 +1631,7 @@ function createGame(opts = {}) {
     const p = points[ai.obj];
     if (ai.tgt && home) { gx = home.x; gy = home.y; ai.site = null; }      // run for it
     else if (t.supply <= 0 && home) { gx = home.x; gy = home.y; }          // reload at the rear
-    else if (p && home && gunsOf(t) < BUILD.maxAlive && phase === 'play') {
+    else if (p && home && gunLimit(t)[0] < gunLimit(t)[1] && phase === 'play') {
       if (!ai.site) {   // behind the objective, toward home, a little to one side
         const hx = home.x - p.x, hy = home.y - p.y, hd = Math.hypot(hx, hy) || 1, back = p.r + rand(40, 160), side = rand(-1, 1) * p.r * 0.8;
         ai.site = { x: p.x + hx / hd * back - hy / hd * side, y: p.y + hy / hd * back + hx / hd * side };
@@ -2033,13 +2046,13 @@ function createGame(opts = {}) {
     for (const k of tanks) {
       if (!k.alive) continue;
       T.push([k.id, TEAM_IDS.indexOf(k.team), k.cls.idx, r1(k.x), r1(k.y), r3(k.hullA), r3(k.turA), r1(k.r),
-        r2(k.hp / k.maxHp), k.invuln > 0 ? 1 : 0, k.name, k.cls.mgs ? k.mgRel.map(r2) : 0, k.rank, k.partsFx(), k.lights ? 1 : 0]);
+        r2(k.hp / k.maxHp), k.invuln > 0 ? 1 : 0, k.name, k.cls.mgs ? k.mgRel.map(r2) : 0, k.rank, k.partsFx(), k.lights ? 1 : 0, k.honk ? 1 : 0]);
     }
     const B = [];
     // last field: 1 if this client fired it (so it can draw its own rounds differently)
     for (const b of bullets) if (near(b.x, b.y)) B.push([b.id, r1(b.x), r1(b.y), r1(b.r), TEAM_IDS.indexOf(b.team), KINDS.indexOf(b.kind), r3(b.a), t && b.owner === t ? 1 : 0]);
     const O = [];
-    for (const o of obstacles) if (!o.dead && near(o.x, o.y, o.r)) O.push([o.id, o.ti, r1(o.x), r1(o.y), r3(o.a), r2(o.hp / o.maxHp), r3(o.gunA), r2(o.grow), o.team ? TEAM_IDS.indexOf(o.team) : -1]);
+    for (const o of obstacles) if (!o.dead && near(o.x, o.y, o.r)) O.push([o.id, o.ti, r1(o.x), r1(o.y), r3(o.a), r2(o.hp / o.maxHp), r3(o.gunA), r2(o.grow), o.team ? TEAM_IDS.indexOf(o.team) : -1, o.E && o.owner ? o.owner.name : 0, o.E && o.owner ? o.owner.id : 0]);   // built guns: who built it
     const E = [];
     for (const e of events) if (e.x === undefined || near(e.x, e.y, 400)) E.push(e);
     for (const e of client.pending) E.push(e);
@@ -2047,7 +2060,7 @@ function createGame(opts = {}) {
 
     const snap = { t: 's', tm: r3(time), T, B, O, E };
     // conquest state is tiny, so it goes out every snapshot
-    snap.cp = points.map(p => [r2(p.prog), p.owner === 'axis' ? 1 : p.owner === 'allies' ? 2 : 0, p.contested ? 1 : 0, p.active ? 1 : 0, p.nd, p.ns, p.canAtt ? 1 : 0, p.canDef ? 1 : 0]);
+    snap.cp = points.map(p => [r2(p.prog), p.owner === 'axis' ? 1 : p.owner === 'allies' ? 2 : 0, p.contested ? 1 : 0, p.active ? 1 : 0, p.nd, p.ns, p.canAtt ? 1 : 0, p.canDef ? 1 : 0, p.svd || 0, p.svs || 0]);
     snap.ln = LINES.map(L => (lineClosed[L] ? 2 : lineDead[L] ? 1 : 0));   // 2 = closed this battle, 1 = defeated
     snap.rs = [reserveTotal('axis'), reserveTotal('allies')];
     snap.wx = [cond.t, cond.w];   // time of day, weather
@@ -2070,7 +2083,7 @@ function createGame(opts = {}) {
         rl: !t.alive || !t.cls.guns.length ? 0 : t.cls.guns[0].clip ? (t.magLoad[0] ? r2(clamp(t.cds[0] / t.gunReload(0), 0, 1)) : 0) : r2(clamp(t.cds[0] / t.gunReload(0), 0, 1)),
         am: t.cls.guns.length && t.cls.guns[0].clip ? t.ammo[0] : undefined,
         // support trucks: guns still carried, building progress (0..1), and guns of yours standing
-        sv: t.cls.support ? [t.supply, t.build ? r2(t.build.t / SUPPORT.BUILD.time) : 0, gunsOf(t)] : undefined,
+        sv: t.cls.support ? [t.supply, t.build ? r2(t.build.t / SUPPORT.BUILD.time) : 0, ...gunLimit(t)] : undefined,
         // main gun ammo: AP left, APCR left, which is loaded (0 AP, 1 APCR)
         ap: t.ammoAP > 0 ? 1 : 0, ar: t.ammoAPCR > 0 ? 1 : 0, as: t.ammoSel === 'apcr' ? 1 : 0, aq: t.ammoNext === 'apcr' ? 1 : 0,
         mb: t.cls.mgs ? t.mgBear.reduce((m, b, i) => m | (b ? 1 << i : 0), 0) : 0,
