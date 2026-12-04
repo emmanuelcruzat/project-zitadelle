@@ -4,7 +4,7 @@
 const {
   TAU, rand, pick, clamp, lerp, angDiff, lerpAngle,
   WORLD, CENTER, REARS, BUILDINGS, HAMLETS, LINES, CATS, CAT_ORDER, RESERVES,
-  MAP, MAP_ID, GOALS, NPT, STREETS, PARKS, RIVER, WATER, FORESTS, WOODS, MAP_SIG,
+  MAP, MAP_ID, GOALS, NPT, STREETS, PARKS, RIVER, WATER, FORESTS, WOODS, MAP_SIG, COUNTRY,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, TEAM_IDS, KINDS, VIEW_W,
   CAP_POINTS, CAP_R, ATTACKER, DEFENDER, RANKS, RANK_SCORE,
   SIDES, SIDE_NATIONS, nationsAt, sideName, leadNation, classOk, startClass,
@@ -2642,11 +2642,11 @@ const PALETTE = Object.assign({
   ground: '#b8ae79', fields: ['#c3b679', '#aeab6d', '#bfae6a', '#b3a76b', '#c9bc84'], fieldRows: 'rgba(80,65,30,0.08)',
   road: '#a99a6b', roadEdge: 'rgba(120,100,60,0.25)', grid: 'rgba(70,58,25,0.07)',
   forestFloor: 'rgba(78,86,46,0.75)', forestTrees: ['#4d5c2c', '#56662f', '#465428', '#5d6b35', '#3f4c24'],
-  trees: ['#5d6b35', '#66733a', '#56632f'], bushes: '#6d7440', gardens: ['#8e8f4f', '#9c9156', '#7f8748'], lawn: 'rgba(112,128,70,0.85)',
+  trees: ['#5d6b35', '#66733a', '#56632f'], bushes: '#6d7440', hedgeShrubs: ['#56652f', '#4e5d2b', '#5f6d34', '#485526'], hedgeTree: '#45532a', hedgeFloor: 'rgba(84,90,48,0.55)', gardens: ['#8e8f4f', '#9c9156', '#7f8748'], lawn: 'rgba(112,128,70,0.85)',
   craterA: 'rgba(95,80,45,0.35)', craterB: 'rgba(60,50,28,0.35)',
   mapBg: '#8e865a', mapGround: '#a39a68', mapForest: 'rgba(70,90,45,0.75)', minimap: 'rgba(184,174,121,0.85)',
 }, ((window.ZFRONTS || []).find(f => f.id === MAP.front) || {}).palette, MAP.palette);
-const decor = { fields: [], craters: [], bushes: [], roads: [], gardens: [], trees: [], lawns: [] };
+const decor = { fields: [], craters: [], bushes: [], roads: [], hedges: [], gardens: [], trees: [], lawns: [] };
 const rpickC = arr => arr[Math.floor(Math.random() * arr.length)];
 (function genDecor() {
   // seeded so every player sees the same steppe
@@ -2656,56 +2656,11 @@ const rpickC = arr => arr[Math.floor(Math.random() * arr.length)];
   const nearHouse = (x, y, m) => BUILDINGS.some(b => Math.hypot(b.x - x, b.y - y) < b.br + m);
   const cols = PALETTE.fields;
   const city = MAP.city, inTown = (x, y, m = 0) => !!city && Math.hypot(x - city.x, y - city.y) < city.r + m;
-  const area = (WORLD / 8000) ** 2;   // scenery counts scale with the size of the map
-  for (let i = 0; i < 110 * area; i++) {
-    const f = { x: rnd(0, WORLD), y: rnd(0, WORLD), w: rnd(300, 700), h: rnd(220, 560), a: rnd(-0.4, 0.4), c: rpick(cols), rows: rnd(0, 1) < 0.7 };
-    if (!inTown(f.x, f.y, 350) && !WATER.hit(f.x, f.y, Math.max(f.w, f.h) / 2) && !WOODS.inside(f.x, f.y)) decor.fields.push(f);   // farmland stops at the town and the river
-  }
-  // shell craters where the map says the fighting is: along a line (the front), or in a ring
-  const cr = MAP.craters || {};
-  for (let i = 0; i < (cr.count || 360 * area); i++) {
-    let x, y;
-    if (cr.ring) {
-      const a = rnd(0, TAU), d = rnd(cr.ring.r0, cr.ring.r1);
-      x = cr.ring.x + Math.cos(a) * d; y = cr.ring.y + Math.sin(a) * d;
-    } else {
-      const [[ax, ay], [bx, by]] = cr.along || [[0, WORLD], [WORLD, 0]], t = rnd(0, 1), off = rnd(-1, 1) * rnd(0, 1) * (cr.spread || 1800);
-      const len = Math.hypot(bx - ax, by - ay) || 1, nx = -(by - ay) / len, ny = (bx - ax) / len;
-      x = ax + (bx - ax) * t + nx * off; y = ay + (by - ay) * t + ny * off;
-    }
-    decor.craters.push({ x, y, r: rnd(14, 46) });
-  }
-  for (let i = 0; i < 170 * area; i++) {
-    const x = rnd(0, WORLD), y = rnd(0, WORLD), n = 3 + Math.floor(rnd(0, 4)), blobs = [];
-    if (nearHouse(x, y, 60) || inTown(x, y, city ? -city.r * 0.4 : 0) || WATER.hit(x, y, 40) || WOODS.inside(x, y)) continue;   // no scrub in the town centre or the river
-    for (let k = 0; k < n; k++) blobs.push([rnd(-30, 30), rnd(-30, 30), rnd(14, 30)]);
-    decor.bushes.push({ x, y, blobs });
-  }
-  // the main roads: each line's rear area -> its points in order -> its goal; each goal -> the defender's nearest rear
-  const goalOf = L => CAP_POINTS[CAP_POINTS.find(p => p.line === L && p.k === NPT - 1).next];
-  const defRears = REARS.filter(r => r.team === DEFENDER);
-  const nearestDefRear = p => defRears.reduce((a, b) => (Math.hypot(b.x - p.x, b.y - p.y) < Math.hypot(a.x - p.x, a.y - p.y) ? b : a));
-  const chains = LINES.map(L => [REARS.find(r => r.line === L), ...CAP_POINTS.filter(p => p.line === L), goalOf(L)])
-    .concat(GOALS.map(i => [CAP_POINTS[i], nearestDefRear(CAP_POINTS[i])]))
-    // roads joining objectives side by side (the map's links)
-    .concat((MAP.links || []).map(ids => ids.map(id => GOALS.map(i => CAP_POINTS[i]).find(p => p.id === id))).filter(([a, b]) => a && b))
-    .map(nodes => nodes.filter((p, k) => !(k && inTown(p.x, p.y) && inTown(nodes[k - 1].x, nodes[k - 1].y))));   // in town the streets do it
-  for (const nodes of chains) for (let i = 0; i < nodes.length - 1; i++) {
-    const a = nodes[i], b = nodes[i + 1], dx = b.x - a.x, dy = b.y - a.y;
-    decor.roads.push([a.x, a.y, a.x + dx * 0.33 + rnd(-200, 200), a.y + dy * 0.33 + rnd(-200, 200),
-      a.x + dx * 0.66 + rnd(-200, 200), a.y + dy * 0.66 + rnd(-200, 200), b.x, b.y]);
-  }
-  // village streets, and tracks out to the nearest neighbour
-  for (const h of HAMLETS) {
-    for (const sa of h.streets) {
-      const ex = Math.cos(sa) * h.len * 0.6, ey = Math.sin(sa) * h.len * 0.6;
-      decor.roads.push([h.x - ex, h.y - ey, h.x - ex / 3, h.y - ey / 3, h.x + ex / 3, h.y + ey / 3, h.x + ex, h.y + ey]);
-    }
-    let nb = null, nd = Infinity;
-    for (const o of HAMLETS) { const d = Math.hypot(o.x - h.x, o.y - h.y); if (o !== h && d < nd) { nd = d; nb = o; } }
-    if (nb && !h.big) decor.roads.push([h.x, h.y, h.x + (nb.x - h.x) * 0.4 + rnd(-150, 150), h.y + (nb.y - h.y) * 0.4 + rnd(-150, 150),
-      h.x + (nb.x - h.x) * 0.7 + rnd(-150, 150), h.y + (nb.y - h.y) * 0.7 + rnd(-150, 150), nb.x, nb.y]);
-  }
+  // fields, craters, scrub, country roads and hedgerows come from shared/countryside.js (the server needs the
+  // hedges); the rest of the scenery carries on from where its seed left off
+  decor.fields = COUNTRY.fields.map(f => Object.assign({}, f, { c: cols[Math.floor(f.u * cols.length)] }));
+  decor.craters = COUNTRY.craters; decor.bushes = COUNTRY.bushes; decor.roads = COUNTRY.roads; decor.hedges = COUNTRY.hedges;
+  seed = COUNTRY.seed;
   // a fenced kitchen garden behind most houses, orchard trees around the villages
   const hamletOf = b => HAMLETS.find(h => BUILDINGS.indexOf(b) >= h.b0 && BUILDINGS.indexOf(b) < h.b1);
   for (const b of BUILDINGS) {
@@ -3098,6 +3053,7 @@ function drawGround() {
     c.strokeStyle = PALETTE.road; c.lineWidth = 44; c.stroke();
   }
   c.lineCap = 'butt';
+  drawHedgeFloor(c);
   const step = 64;
   c.strokeStyle = PALETTE.grid; c.lineWidth = 1.5;
   c.beginPath();
@@ -3289,12 +3245,6 @@ function drawBuildings() {
 // the woods' canopy goes over vehicles, so what's under the trees is hidden, except a clearing round your own tank
 function drawCanopy() {
   if (!FORESTS.length) return;
-  const me = state === 'play' ? myTank() : null;
-  ctx.save();
-  if (me && WOODS.inside(me.x, me.y)) {
-    ctx.beginPath(); ctx.rect(view.x0 - 100, view.y0 - 100, view.x1 - view.x0 + 200, view.y1 - view.y0 + 200);
-    ctx.arc(me.x, me.y, me.r * 3.2, 0, TAU); ctx.clip('evenodd');
-  }
   for (const f of FORESTS) {
     if (!inView(f.x, f.y, f.r * 1.3)) continue;
     ctx.fillStyle = 'rgba(30,32,15,0.3)';
@@ -3305,7 +3255,6 @@ function drawCanopy() {
       ctx.fillStyle = 'rgba(255,255,200,0.08)'; ctx.beginPath(); ctx.arc(t.x - t.r * 0.25, t.y - t.r * 0.3, t.r * 0.55, 0, TAU); ctx.fill();
     }
   }
-  ctx.restore();
 }
 // the woods on the minimap and the battle map (scale k, offset ox/oy)
 function drawForestMap(c, k, ox, oy) {
@@ -3324,6 +3273,62 @@ function drawTrees() {
   }
 }
 
+// Hedgerows (shared/countryside.js), built like the woods: a strip of undergrowth on the ground (drawHedgeFloor,
+// under vehicles), and over it the hedge itself, a row of separate crowns: shrubs of a few greens and sizes and now
+// and then a bigger hedgerow tree (drawHedges, over vehicles, so they half hide what's tucked in against them).
+// Crowns are laid out once (their own seed: the same for everyone, and none of the other scenery moves) and drawn a
+// colour at a time, every crown of that colour in view in one path: a handful of fills a frame, however many.
+const HEDGE_LOOK = { step: [13, 22], shrub: [0.34, 0.56], tree: 0.07, treeR: [0.7, 0.95], wander: 0.22, floor: 1.5 };
+(function genHedgeCrowns() {
+  let seed = 7121;
+  const rnd = (a, b) => { seed = (seed * 16807) % 2147483647; return a + (seed / 2147483647) * (b - a); };
+  const W = Z.HEDGES.W, L = HEDGE_LOOK, nc = PALETTE.hedgeShrubs.length;
+  for (const h of decor.hedges) {
+    h.crowns = [];
+    const p = h.pts;
+    // walk the line in uneven steps
+    for (let walked = rnd(0, L.step[1]); ; walked += rnd(L.step[0], L.step[1])) {
+      let left = walked, i = 0;
+      for (; i < p.length - 1; i++) { const l = Math.hypot(p[i + 1][0] - p[i][0], p[i + 1][1] - p[i][1]); if (left <= l) break; left -= l; }
+      if (i >= p.length - 1) break;
+      const [ax, ay] = p[i], [bx, by] = p[i + 1], l = Math.hypot(bx - ax, by - ay) || 1, ux = (bx - ax) / l, uy = (by - ay) / l;
+      const off = rnd(-1, 1) * W * L.wander, x = ax + ux * left - uy * off, y = ay + uy * left + ux * off;
+      const tree = rnd(0, 1) < L.tree;
+      h.crowns.push({ x, y, r: W * (tree ? rnd(L.treeR[0], L.treeR[1]) : rnd(L.shrub[0], L.shrub[1])), k: tree ? nc : Math.floor(rnd(0, nc)) });
+    }
+    h.bb = [h.bb[0] - W, h.bb[1] - W, h.bb[2] + W, h.bb[3] + W];   // (crowns reach past the line)
+  }
+})();
+const hedgesInView = () => decor.hedges.filter(h => h.bb[2] > view.x0 && h.bb[0] < view.x1 && h.bb[3] > view.y0 && h.bb[1] < view.y1);
+// the undergrowth strip along each hedge line, on the ground
+function drawHedgeFloor(c) {
+  const vis = hedgesInView();
+  if (!vis.length) return;
+  c.save();
+  c.lineCap = 'round'; c.lineJoin = 'round'; c.strokeStyle = PALETTE.hedgeFloor; c.lineWidth = Z.HEDGES.W * HEDGE_LOOK.floor;
+  c.beginPath();
+  for (const { pts } of vis) {   // smoothed through the midpoints
+    c.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length - 1; i++) c.quadraticCurveTo(pts[i][0], pts[i][1], (pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2);
+    const e = pts[pts.length - 1]; c.lineTo(e[0], e[1]);
+  }
+  c.stroke();
+  c.restore();
+}
+function drawHedges() {
+  const vis = hedgesInView();
+  if (!vis.length) return;
+  const layer = (fill, pick, dx, dy, rk) => {
+    ctx.fillStyle = fill; ctx.beginPath();
+    for (const h of vis) for (const t of h.crowns) if (pick(t)) { const x = t.x + dx * (rk ? t.r : 1), y = t.y + dy * (rk ? t.r : 1), r = t.r * (rk || 1); ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, TAU); }
+    ctx.fill();
+  };
+  const nc = PALETTE.hedgeShrubs.length;
+  layer('rgba(30,32,15,0.3)', () => true, 7, 9);                                     // shadows
+  for (let k = 0; k < nc; k++) layer(PALETTE.hedgeShrubs[k], t => t.k === k, 0, 0);   // shrubs, a colour at a time
+  layer(PALETTE.hedgeTree, t => t.k === nc, 0, 0);                                    // the odd tree, on top
+  layer('rgba(255,255,200,0.09)', () => true, -0.25, -0.3, 0.55);                    // sunlit tops
+}
 function drawBushes() {
   for (const b of decor.bushes) {
     if (!inView(b.x, b.y, 60)) continue;
@@ -3796,6 +3801,7 @@ function renderWorld() {
   if (!condDark()) for (const b of vBullets) if (inView(b.x, b.y, 30)) drawBullet(b);   // else over the weather
   for (const t of vTanks) if (inView(t.x, t.y, t.r * 4)) drawTankWorld(t);
   drawBushes();
+  drawHedges();
   drawTrees();
   drawCanopy();
   drawParticles('top');
@@ -4374,11 +4380,12 @@ function drawHUD() {
         else ctx.fillRect(cx + (sw / 2 - 2) * mine, sy + 14, -(sw / 2 - 2) * mine, 6);
         ctx.fillStyle = '#fff'; ctx.fillRect(cx - 1, sy + 11, 2, 12);
         // who's in the circle: your side at the right end of the bar (the way your progress grows), the enemy at the left
-        // the number of vehicles, then (+n): the extra strength of the ones that count double (light tanks, support trucks)
+        // the side's capturing strength (what decides who pushes the bar: vehicles that count double, light tanks and
+        // support trucks, count 2), then (+n): how much of it those add beyond 1 each
         const enemy = you.team === 'axis' ? 'allies' : 'axis', cnt = t => (t === 'axis' ? cps[i][4] : cps[i][5]) || 0;
         const svOf = t => (t === 'axis' ? cps[i][8] : cps[i][9]) || 0;
         [[you.team, cx + sw / 2 + 16, 'left'], [enemy, cx - sw / 2 - 16, 'right']].forEach(([t, ex, al]) => {
-          const sv = svOf(t), n = Math.max(0, cnt(t) - sv), nx = ex + (al === 'left' ? 14 : -14);
+          const sv = svOf(t), n = cnt(t), nx = ex + (al === 'left' ? 14 : -14);
           ctx.globalAlpha = n ? 1 : 0.45;
           ctx.save(); ctx.translate(ex, sy + 17); drawFactionMark(ctx, t, 8); ctx.restore();
           if (sv && al === 'left') {

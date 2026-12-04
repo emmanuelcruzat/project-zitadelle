@@ -70,6 +70,10 @@ const { ATTACKER, DEFENDER, LINES, NPT, CAP_POINTS, GOALS, REARS, BUILDINGS, HAM
 const WATER = (IS_NODE ? require('./water.js') : root.ZWATER).makeWater(RIVER);
 // woods: slower going and hard to spot inside (no-op without forests)
 const WOODS = (IS_NODE ? require('./forest.js') : root.ZFOREST).makeForests(FORESTS);
+// the open country (fields, craters, scrub, country roads, hedgerows), the same everywhere; hedgerows are cover
+const CS = IS_NODE ? require('./countryside.js') : root.ZCOUNTRY;
+const COUNTRY = CS.makeCountryside({ WORLD, MAP, BUILDINGS, HAMLETS, CAP_POINTS, REARS, GOALS, LINES, NPT, DEFENDER, WATER, WOODS });
+const HEDGES = CS.makeHedgeCover(COUNTRY.hedges);
 // Fingerprint of the battlefield. The page gets the server's with the layout (/map.js) and the server repeats it
 // when a browser connects; if they differ, the server has been restarted with another map since the page loaded.
 const MAP_SIG = !IS_NODE && root.ZMAP_SIG ? root.ZMAP_SIG : (() => {
@@ -737,7 +741,7 @@ const Z = {
   TEAM_IDS, KINDS, enemyOf, viewSize,
   BUILDINGS, HAMLETS, bldCollide, bldHit, bldLine, bldRay,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, UNITS_PER_M,
-  MAP, MAP_ID, MAP_BUILT, GOALS, NPT, STREETS, PARKS, RIVER, WATER, OPEN_LINES, FORESTS, WOODS, MAP_SIG,
+  MAP, MAP_ID, MAP_BUILT, GOALS, NPT, STREETS, PARKS, RIVER, WATER, OPEN_LINES, FORESTS, WOODS, MAP_SIG, COUNTRY, HEDGES,
   ATTACKER, DEFENDER, CAP_R, CAP_POINTS, O_IDX, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, HOLD, RANGE, TICKETS, TICKET_DRAIN, CATS, CAT_ORDER, RESERVES,
   RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, HULL_TRAVERSE_MULT, SPEED_PER_KPH, SPEED_MULT, CASEMATE_ARC, STEER_INFO, mgSummary, ROLES, RANKS, RANK_SCORE, rankForScore, FACTIONS,
   SIDES, sideOf, SIDE_NATIONS, LINE_NATIONS, nationsAt, sideName, leadNation, classOk, startClass,

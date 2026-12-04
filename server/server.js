@@ -38,6 +38,7 @@ const FILES = {
   '/mapgen.js':  ['shared/mapgen.js', 'application/javascript; charset=utf-8'],
   '/mapcheck.js': ['shared/mapcheck.js', 'application/javascript; charset=utf-8'],
   '/forest.js':  ['shared/forest.js', 'application/javascript; charset=utf-8'],
+  '/countryside.js': ['shared/countryside.js', 'application/javascript; charset=utf-8'],
   '/fronts.js':  ['shared/fronts.js', 'application/javascript; charset=utf-8'],
 };
 
