@@ -62,6 +62,52 @@ input#name:focus { border-color: #9b8f5c; }
 .btn.secondary { background: #2b2a20; border-color: #5d5639; font-size: 18px; padding: 8px 22px; }
 .btn.secondary:hover { background: #3a382a; }
 
+/* choose a side (#menu): a column docked to the left edge over a dark fade (no panel), the battle carrying on in
+   view to the right: the map and its front, your name, the two sides, deploy, and small buttons under it. Nothing else
+   of the HUD shows while it's open (client.js render). */
+#menu.overlay { flex-direction: row; justify-content: flex-start; align-items: stretch; padding: 0;
+  background: linear-gradient(90deg, rgba(10,9,5,.9) 0, rgba(10,9,5,.75) 340px, rgba(10,9,5,.25) 600px, transparent 780px); }
+body:has(#menu:not(.hidden)) .chat { display: none; }
+#menu .panel { width: min(420px, 100vw); min-height: 100%; padding: 32px 30px 32px clamp(24px, 3vw, 48px); text-align: left;
+  display: flex; flex-direction: column; justify-content: center; gap: 22px;
+  background: none; border: 0; box-shadow: none; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+#menu .mdock { display: flex; flex-direction: column; }
+#menu .mdock > div { padding: 20px 0; }
+#menu .mdock > div:first-child { padding-top: 0; }
+#menu .mdock > div + div { border-top: 1px solid rgba(240,232,200,.1); }
+#menu .tohome { margin: 0 0 14px; font-size: 11px; }
+/* the map, big; its front under it */
+#menu h1 { font-size: 60px; letter-spacing: 3px; line-height: .9; color: #efe5bf; text-transform: uppercase; text-shadow: 2px 2px 0 #2a261a; }
+#menu .sub { margin: 10px 0 0; font-size: 11px; letter-spacing: 4px; text-transform: uppercase; color: #d9b46b; }
+#menu .menulbl { display: block; margin: 0 0 8px; font-size: 10px; letter-spacing: 3px; text-transform: uppercase; color: #8d8668; }
+#menu input#name { width: 100%; font-size: 19px; padding: 4px 1px 6px; text-align: left; background: none; border: 0;
+  border-bottom: 1px solid rgba(240,232,200,.25); margin: 0; }
+#menu input#name:focus { border-bottom-color: #e7c65a; }
+#menu input#name::placeholder { color: #6f6a55; }
+#menu .factions { display: flex; flex-direction: column; gap: 6px; margin: 0; }
+#menu .faction { flex-direction: row; justify-content: flex-start; align-items: center; gap: 12px; padding: 8px 12px 8px 10px; text-align: left;
+  position: relative; background: rgba(255,255,255,.03); border: 1px solid rgba(240,232,200,.1); }
+#menu .faction:hover { border-color: rgba(240,232,200,.28); background: rgba(255,255,255,.06); }
+#menu .faction canvas { width: 34px; height: 26px; flex: none; }
+#menu .faction .ftext { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+#menu .faction .fname { font-size: 17px; letter-spacing: 2.5px; color: #e7dcb1; line-height: 1.2; }
+#menu .faction .fnat { font-size: 9.5px; letter-spacing: 1.2px; text-transform: uppercase; color: #8d8668; white-space: normal; line-height: 1.35; }
+#menu .faction.sel, #menu .faction.sel.axis, #menu .faction.sel.allies { border-color: #e7c65a; background: rgba(231,198,90,.1); }
+#menu .faction.sel::before { content: ''; position: absolute; left: -1px; top: -1px; bottom: -1px; width: 3px; background: #e7c65a; }
+#menu .faction.sel .fname { color: #fff6d8; }
+#menu .mdock > .mgo { position: relative; padding-bottom: 0; border-top: 0; }
+#menu #deploy { display: block; width: 100%; padding: 13px 0 11px; font-size: 26px; letter-spacing: 7px; border: 0;
+  background: linear-gradient(180deg, #d0482f, #9a2f1f); color: #fff3dc; text-shadow: 0 2px 0 rgba(0,0,0,.3); transition: filter .15s; }
+#menu #deploy:not(:disabled):hover { filter: brightness(1.12); }
+#menu #deploy:disabled { background: linear-gradient(180deg, #4a4535, #36322a); }
+#menu #status { margin-top: 8px; min-height: 0; font-size: 12px; text-align: left; }
+/* nation info, progression, settings: a row of small buttons at the bottom */
+#menu .mlinks { display: flex; flex-wrap: wrap; gap: 6px; }
+#menu .menuinfo { margin: 0; padding: 5px 12px 4px; font-size: 11px; letter-spacing: 2px; color: #cfc6a0;
+  background: rgba(255,255,255,.03); border: 1px solid rgba(240,232,200,.14); }
+#menu .menuinfo:hover { background: rgba(255,255,255,.07); border-color: rgba(240,232,200,.35); color: #f0e8c8; }
+
+
 .help { margin-top: 16px; color: #8d8668; font-size: 13px; letter-spacing: .5px; line-height: 1.8; }
 kbd {
   font-family: inherit; font-size: 12px; padding: 0 5px; border: 1px solid #5d5639;
@@ -117,59 +163,98 @@ kbd {
   animation: dpin .25s ease-out;
 }
 @keyframes dpin { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: none; } }
-.dphead { margin-bottom: 8px; }
-/* nation tabs: when more than one nation fights at the chosen point */
-.vtabs { display: flex; gap: 4px; margin-bottom: 10px; border-bottom: 1px solid #3e3a28; }
-.vtab { font: inherit; display: flex; align-items: center; gap: 6px; padding: 5px 10px 6px; cursor: pointer;
-  background: rgba(21,21,15,0.6); border: 1px solid #3e3a28; border-bottom: 0; color: #a99f78;
-  font-size: 13px; letter-spacing: 1.5px; text-transform: uppercase; margin-bottom: -1px; }
-.vtab canvas { width: 20px; height: 20px; }
+.dphead { margin-bottom: 10px; }
+/* nation tabs: when more than one nation fights at the chosen point (a segmented control) */
+.vtabs { display: flex; gap: 0; margin-bottom: 12px; border: 1px solid #3e3a28; background: rgba(0,0,0,.25); }
+.vtab { font: inherit; flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 10px; cursor: pointer;
+  background: none; border: 0; color: #8d8668; font-size: 12px; letter-spacing: 1.5px; text-transform: uppercase; }
+.vtab + .vtab { border-left: 1px solid #3e3a28; }
+.vtab canvas { width: 18px; height: 18px; opacity: .7; }
 .vtab:hover { color: #e7dcb1; }
-.vtab.sel { background: rgba(43,42,32,0.95); color: #f0e8c8; border-color: #7a7250; border-bottom: 1px solid rgba(43,42,32,0.95); }
-#dpname { font-size: 24px; letter-spacing: 2px; color: #f0e8c8; text-transform: uppercase; }
-.deploypanel .picker { margin-bottom: 0; }
-.vgroup { margin-bottom: 10px; }
-.vgrouphead {
-  font-size: 12px; letter-spacing: 2.5px; text-transform: uppercase; color: #f0e8c8;
-  border-bottom: 1px solid rgba(240,232,200,.35); padding-bottom: 2px; margin-bottom: 5px;
-  display: flex; justify-content: space-between; align-items: baseline;
-}
-.vgrouphead span { font-size: 11px; letter-spacing: 1px; color: #d9cf9f; text-transform: none; }
-.deploypanel .veh { background: rgba(21,21,15,0.72); }
-.deploypanel .veh.sel { background: rgba(43,42,32,0.92); }
-.deploypanel .vdetail { color: #e2d9b4; }
+.vtab.sel { background: rgba(240,232,200,.1); color: #f0e8c8; box-shadow: inset 0 -2px 0 #e7c65a; }
+.vtab.sel canvas { opacity: 1; }
+#dpname { font-size: 22px; letter-spacing: 2px; color: #f0e8c8; text-transform: uppercase; }
+.deploypanel .picker { margin-bottom: 0; display: flex; flex-direction: column; min-height: 100%; }
+.deploypanel .vgroups { flex: 1; }
 
-/* vehicle picker */
+/* a class: its symbol, name and what's left in reserve */
+.vgroup { margin-bottom: 12px; }
+.vgrouphead { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; padding-bottom: 4px;
+  border-bottom: 1px solid rgba(240,232,200,.14); }
+.vsym { width: 18px; height: 18px; flex: none; }
+.vgname { flex: none; font-size: 12px; letter-spacing: 2px; text-transform: uppercase; color: #d9cf9f; }
+.vcount { margin-left: auto; min-width: 26px; padding: 1px 7px; text-align: center; font-size: 12px; font-weight: 600; letter-spacing: .5px; color: #f0e8c8;
+  background: rgba(240,232,200,.1); border: 1px solid rgba(240,232,200,.18); border-radius: 9px; }
+.vgrouphead.none .vgname { color: #8d8668; }
+.vgrouphead.none .vcount, .vcount.none { color: #ff9a80; background: rgba(224,87,63,.15); border-color: rgba(224,87,63,.45); }
+/* the (?) beside a class name, and the card it opens */
+.vhelp { font: inherit; width: 16px; height: 16px; padding: 0; margin-left: -1px; border-radius: 50%; cursor: help; flex: none;
+  font-size: 10px; font-weight: 600; line-height: 14px; text-align: center; color: #a99f78; background: none; border: 1px solid #5d5639; }
+.vhelp:hover { color: #f0e8c8; border-color: #a99f78; }
+.classtip { position: fixed; z-index: 30; pointer-events: none; width: 250px; padding: 10px 12px 11px;
+  background: rgba(14,14,10,0.97); border: 1px solid #7a7250; box-shadow: 0 8px 24px rgba(0,0,0,.5); animation: ctin .12s ease-out; }
+@keyframes ctin { from { opacity: 0; transform: translateX(4px); } to { opacity: 1; transform: none; } }
+.classtip .cthead { display: flex; align-items: center; gap: 8px; }
+.classtip .cthead b { font-size: 14px; font-weight: 600; letter-spacing: 1.5px; text-transform: uppercase; color: #f0e8c8; }
+.classtip p { margin: 7px 0 9px; font-size: 12px; line-height: 1.45; color: #cfc6a0; }
+
+/* vehicle tiles */
 .panel.wide { width: min(780px, calc(100vw - 32px)); }
 .picker { margin-bottom: 16px; }
-.vgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 5px; }
-/* tile: preview on the left, name and badges stacked to its right */
+.vgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 4px; }
 .veh {
-  font: inherit; cursor: pointer; color: #d6cca3; background: #15150f; border: 2px solid #3e3a28;
-  padding: 3px 6px 3px 2px; display: flex; flex-direction: row; align-items: center; gap: 6px; text-align: left;
+  position: relative; font: inherit; cursor: pointer; color: #d6cca3; background: rgba(21,21,15,.6); border: 1px solid #34311f;
+  padding: 2px 18px 2px 2px; overflow: hidden; display: flex; flex-direction: row; align-items: center; gap: 6px; text-align: left; min-height: 46px;
   transition: border-color .12s, background .12s;
 }
-.veh canvas { width: 72px; height: 54px; flex: none; }
+.veh canvas { width: 60px; height: 45px; flex: none; }
 .veh .vtext { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; }
-.veh span { font-size: 12px; line-height: 1.1; letter-spacing: .3px; }
-.veh:hover { border-color: #7a7250; }
-.veh.sel { border-color: #e7dcb1; background: #2b2a20; color: #fff; }
-.vdetail { margin-top: 8px; min-height: 22px; font-size: 13px; color: #a99f78; line-height: 1.45; }
-.vdetail b { color: #f0e8c8; font-weight: 600; font-size: 15px; }
-.vrole { font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: #8d8668; margin-left: 6px; }
-.vsub { font-size: 12px; color: #d9b46b; }
-.veh .vcat { font-style: normal; font-size: 10px; letter-spacing: .5px; color: #a99f78; line-height: 1; }
-.veh.empty { opacity: .35; cursor: not-allowed; }
-.veh.empty .vcat { color: #e0573f; }
+.veh .vname { font-size: 13px; line-height: 1.1; letter-spacing: .3px; color: #e7dcb1; }
+.veh:hover { border-color: #6b6446; background: rgba(43,42,32,.75); }
+.veh.sel { border-color: #e7c65a; background: rgba(60,55,32,.85); }
+.veh.sel::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: #e7c65a; }
+/* the tier, on a diagonal ribbon across the bottom-right corner */
+.vtier { position: absolute; right: -19px; bottom: 7px; width: 60px; transform: rotate(-45deg); pointer-events: none; text-shadow: none;
+  text-align: center; font-size: 9px; font-weight: 600; letter-spacing: .5px; line-height: 12px;
+  color: #e7dcb1; background: #4a4530; }
+.veh.sel .vtier { color: #1d1b12; background: #e7c65a; }
+.vdetail { overflow: hidden; }
+.vdetail .vtier { right: -24px; bottom: 11px; width: 80px; font-size: 11px; line-height: 15px; color: #1d1b12; background: #e7c65a; }
+.veh.sel .vname { color: #fff; }
+.veh .vcat { font-style: normal; font-size: 10px; letter-spacing: .5px; color: #e0573f; line-height: 1; }
+.veh .vcat:empty { display: none; }
+.veh.empty { opacity: .35; }
+.veh.empty:hover { opacity: .6; }
+.veh.viewing { opacity: .75; border-color: #a99f78; border-style: dashed; }
 /* logistics cost: a mini ring (filled clockwise by --f in colour --c) and the time it adds */
-.veh .vlogi { font-style: normal; font-size: 10px; letter-spacing: .5px; color: #d6cca3; line-height: 1;
+.veh .vlogi { font-style: normal; font-size: 10px; letter-spacing: .5px; color: #a99f78; line-height: 1;
   display: flex; align-items: center; gap: 3px; }
 .lring { display: inline-block; width: 11px; height: 11px; border-radius: 50%;
   background: conic-gradient(var(--c) calc(var(--f) * 360deg), rgba(0,0,0,.55) 0);
   -webkit-mask: radial-gradient(circle, transparent 2.5px, #000 3px); mask: radial-gradient(circle, transparent 2.5px, #000 3px); }
 /* held back by the logistics load: still selectable, just dimmed */
-.veh.wait canvas, .veh.wait span { opacity: .5; }
+.veh.wait canvas, .veh.wait .vname { opacity: .5; }
 .veh.wait .vlogi { color: #ffb86a; }
+
+/* the selected vehicle, pinned to the bottom of the panel */
+.vdetail { position: sticky; bottom: -12px; z-index: 1; margin: 4px -16px -12px; padding: 10px 16px 8px;
+  display: flex; flex-direction: column; gap: 6px; min-height: 52px;
+  background: #16150f; border-top: 1px solid #5d5639; }
+.vdhead { display: flex; align-items: center; gap: 10px; }
+.vdbody { display: flex; align-items: center; gap: 8px; padding-top: 6px; border-top: 1px solid rgba(240,232,200,.08); }
+.vdleft { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.vdgun { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 11px; letter-spacing: .5px; color: #a99f78; }
+.vdgun b { color: #e8e0c0; font-weight: 600; }
+.vdarmor { width: 150px; height: 125px; flex: none; margin: -4px -6px -2px 0; }
+.vdetail .vsym { width: 20px; height: 20px; }
+.vdtext { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.vdtext b { color: #f0e8c8; font-weight: 600; font-size: 16px; letter-spacing: .5px; }
+.vdmeta { display: flex; flex-wrap: wrap; gap: 0 10px; font-size: 11px; letter-spacing: 1px; text-transform: uppercase; color: #a99f78; }
+.vdmeta > span + span::before { content: '·'; margin-right: 10px; color: #5d5639; }
+.vdstock { display: inline-flex; align-items: center; gap: 5px; }
+.vdstock .vcount { margin-left: 0; min-width: 0; padding: 0 6px; font-size: 11px; line-height: 15px; }
+.vdwait { color: #ffb86a; }
+.vdlogi { display: inline-flex; align-items: center; gap: 4px; }
 
 /* the Tab leaderboard is drawn on the canvas: hide the panels that would sit on top of it */
 body.board-open #menu, body.board-open .deathcard, body.board-open .deploypanel, body.board-open .mapbar { visibility: hidden; }
@@ -415,17 +500,16 @@ body.board-open .ammobar, body.end-open .ammobar { visibility: hidden; }
 .mg.changing .mgdial i { --rc: #e0573f; }
 .mg.changing b { color: #ff8a6a; }
 
-/* armour card (deploy picker, after hovering a vehicle for a moment) */
-.armortip {
-  position: fixed; z-index: 30; pointer-events: none; width: 236px; padding: 10px 12px 10px;
-  background: rgba(14,14,10,0.96); border: 1px solid #7a7250; box-shadow: 0 8px 24px rgba(0,0,0,.5);
-  text-align: center; animation: atin .15s ease-out;
-}
-@keyframes atin { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-.armortip .atname { font-size: 15px; font-weight: 600; letter-spacing: .5px; color: #f0e8c8; }
-.armortip canvas { width: 220px; height: 180px; display: block; margin: 4px auto 2px; }
-.armortip .atgun { font-size: 12px; color: #a99f78; }
-.armortip .atgun b { color: #e8e0c0; font-weight: 600; }
+/* vehicle traits (traits.js): two strengths and a weakness, each with its symbol (deploy picker footer, research tree) */
+.vtraits { display: flex; flex-direction: column; gap: 4px; }
+.attrait { display: flex; align-items: center; gap: 7px; font-size: 12px; letter-spacing: .5px; }
+.attrait svg { width: 15px; height: 15px; flex: none; fill: currentColor; padding: 2px; border-radius: 3px; }
+.attrait.pro { color: #a9d48f; }
+.attrait.pro svg { background: rgba(127,180,106,.16); }
+.attrait.con { color: #ff9a80; }
+.attrait.con svg { background: rgba(224,87,63,.16); }
+.rdtraits { margin: 2px 0 10px; }
+.rdtraits .attrait { font-size: 13px; }
 
 /* ---- progression (prototype): the research tree, full screen. Nation tabs and your XP across the top; the
    tree (ranks across, vehicle types down, branches between) scrolls on the left; the chosen vehicle on the right ---- */

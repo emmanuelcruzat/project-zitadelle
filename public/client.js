@@ -370,7 +370,7 @@ addEventListener('keyup', e => {
   keys.delete(e.key.toLowerCase());
   if (isKey(e.key.toLowerCase(), 'xray') && SET.xrayMode !== 'toggle') armorView = false;
   if (isKey(e.key.toLowerCase(), 'mark') && markWheel) {
-    if (markWheel.sel != null) send({ t: 'mark', x: Math.round(markWheel.wx), y: Math.round(markWheel.wy), c: markWheel.sel });
+    if (markWheel.sel != null) send({ t: 'mark', x: Math.round(markWheel.wx), y: Math.round(markWheel.wy), c: CAT_ORDER[markWheel.sel] });   // slot -> class
     markWheel = null;
   }
 });
@@ -1130,8 +1130,10 @@ function warmGunSounds(dt) {
 const HEAR = { ricochet: 2200, bounce: 400, cannon: 5700, boom: 3800, rocket: 3000, mg: 3000, hit: 1500, clank: 1500, reload: 400 };
 // everyone else's guns (main guns, MGs, rockets) play at this fraction of their volume, so your own stand out
 const GUN_SOUNDS = { cannon: 1, mg: 1, rocket: 1 };   // at SET.otherGuns of their volume (settings; default 0.65)
+// the battle is heard once you've joined it, and from the choose-a-side menu over it; not from the theatre map
+const hearBattle = () => !!you || (connected && !ui.menu.classList.contains('hidden'));
 function soundAt(kind, x, y, vol = 1, S = 1, own = false, x1) {
-  if (!you) return;   // the battle is only heard once you've joined it, not from the menus or the theatre map
+  if (!hearBattle()) return;
   // small guns don't carry as far as big ones
   const reach = (HEAR[kind] || 1600) * (kind === 'cannon' ? clamp(S, 0.5, 1.4) : 1);
   const dn = own ? 0 : Math.hypot(x - cam.x, y - cam.y) / reach;
@@ -1254,7 +1256,7 @@ function onMessage(m) {
   if (m.t === 'pong') { ping = performance.now() - m.c; return; }
   if (m.t !== 's') return;
   const s = { tm: m.tm, T: new Map(), B: new Map(), O: new Map() };
-  for (const a of m.T) s.T.set(a[0], { id: a[0], team: TEAM_IDS[a[1]], cls: clsByIdx(a[2]), x: a[3], y: a[4], hullA: a[5], turA: a[6], r: a[7], hp: a[8], inv: a[9], name: a[10], mgRel: Array.isArray(a[11]) ? a[11] : undefined, rank: a[12] | 0, fx: a[13] | 0, lights: !!a[14], honk: !!a[15] });
+  for (const a of m.T) s.T.set(a[0], { id: a[0], team: TEAM_IDS[a[1]], cls: clsByIdx(a[2]), x: a[3], y: a[4], hullA: a[5], turA: a[6], r: a[7], hp: a[8], inv: a[9], name: a[10], mgRel: Array.isArray(a[11]) ? a[11] : undefined, rank: a[12] | 0, fx: a[13] | 0, lights: !!a[14], honk: !!a[15], gunRel: a[16] || 0 });
   for (const a of m.B) s.B.set(a[0], { id: a[0], x: a[1], y: a[2], r: a[3], team: TEAM_IDS[a[4]], kind: KINDS[a[5]], a: a[6], mine: a[7] === 1 });
   for (const a of m.O) s.O.set(a[0], { id: a[0], type: OB_TYPES[a[1]], x: a[2], y: a[3], a: a[4], hp: a[5], gunA: a[6], grow: a[7], r: OB[OB_TYPES[a[1]]].r, team: a[8] >= 0 ? TEAM_IDS[a[8]] : null, owner: a[9] || null, ownerId: a[10] || 0 });
   snaps.push(s);
@@ -1369,7 +1371,7 @@ function drawMarkWheel() {
   const mw = markWheel;
   if (!mw) return;
   if (state !== 'play' || !myTank()) { markWheel = null; return; }
-  const R = 78, r0 = 24, n = CATS.length, dx = mouse.x - mw.sx, dy = mouse.y - mw.sy;
+  const R = 78, r0 = 24, n = CAT_ORDER.length, dx = mouse.x - mw.sx, dy = mouse.y - mw.sy;
   // sector under the mouse (first one straight up, going clockwise); dead zone in the middle cancels
   mw.sel = Math.hypot(dx, dy) < r0 ? null : Math.floor(((Math.atan2(dy, dx) + Math.PI / 2 + Math.PI / n + TAU * 2) % TAU) / (TAU / n));
   ctx.save();
@@ -1378,9 +1380,9 @@ function drawMarkWheel() {
     ctx.beginPath(); ctx.arc(mw.sx, mw.sy, on ? R + 6 : R, a0 + 0.03, a1 - 0.03); ctx.arc(mw.sx, mw.sy, r0, a1 - 0.03, a0 + 0.03, true); ctx.closePath();
     ctx.fillStyle = on ? 'rgba(150,40,30,0.88)' : 'rgba(20,19,14,0.78)'; ctx.fill();
     ctx.strokeStyle = on ? '#ff8a6a' : 'rgba(231,220,177,0.3)'; ctx.lineWidth = 1.5; ctx.stroke();
-    const am = (a0 + a1) / 2, lr = (R + r0) / 2 + (on ? 3 : 0);
-    drawCatIcon(ctx, i, mw.sx + Math.cos(am) * lr, mw.sy + Math.sin(am) * lr - 5, on ? 8 : 7, on ? '#fff' : '#e8e0c0');
-    hudText(CATS[i].name.replace(' tank destroyers', ' TD').replace(' tanks', '').replace('Tank destroyers', 'TD'), mw.sx + Math.cos(am) * lr, mw.sy + Math.sin(am) * lr + 11, 9, on ? '#ffd9cf' : '#a99f78', 'center', 400);
+    const am = (a0 + a1) / 2, lr = (R + r0) / 2 + (on ? 3 : 0), k = CAT_ORDER[i];   // slots go round in the deploy order
+    drawCatIcon(ctx, k, mw.sx + Math.cos(am) * lr, mw.sy + Math.sin(am) * lr - 5, on ? 8 : 7, on ? '#fff' : '#e8e0c0');
+    hudText(CATS[k].mark || CATS[k].name.replace(' tank destroyers', ' TD').replace(' tanks', '').replace('Tank destroyers', 'TD'), mw.sx + Math.cos(am) * lr, mw.sy + Math.sin(am) * lr + 11, 9, on ? '#ffd9cf' : '#a99f78', 'center', 400);
   }
   ctx.fillStyle = 'rgba(20,19,14,0.85)'; ctx.beginPath(); ctx.arc(mw.sx, mw.sy, r0 - 3, 0, TAU); ctx.fill();
   hudText(mw.sel == null ? 'MARK' : 'ENEMY', mw.sx, mw.sy, 10, '#ff8a6a', 'center', 600);
@@ -1411,7 +1413,7 @@ function drawSpots() {
     // red disc with the vehicle class symbol
     ctx.fillStyle = 'rgba(190,40,30,0.92)'; ctx.strokeStyle = '#ffd9cf'; ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.arc(sx, sy, s, 0, TAU); ctx.fill(); ctx.stroke();
-    drawCatIcon(ctx, mk.c, sx, sy + (mk.c >= 3 ? 0.5 : 0), 6.5, '#fff', null);
+    drawCatIcon(ctx, mk.c, sx, sy + (CATS[mk.c] && CATS[mk.c].icon.shape === 'tri' && !CATS[mk.c].icon.chevron ? 0.5 : 0), 6.5, '#fff', null);
     // who marked it: under the disc, or above it when the arrow points down (so it doesn't sit on the arrow)
     hudText(mk.by, sx, off && uy > 0.5 ? sy - s - 9 : sy + s + 10, 10, '#ffd9cf', 'center', 400);
     ctx.restore();
@@ -2244,7 +2246,7 @@ function interpolate() {
   const s0 = snaps[0], s1 = snaps[1] || s0;
   const f = s1.tm > s0.tm ? clamp((renderT - s0.tm) / (s1.tm - s0.tm), 0, 1) : 1;
   vTanks = []; vBullets = []; vObs = [];
-  for (const [id, b] of s1.T) { const a = s0.T.get(id); vTanks.push(a ? lerpEnt(a, b, f, ['hullA', 'turA']) : b); }
+  for (const [id, b] of s1.T) { const a = s0.T.get(id); vTanks.push(a ? lerpEnt(a, b, f, ['hullA', 'turA', 'gunRel']) : b); }
   for (const [id, b] of s1.B) {
     const a = s0.B.get(id), v = a ? lerpEnt(a, b, f, []) : b;
     // where each round was first seen (just out of the muzzle): its tracer grows from there instead of
@@ -2733,7 +2735,7 @@ function drawFactionMark(c, team, s) {   // hull marking: Balkenkreuz or red sta
   }
 }
 
-function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgRel) {
+function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgRel, gunRel = 0) {
   if (isSide(teamId)) teamId = cls.faction;
   const T = TEAMS[teamId];
   const body = flash > 0 ? mix(T.body, '#ffffff', flash * 0.6) : T.body;
@@ -2793,6 +2795,16 @@ function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgR
     c.stroke(); c.lineWidth = lw2; c.strokeStyle = T.dark;
   }
 
+  // a sponson gun (the M3 Lee's 75mm): on the hull at (x, off), with its own small traverse
+  for (let i = 0; i < cls.guns.length; i++) {
+    const g = cls.guns[i];
+    if (g.mount !== 'hull') continue;
+    c.save(); c.translate(g.x * r, g.off * r); c.rotate(gunRel);
+    drawGun(c, Object.assign({}, g, { off: 0 }), r, recoil ? recoil[i] || 0 : 0, T);
+    c.lineWidth = lw; c.strokeStyle = T.dark; c.fillStyle = top;
+    c.beginPath(); c.arc(0, 0, r * 0.22, 0, TAU); c.fill(); c.stroke();
+    c.restore();
+  }
   if (cls.style === 'casemate') {
     for (let i = 0; i < cls.guns.length; i++) {
       c.save(); c.translate(cls.caseX * r, 0); c.rotate(angDiff(turA, hullA)); drawGun(c, cls.guns[i], r, recoil ? recoil[i] || 0 : 0, T); c.restore();
@@ -2823,7 +2835,7 @@ function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgR
     c.fillStyle = '#3f3f37';
     rrect(c, -tr * 0.9, -tr * 0.95, tr * 1.8, tr * 1.9, r * 0.06); c.fill(); c.stroke();
   }
-  for (let i = 0; i < cls.guns.length; i++) drawGun(c, cls.guns[i], r, recoil ? recoil[i] || 0 : 0, T);
+  for (let i = 0; i < cls.guns.length; i++) if (cls.guns[i].mount !== 'hull') drawGun(c, cls.guns[i], r, recoil ? recoil[i] || 0 : 0, T);
   c.lineWidth = lw; c.strokeStyle = T.dark; c.fillStyle = top;
   switch (cls.turretShape) {
     case 'box':
@@ -2887,15 +2899,25 @@ function drawMgs(c, cls, teamId, r, hullA, turA, mgRel, frame) {
   });
 }
 
+// how far a vehicle reaches ahead of and behind its centre with its guns laid the way they rest (in tank radii):
+// a rear-facing casemate gun (caseA) sticks out the back
+function gunReach(cls) {
+  let front = cls.hull[0] / 2, back = cls.hull[0] / 2;
+  for (const g of cls.guns) {
+    const tip = (cls.style === 'casemate' ? cls.caseX : cls.turretX) + g.len * Math.cos(cls.caseA || 0);
+    front = Math.max(front, tip); back = Math.max(back, -tip);
+  }
+  return { front, back };
+}
 function drawPreview(cv, clsId, team, t = 0) {
   const c = cv.getContext('2d');
   const cls = CLASSES[clsId];
   c.setTransform(1, 0, 0, 1, 0, 0);
   c.clearRect(0, 0, cv.width, cv.height);
-  const ext = Math.max(cls.hull[0] / 2, ...cls.guns.map(g => (cls.style === 'casemate' ? cls.caseX : cls.turretX) + g.len)) + 0.25;
+  const R = gunReach(cls), ext = Math.max(R.front, R.back) + 0.25;
   const r = Math.min(cv.width, cv.height) * 0.5 / ext;
   c.translate(cv.width / 2 - r * 0.25, cv.height / 2 + r * 0.15);
-  drawTankModel(c, cls, team, r, -0.55, -0.55 + Math.sin(t) * 0.12, null, t * 20, 0);
+  drawTankModel(c, cls, team, r, -0.55, -0.55 + (cls.caseA || 0) + Math.sin(t) * 0.12, null, t * 20, 0);
 }
 
 // a vehicle pointing right, as big as fits: the research tree's cards
@@ -2903,11 +2925,11 @@ function drawTechIcon(cv, clsId, team) {
   const c = cv.getContext('2d'), cls = CLASSES[clsId];
   c.setTransform(1, 0, 0, 1, 0, 0);
   c.clearRect(0, 0, cv.width, cv.height);
-  const back = cls.hull[0] / 2 + 0.1, front = Math.max(cls.hull[0] / 2, ...cls.guns.map(g => (cls.style === 'casemate' ? cls.caseX : cls.turretX) + g.len)) + 0.1;
+  const R = gunReach(cls), back = R.back + 0.1, front = R.front + 0.1;
   const half = cls.hull[1] / 2 + 0.15;
   const r = Math.min(cv.width * 0.92 / (back + front), cv.height * 0.92 / (2 * half));
   c.translate(cv.width / 2 + (back - front) * r / 2, cv.height / 2);
-  drawTankModel(c, cls, team, r, 0, 0, null, 0, 0);
+  drawTankModel(c, cls, team, r, 0, cls.caseA || 0, null, 0, 0);
 }
 
 // =====================================================================
@@ -3475,7 +3497,7 @@ function drawTankWorld(t) {
   ctx.save();
   ctx.translate(t.x, t.y);
   if (t.inv) ctx.globalAlpha = 0.55 + 0.3 * Math.sin(now * 14);
-  drawTankModel(ctx, t.cls, t.team, t.r, t.hullA, t.turA, st ? st.recoil : null, st ? st.phase : 0, st ? st.flash : 0, t.mgRel);
+  drawTankModel(ctx, t.cls, t.team, t.r, t.hullA, t.turA, st ? st.recoil : null, st ? st.phase : 0, st ? st.flash : 0, t.mgRel, t.gunRel);
   ctx.restore();
   ctx.globalAlpha = 1;
 }
@@ -3618,6 +3640,8 @@ function render() {
   if (mapA > 0) drawDeployMap(mapA);
   if (state === 'dead' && dmap.open && dmap.stage === 'pick') drawDeployButton();
   if (view2.sight && state === 'play') drawSightOverlay();
+  // choosing a side: just the battle behind the menu, and the front line on the right
+  if (!ui.menu.classList.contains('hidden')) { if (connected && !Z.RANGE) drawFrontLine(); return; }
   // between battles the end screen replaces the whole HUD (minimap, feed, crosshair...), like the intro does
   if (phase) drawEndScreen(you ? you.team : null);
   else { endScreen = null; drawHUD(); }
@@ -3903,24 +3927,38 @@ function pill(x, y, w, h, f, color) {
   }
 }
 
-// Vehicle class symbols: diamonds for tanks (hollow = light, half = medium, solid = heavy), downward
-// triangles for tank destroyers (hollow = TD, solid = heavy TD). s = half-height. Dark edge keeps them
-// readable on any background.
+// Vehicle class symbols, from each category's icon in CATS (shared.js): diamonds for tanks (hollow = light,
+// solid = medium, solid inside a ring = heavy), downward triangles for tank destroyers (hollow = TD, solid = heavy TD; a chevron
+// under it = assault gun), a square for support. s = half-height. Dark edge keeps them readable on any background.
 function drawCatIcon(c, cat, x, y, s, col, edge = 'rgba(0,0,0,0.75)') {
-  c.save(); c.translate(x, y); c.lineJoin = 'round';
-  const shape = () => {
+  const ic = (CATS[cat] && CATS[cat].icon) || { shape: 'tri', fill: 'none' };
+  c.save(); c.translate(x, y); c.lineJoin = 'round'; c.lineCap = 'round';
+  // with a chevron the triangle rides higher and smaller, the chevron parallel to its sides below it
+  const tri = ic.chevron ? [-s * 0.82, -s * 0.95, s * 0.12] : [-s * 0.95, -s * 0.75, s * 0.85];   // half-width, top, tip
+  const shape = (k = ic.ring ? 0.22 : 1) => {     // k: size (a ringed symbol's inner one: small, for the assault gun's gap)
     c.beginPath();
-    if (cat <= 2) { c.moveTo(0, -s); c.lineTo(s * 0.8, 0); c.lineTo(0, s); c.lineTo(-s * 0.8, 0); }
-    else if (CATS[cat] && CATS[cat].key === 'sv') { const h = s * 0.72; c.rect(-h, -h, h * 2, h * 2); }   // support: a square
-    else { c.moveTo(-s * 0.95, -s * 0.75); c.lineTo(s * 0.95, -s * 0.75); c.lineTo(0, s * 0.85); }
+    if (ic.shape === 'diamond') { c.moveTo(0, -s * k); c.lineTo(s * 0.8 * k, 0); c.lineTo(0, s * k); c.lineTo(-s * 0.8 * k, 0); }
+    else if (ic.shape === 'square') { const h = s * 0.72; c.rect(-h, -h, h * 2, h * 2); }
+    else { c.moveTo(tri[0], tri[1]); c.lineTo(-tri[0], tri[1]); c.lineTo(0, tri[2]); }
     c.closePath();
   };
-  const lw = Math.max(1.2, s * 0.22), solid = cat === 2 || cat === 4;
-  if (edge) { shape(); c.strokeStyle = edge; c.lineWidth = lw + 2.2; c.stroke(); }
+  const chevron = () => {
+    const k = (tri[2] - tri[1]) / -tri[0], hw = s * 0.62, tip = s * 0.92;   // k: the triangle's side slope
+    c.beginPath(); c.moveTo(-hw, tip - hw * k); c.lineTo(0, tip); c.lineTo(hw, tip - hw * k);
+  };
+  const lw = Math.max(1.2, s * 0.22), cw = Math.max(1.4, s * 0.3);
+  if (edge) {
+    c.strokeStyle = edge;
+    shape(); c.lineWidth = lw + 2.2; c.stroke();
+    if (ic.chevron) { chevron(); c.lineWidth = cw + 2.2; c.stroke(); }
+    if (ic.ring) { shape(1); c.lineWidth = cw + 2.2; c.stroke(); }
+  }
   shape();
-  if (solid) { c.fillStyle = col; c.fill(); }
-  if (cat === 1) { c.save(); c.clip(); c.fillStyle = col; c.fillRect(-s, 0, s * 2, s); c.restore(); }
+  if (ic.fill === 'solid') { c.fillStyle = col; c.fill(); }
+  if (ic.fill === 'half') { c.save(); c.clip(); c.fillStyle = col; c.fillRect(-s, 0, s * 2, s); c.restore(); }
   c.strokeStyle = col; c.lineWidth = lw; c.stroke();
+  if (ic.chevron) { chevron(); c.lineWidth = cw; c.stroke(); }
+  if (ic.ring) { shape(1); c.lineWidth = cw; c.stroke(); }   // as thick as the chevron
   c.restore();
 }
 function drawPointIcon(i, x, y, R) {
@@ -4245,6 +4283,13 @@ function drawHUD() {
         ctx.strokeStyle = rl > 0 ? '#e6a03c' : '#7fd46a';
         ctx.beginPath(); ctx.arc(mx, my, R, top, top + TAU * (rl > 0 ? 1 - rl : 1)); ctx.stroke();
       }
+      if (cls.grp2 >= 0) {   // a second main gun: a thinner ring just outside, in blue
+        const rl2 = you.rl2 || 0, R2 = R + BW / 2 + 2.5;
+        ctx.lineWidth = 2.5; ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+        ctx.beginPath(); ctx.arc(mx, my, R2, 0, TAU); ctx.stroke();
+        ctx.strokeStyle = rl2 > 0 ? '#5a9ad6' : '#9fd1ff';
+        ctx.beginPath(); ctx.arc(mx, my, R2, top, top + TAU * (rl2 > 0 ? 1 - rl2 : 1)); ctx.stroke();
+      }
       ctx.restore();
       const name = a => (a ? 'APCR' : 'AP');
       if (you.ap === 0 && you.ar === 0) hudText('OUT OF AMMO', mx, my + R + 13, 11, '#ff7a5c', 'center', 600);
@@ -4254,16 +4299,22 @@ function drawHUD() {
       }
     }
     if (me && me.cls.guns.length) {
-      // ---- aim line: from the main gun's muzzle to the cursor ----
-      const ga = me.turA, c0 = me.cls, g0 = c0.guns[0], sc = cam.scale;
-      const pv = (c0.style === 'casemate' ? c0.caseX : c0.turretX) * me.r;
-      const wx = me.x + Math.cos(me.hullA) * pv + Math.cos(ga) * g0.len * me.r;
-      const wy = me.y + Math.sin(me.hullA) * pv + Math.sin(ga) * g0.len * me.r;
-      const bx = W / 2 + (wx - cam.x) * sc, by2 = H / 2 + (wy - cam.y) * sc;
-      const dx = mx - bx, dy = my - by2, dist = Math.hypot(dx, dy);
-      const off = Math.abs(angDiff(Math.atan2(dy, dx), ga));
-      const onTarget = off < 0.035;
-      if (dist > 30 && SET.aimLine) {
+      // ---- aim lines: from each main gun's muzzle to the cursor (a second gun, the M3 Lee's turret 37mm,
+      // gets its own, in blue, since it can be laid on a different bearing from the sponson 75mm) ----
+      const c0 = me.cls, sc = cam.scale;
+      for (const gi of c0.grp2 >= 0 ? [0, c0.grp2] : [0]) {
+        const g0 = c0.guns[gi], hull = g0.mount === 'hull', second = gi !== 0;
+        const ga = hull ? me.hullA + (me.gunRel || 0) : me.turA;
+        // pivot: the sponson on the hull, or the turret / casemate centre
+        const ch = Math.cos(me.hullA), sh = Math.sin(me.hullA), pv = hull ? g0.x * me.r : (c0.style === 'casemate' ? c0.caseX : c0.turretX) * me.r;
+        const po = hull ? g0.off * me.r : 0;
+        const wx = me.x + ch * pv - sh * po + Math.cos(ga) * g0.len * me.r;
+        const wy = me.y + sh * pv + ch * po + Math.sin(ga) * g0.len * me.r;
+        const bx = W / 2 + (wx - cam.x) * sc, by2 = H / 2 + (wy - cam.y) * sc;
+        const dx = mx - bx, dy = my - by2, dist = Math.hypot(dx, dy);
+        const off = Math.abs(angDiff(Math.atan2(dy, dx), ga));
+        const onTarget = off < 0.035;
+        if (!(dist > 30 && SET.aimLine)) continue;
         // only the line the barrel is actually laid on, out to the cursor's range
         const wd = dist / sc, ex = wx + Math.cos(ga) * wd, ey = wy + Math.sin(ga) * wd;
         // stopped by a house, or a crate/drum/depot in the way?
@@ -4276,9 +4327,9 @@ function drawHUD() {
         }
         const blocked = f < 0.999, ld = dist * Math.max(0, f);
         const gx = bx + Math.cos(ga) * ld, gy = by2 + Math.sin(ga) * ld;
-        // plain grey line; amber while the turret is still traversing; red and cut short when blocked
+        // plain grey line (blue for a second gun); amber while still traversing; red and cut short when blocked
         ctx.lineWidth = 1.5;
-        ctx.strokeStyle = blocked ? 'rgba(235,60,45,0.9)' : onTarget ? 'rgba(200,200,200,0.6)' : 'rgba(255,190,90,0.8)';
+        ctx.strokeStyle = blocked ? 'rgba(235,60,45,0.9)' : !onTarget ? 'rgba(255,190,90,0.8)' : second ? 'rgba(159,209,255,0.7)' : 'rgba(200,200,200,0.6)';
         ctx.beginPath(); ctx.moveTo(bx, by2); ctx.lineTo(gx, gy); ctx.stroke();
         if (blocked) {
           ctx.lineWidth = 2.5; ctx.beginPath();
@@ -4513,7 +4564,6 @@ function openDeployMap() {
   }
 }
 function closeDeployMap() {
-  armorTipHide();
   dmap.open = false; dmap.sel = null; dmap.hover = null;
   ui.death.classList.add('hidden'); ui.panel.classList.add('hidden'); ui.mapbar.classList.add('hidden');
   canvas.style.cursor = '';
@@ -4530,7 +4580,6 @@ function showDeployPanel() {
   ui.panel.classList.remove('hidden');
 }
 function backToMap() {
-  armorTipHide();
   dmap.stage = 'map'; dmap.sel = null;
   ui.panel.classList.add('hidden');
   ui.mapbar.classList.remove('hidden');
@@ -4678,11 +4727,185 @@ function drawDeployMap(a) {
   }
   ctx.restore();
 }
+// the choose-a-side screen's front line, on the right: every point where it is on the map, joined along the
+// routes, coloured by who holds it (a red ring: being fought over), with a legend under it. No card behind it.
+function drawFrontLine() {
+  const S = clamp(Math.min(W * 0.24, H * 0.46), 200, 320), pad = 20, head = 0, foot = 40;
+  const x0 = W - S - pad * 2 - clamp(W * 0.03, 24, 56), y0 = H / 2 - (S + head + foot + pad * 2) / 2;
+  const bw = S + pad * 2, bh = S + head + foot + pad * 2;
+  // the points, fitted into the square (keeping the map's proportions)
+  const xs = CAP_POINTS.map(p => p.x), ys = CAP_POINTS.map(p => p.y);
+  const mx0 = Math.min(...xs), mx1 = Math.max(...xs), my0 = Math.min(...ys), my1 = Math.max(...ys);
+  const k = S * 0.86 / Math.max(mx1 - mx0, my1 - my0, 1), cx = x0 + pad + S / 2, cy = y0 + pad + head + S / 2;
+  const P = p => [cx + (p.x - (mx0 + mx1) / 2) * k, cy + (p.y - (my0 + my1) / 2) * k];
+  const owner = i => OWNER[cps[i] ? cps[i][1] : 0];
+  const off = p => p.line && isLineClosed(p.line);
+  // routes
+  ctx.lineWidth = 2;
+  CAP_POINTS.forEach((p, i) => {
+    if (!(p.next >= 0)) return;
+    const q = CAP_POINTS[p.next], [ax, ay] = P(p), [bx, by] = P(q);
+    ctx.globalAlpha = off(p) ? 0.25 : 1;
+    ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+    ctx.strokeStyle = 'rgba(240,232,200,0.7)'; ctx.lineWidth = 2; ctx.stroke();
+  });
+  ctx.globalAlpha = 1;
+  // points: objectives bigger, named
+  CAP_POINTS.forEach((p, i) => {
+    const [x, y] = P(p), goal = !p.line, r = goal ? 10 : 7;
+    ctx.globalAlpha = off(p) ? 0.3 : 1;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fillStyle = ptColor(owner(i)); ctx.fill();
+    ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.stroke();
+    if (cps[i] && cps[i][2]) { ctx.strokeStyle = `rgba(255,90,60,${0.55 + 0.45 * Math.sin(now * 8)})`; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, r + 4, 0, TAU); ctx.stroke(); }
+    hudText(p.id, x + r + 5, y, goal ? 13 : 10, goal ? '#f0e8c8' : '#b9b195', 'left', goal ? 600 : 400);
+    ctx.globalAlpha = 1;
+  });
+  // legend: each side's colour, then neutral
+  let lx = x0 + pad;
+  const ly = y0 + bh - pad - 6;
+  for (const [col, label] of [[ptColor('axis'), sideName('axis')], [ptColor('allies'), sideName('allies')], [ptColor(null), 'Neutral']]) {
+    ctx.beginPath(); ctx.arc(lx + 5, ly, 5, 0, TAU); ctx.fillStyle = col; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.stroke();
+    hudText(label.toUpperCase(), lx + 15, ly + 1, 10, '#e8e0c0', 'left', 400);
+    ctx.font = '400 10px Oswald, Impact, sans-serif';
+    lx += 15 + ctx.measureText(label.toUpperCase()).width + 16;
+  }
+}
 
 // =====================================================================
 // Leaderboard (hold Tab)
 // =====================================================================
 let board = null, showBoard = false, online = 0;
+// ---- battle briefing on the Tab board: the map and conditions above it, how the clock works, sudden death,
+// and what your side has to do below it. All of it worded from the battle's own rules (shared.js), so any map reads right.
+const BRIEF_H = 142;      // the briefing under the board, at the board's base size, gap included
+const BRIEF_TITLE = 40;   // the map line above it
+// line icons on a 16x16 grid (SVG paths, stroked)
+const BRIEF_ICONS = {
+  clock: 'M8 1.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M8 4.5V8l2.5 1.8',
+  sudden: 'M4 1.5h8M4 14.5h8M5 1.5c0 3 3 4.5 3 6.5s-3 3.5-3 6.5M11 1.5c0 3-3 4.5-3 6.5s3 3.5 3 6.5',
+  attack: 'M2 14L11.5 4.5M8 3.5h4.5V8M2 10l4 4',
+  defend: 'M8 1.5l5.5 2v4.2c0 3.2-2.4 5.6-5.5 6.8C4.9 13.3 2.5 10.9 2.5 7.7V3.5z',
+  eye: 'M1.5 8S4 3.5 8 3.5S14.5 8 14.5 8S12 12.5 8 12.5S1.5 8 1.5 8zM8 6a2 2 0 1 0 0 4a2 2 0 1 0 0-4',
+  map: 'M1.5 3.5l4-1.5l5 1.5l4-1.5v10l-4 1.5l-5-1.5l-4 1.5zM5.5 2v10M10.5 3.5v10',
+};
+const briefPaths = {};
+function briefIcon(id, x, y, size, col, lw = 1.5) {
+  const p = briefPaths[id] || (briefPaths[id] = new Path2D(BRIEF_ICONS[id]));
+  ctx.save(); ctx.translate(x - size / 2, y - size / 2); ctx.scale(size / 16, size / 16);
+  ctx.lineWidth = lw * 16 / size; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.strokeStyle = col; ctx.stroke(p); ctx.restore();
+}
+// the three cards: { icon, title, value, hot (in red: it's happening now), pts: key points }. A point is a list of
+// pieces: plain text, { n } a number (in gold), { side } a side (its nations' symbols and name, in its colour)
+function briefCards(team) {
+  const A = { side: ATTACKER };
+  const goals = GOALS.map(i => CAP_POINTS[i]);
+  const goalPieces = goals.flatMap((p, i) => [...(i ? [i === goals.length - 1 ? ' and ' : ', '] : []), { n: p.id }, ...(p.name ? [' ' + p.name] : [])]);
+  const lines = LINES.filter(L => !isLineClosed(L)).length;
+  if (Z.HOLD) return [
+    { icon: 'clock', title: 'Battle clock', value: phase ? 'Battle over' : `${mmss(battleLeft)} left`,
+      pts: [['Lasts ', { n: mmss(Z.BATTLE_TIME) }], ['No time is added']] },
+    { icon: 'sudden', title: 'Sudden death', value: 'None',
+      pts: [['At ', { n: '0:00' }, ' more tickets wins']] },
+    { icon: 'attack', title: 'Your objective', value: 'Hold the majority',
+      pts: [['Hold most of the points'], ['Drains enemy tickets: ', { n: `${Z.TICKET_DRAIN}/s` }, ', ', { n: `${Z.TICKET_DRAIN * 2}/s` }, ' holding all'], [{ n: '0' }, ' tickets loses']] },
+  ];
+  const mine = team === ATTACKER;
+  return [
+    { icon: 'clock', title: 'Battle clock', value: phase ? 'Battle over' : suddenDeath ? 'Out of time' : `${mmss(battleLeft)} left`,
+      pts: [['Starts at ', { n: mmss(Z.BATTLE_TIME) }],
+        Z.CAP_BONUS > 0 ? [{ n: `+${mmss(Z.CAP_BONUS)}` }, ' for each new point ', A, ' take'] : ['No time is added']] },
+    { icon: 'sudden', title: 'Sudden death', value: suddenDeath && !phase ? 'Now' : 'Not yet', hot: suddenDeath && !phase,
+      pts: [['At ', { n: '0:00' }, ' if ', A, ' hold an objective'], ['A new point restarts the clock'], ['Holding none ends the battle']] },
+    mine
+      ? { icon: 'attack', title: 'Your objective', value: 'Attack',
+          pts: [['Capture ', ...goalPieces], ['Lose: time runs out, no objective held'], ['Lose: every line pushed back, or no reserves']] }
+      : { icon: 'defend', title: 'Your objective', value: 'Defend',
+          pts: [['Hold until ', { n: '0:00' }], ['Retake a line’s start to defeat it'], ['Win early: defeat all ', { n: String(lines) }, ' lines or drain ', A, ' reserves']] },
+  ];
+}
+// one key point: a bullet, then its pieces, wrapped to width w from (x, y); returns the y under it
+function briefPoint(pieces, x, y, w, size, lh) {
+  const font = wgt => `${wgt} ${size}px Oswald, Impact, sans-serif`;
+  // break the pieces into word-sized units that wrap as one: { kind, txt, w }
+  const units = [];
+  for (const p of pieces) {
+    if (typeof p === 'string') {
+      ctx.font = font(400);
+      for (const tok of p.split(/(\s+)/)) if (tok) units.push({ kind: /^\s+$/.test(tok) ? 'sp' : 't', txt: tok, w: ctx.measureText(tok).width });
+    } else if (p.n != null) {
+      ctx.font = font(600); units.push({ kind: 'n', txt: p.n, w: ctx.measureText(p.n).width });
+    } else if (p.side) {
+      const nats = SIDE_NATIONS[p.side] && SIDE_NATIONS[p.side].length ? SIDE_NATIONS[p.side] : [leadNation(p.side)];
+      ctx.font = font(600);
+      const name = TEAMS[p.side].name, mark = size * 1.05;
+      units.push({ kind: 'side', side: p.side, nats, txt: name, mark, w: nats.length * mark + 3 + ctx.measureText(name).width });
+    }
+  }
+  // the bullet
+  ctx.fillStyle = 'rgba(231,198,90,0.7)';
+  ctx.save(); ctx.translate(x + 3, y); ctx.rotate(Math.PI / 4); ctx.fillRect(-2, -2, 4, 4); ctx.restore();
+  const x0 = x + 12, maxX = x + w;
+  let cx = x0, cy = y;
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i];
+    if (u.kind === 'sp') { if (cx > x0) cx += u.w; continue; }
+    if (cx + u.w > maxX && cx > x0) { cx = x0; cy += lh; }
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    if (u.kind === 't') { ctx.font = font(400); ctx.fillStyle = '#cfc6a0'; ctx.fillText(u.txt, cx, cy); }
+    else if (u.kind === 'n') { ctx.font = font(600); ctx.fillStyle = '#f2cf63'; ctx.fillText(u.txt, cx, cy); }
+    else {
+      u.nats.forEach((n, j) => { ctx.save(); ctx.translate(cx + u.mark * (j + 0.5), cy); drawFactionMark(ctx, n, u.mark * 0.42); ctx.restore(); });
+      ctx.font = font(600); ctx.fillStyle = TEAMS[u.side].mini; ctx.fillText(u.txt, cx + u.nats.length * u.mark + 3, cy);
+    }
+    cx += u.w;
+  }
+  return cy + lh;
+}
+// above the board, no panel: the map and its front on the left; time of day, weather and visibility on the right
+function drawBriefTitle(x0, ty, w, k) {
+  const f = v => v * k;
+  const front = ((window.ZFRONTS || []).find(q => q.id === MAP.front) || {}).name;
+  briefIcon('map', x0 + f(10), ty, f(17), '#d9cf9f');
+  hudText(MAP.name.toUpperCase(), x0 + f(26), ty, 22, '#f0e8c8', 'left');
+  ctx.font = '600 22px Oswald, Impact, sans-serif';
+  const nameW = ctx.measureText(MAP.name.toUpperCase()).width;
+  if (front) hudText(front, x0 + f(26) + nameW + f(12), ty + 1, 14, '#a99f78', 'left', 400);
+  const [T, Wt] = condParts(), sight = Math.round(CONDS.sightOf(cond) * 100);
+  const chips = [{ ic: T.icon, label: T.name }, { ic: Wt.icon, label: Wt.name }, { eye: true, label: `Visibility ${sight}%` }];
+  let cx = x0 + w;
+  ctx.font = '400 13px Oswald, Impact, sans-serif';
+  for (let i = chips.length - 1; i >= 0; i--) {
+    const c = chips[i], icon = c.eye || c.ic, tw = ctx.measureText(c.label).width, cw = tw + (icon ? f(36) : f(20)), chH = f(24);
+    const bx = cx - cw;
+    ctx.fillStyle = 'rgba(22,21,15,0.7)'; ctx.fillRect(bx, ty - chH / 2, cw, chH);
+    ctx.strokeStyle = 'rgba(240,232,200,0.16)'; ctx.lineWidth = 1; ctx.strokeRect(bx + 0.5, ty - chH / 2 + 0.5, cw - 1, chH - 1);
+    if (c.eye) briefIcon('eye', bx + f(14), ty, f(14), sight < 100 ? '#ffb86a' : '#d9cf9f');
+    else if (c.ic) drawCondIcon(c.ic, bx + f(14), ty, f(6.5));
+    hudText(c.label, bx + (icon ? f(26) : f(10)), ty + 1, 13, '#e8e0c0', 'left', 400);
+    cx = bx - f(6);
+  }
+}
+// under the board: three compact cards (battle clock, sudden death, your objective)
+function drawBattleBrief(x0, y0, w, h, k) {
+  const f = v => v * k;
+  ctx.fillStyle = 'rgba(22,21,15,0.94)'; ctx.fillRect(x0, y0, w, h);
+  ctx.strokeStyle = 'rgba(93,86,57,0.9)'; ctx.lineWidth = 2; ctx.strokeRect(x0, y0, w, h);
+  const cards = briefCards(playerTeam), cw = (w - f(16)) / cards.length;
+  cards.forEach((c, i) => {
+    const cx0 = x0 + f(8) + i * cw, px = cx0 + f(12), iy = y0 + f(24);
+    if (i) { ctx.fillStyle = 'rgba(240,232,200,0.08)'; ctx.fillRect(cx0, y0 + f(12), 1, h - f(24)); }
+    const accent = c.hot ? '#ff6a4a' : '#e7c65a';
+    ctx.beginPath(); ctx.arc(px + f(12), iy, f(12), 0, TAU);
+    ctx.fillStyle = c.hot ? 'rgba(224,87,63,0.16)' : 'rgba(231,198,90,0.1)'; ctx.fill();
+    ctx.strokeStyle = c.hot ? 'rgba(255,106,74,0.6)' : 'rgba(231,198,90,0.35)'; ctx.lineWidth = 1; ctx.stroke();
+    briefIcon(c.icon, px + f(12), iy, f(13), accent, 1.6);
+    hudText(c.title.toUpperCase(), px + f(32), iy - f(7), 10, '#8d8668', 'left', 400);
+    hudText(c.value, px + f(32), iy + f(8), 14, c.hot ? '#ff8a6a' : '#f0e8c8', 'left');
+    let py = iy + f(27);
+    for (const pt of c.pts) py = briefPoint(pt, px + f(2), py, cw - f(26), Math.round(12 * Math.min(k, 1.2)), f(15)) + f(1);
+  });
+}
 function drawBoard() {
   if (!showBoard || !board) return;
   // darken everything behind it
@@ -4690,11 +4913,17 @@ function drawBoard() {
   const teams = ['axis', 'allies'].map(tm => board.filter(r => TEAM_IDS[r[1]] === tm).sort((p, q) => q[3] - p[3]));
   const n = Math.max(1, ...teams.map(t => t.length));
   // laid out at a base size, then scaled up as far as the screen allows (rows get cut only if it still won't fit)
-  const k = clamp(Math.min((W - 48) / (2 * 380 + 16), (H - 60) / (58 + n * 22 + 10)), 0.85, 1.6);
+  const extra = Z.RANGE ? 0 : BRIEF_TITLE + BRIEF_H;   // the map line above, the briefing below
+  const k = clamp(Math.min((W - 48) / (2 * 380 + 16), (H - 60) / (58 + n * 22 + 10 + extra)), 0.85, 1.6);
   const colW = 380 * k, rowH = 22 * k, head = 58 * k, gap = 8 * k;
-  const maxRows = Math.max(1, Math.floor((H - 60 - head - 10 * k) / rowH));
+  const maxRows = Math.max(1, Math.floor((H - 60 - extra * k - head - 10 * k) / rowH));
   const rows = Math.min(maxRows, n);
-  const h = head + rows * rowH + 10 * k, y0 = Math.max(30, (H - h) / 2);
+  const h = head + rows * rowH + 10 * k, top = Math.max(30, (H - h - extra * k) / 2);
+  const y0 = top + (Z.RANGE ? 0 : BRIEF_TITLE * k), bx = W / 2 - gap - colW, bw = 2 * (colW + gap);
+  if (!Z.RANGE) {
+    drawBriefTitle(bx, top + BRIEF_TITLE * k * 0.42, bw, k);
+    drawBattleBrief(bx, y0 + h + gap * 1.5, bw, (BRIEF_H - 12) * k, k);
+  }
   const f = v => v * k;   // font / offset sizes
   teams.forEach((list, ti) => {
     const tm = ti ? 'allies' : 'axis', x0 = W / 2 + (ti ? gap : -gap - colW);
@@ -4867,6 +5096,19 @@ const VEHICLE_HISTORY = {
   comet: "Developed from the Cromwell, with a shortened 17-pounder (the 77mm HV) in a new turret. In service from early 1945 and one of the best British tanks of the war.",
   archer: "The 17-pounder mounted facing backwards over the Valentine's engine deck, which kept the vehicle short and low. Crews fired from ambush, then simply drove off forwards.",
   tortoise: "A 78-tonne assault gun with 228mm of armour and the 32-pounder, designed to break the Siegfried Line. Six were built after the war and only ever tested.",
+  valentine: "Vickers' private-venture infantry tank of 1940. Over 8,000 were built in Britain and Canada, more than any other British tank of the war, and some 3,800 went to the Soviet Union under Lend-Lease. The Mk IX swapped the 2-pounder for the 6-pounder, which left room for only two men in the turret and no coaxial machine gun.",
+  blitz: "Opel's 3-ton truck, built from 1937 at Brandenburg in a factory owned by General Motors. Well over 100,000 were made, more than any other German truck, and it hauled supplies, troops and guns on every front.",
+  bussing: "A 4.5-ton heavy truck built from 1942, one of the few German designs meant to replace the many civilian types pressed into service. Big enough to haul the heavy 8.8 cm Pak 43/41, the \"barn door\" anti-tank gun.",
+  zis5: "The Moscow ZiS factory's 3-ton truck from 1933, the backbone of Red Army transport. The wartime ZiS-5V was stripped to the minimum: a wooden cab, one headlight and brakes on the rear wheels only.",
+  us6: "Around 150,000 of these American 6x6 trucks reached the Soviet Union under Lend-Lease, where the troops called them \"Studers\". Rugged and powerful, they towed the heaviest guns and carried the Katyusha rocket launchers.",
+  cckw: "The \"Deuce and a Half\", a 2.5-ton 6x6 built by GMC in over half a million copies. It carried the US Army across Europe, most famously on the Red Ball Express that kept the advance supplied after Normandy.",
+  diamondt: "A 4-ton 6x6 cargo truck and prime mover from Chicago's Diamond T company. Strong enough to tow heavy artillery and anti-aircraft guns, including the 90 mm that also served against tanks.",
+  bedford: "The British Army's standard four-wheel-drive 3-ton truck, with over 50,000 built from 1941. Nicknamed the \"Queen Lizzie\", it served as troop carrier, workshop, fuel tanker and gun tower.",
+  matador: "AEC's four-wheel-drive artillery tractor, built in some 9,000 copies. It towed medium guns and the 3.7-inch anti-aircraft gun, and its winch could drag a gun out of mud that stopped everything else.",
+  fiat626: "Italy's standard medium truck from 1939, a 3-ton cab-over-engine design. It served in North Africa, Russia and the Balkans, and the Germans kept building and using it after 1943.",
+  fiat666: "A 6-ton heavy truck from 1939 with the cab over the engine, the Italian army's workhorse for heavy loads. Production carried on after the war.",
+  m3lee: "The stopgap of 1941: the US had no turret that could take a 75mm yet, so the gun went into a sponson on the right of the hull, with a 37mm turret on top. Tall and awkward, but in the desert at Gazala in 1942 it gave the British their first tank that could fight the Panzer IV with high explosive and armour-piercing alike. The British called it the Lee or, with their own turret, the Grant.",
+  grant: "The M3 built to a British order, with a lower, roomier turret that carried the radio in a rear bustle and dropped the American cupola machine gun. Arriving in the desert in 1942, the Grant gave the Eighth Army a 75mm gun that could fire high explosive at the German anti-tank guns its 2-pounders could not touch.",
 };
 function placeInfoTip(x, y) {
   const t = ui.infotip, w = t.offsetWidth, h = t.offsetHeight;
@@ -5102,15 +5344,32 @@ function sideClasses(team, sp = null) {
   return CLASS_IDS.filter(id => classOk(id, team, sp))
     .sort((a, b) => CLASSES[a].cat - CLASSES[b].cat || CLASSES[a].idx - CLASSES[b].idx);
 }
-function pickerDetail(el, id) {
-  const c = CLASSES[id];
-  const left = poolArr(c.faction, dmap.sel)[c.cat];
-  el.querySelector('.vdetail').innerHTML = `<b>${escapeHtml(c.name)}</b> <span class="vrole">${CATS[c.cat].name} · ${Z.RANGE ? 'unlimited' : left + ' in reserve'}</span>`;
+// a class symbol (drawCatIcon) on a small canvas, drawn at 2x for crispness
+function catSymbol(cv, cat, col = '#d9cf9f') {
+  const g = cv.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height);
+  drawCatIcon(g, cat, cv.width / 2, cv.height / 2, cv.width * 0.27, col);
 }
-// ---- armour card: hold the mouse on a vehicle in the picker for a moment ----
-const ARMOR_TIP_DELAY = 1000;
-const armorTip = document.getElementById('armortip');
-let armorTipT = null;
+// the footer: the vehicle you have selected (click a tile): its class, what's left of it, its logistics,
+// its traits, gun and armour
+function pickerDetail(el, id) {
+  const c = CLASSES[id], box = el.querySelector('.vdetail');
+  if (!c || !box) return;
+  const left = poolArr(el.dataset.team || playerTeam, dmap.sel)[c.cat], cost = logiCost(id), wait = left > 0 ? logiWait(id) : 0;
+  const stock = Z.RANGE ? '<b class="vcount">∞</b> in reserve' : `<b class="vcount${left > 0 ? '' : ' none'}">${left}</b> in reserve`;
+  const lf = clamp(cost / logiLimit(), 0, 1);   // the same logistics ring as on the tiles
+  const logi = `<span class="vdlogi"><i class="lring" style="--f:${lf};--c:${logiColor(lf)}"></i>+${mmss(cost)}</span>`
+    + (wait > 0 ? `<span class="vdwait">Ready in ${mmss(wait)}</span>` : '');
+  const gun = gunHtml(id);
+  box.innerHTML = `<div class="vdhead"><canvas class="vsym" width="40" height="40"></canvas><div class="vdtext"><b>${escapeHtml(c.name)}</b>`
+    + `<span class="vdmeta"><span class="vdstock">${stock}</span>${logi}</span></div></div>`
+    + `<div class="vdbody"><div class="vdleft"><div class="vtraits">${traitsHtml(id)}</div>${gun ? `<div class="vdgun">${gun}</div>` : ''}</div>`
+    + `<canvas class="vdarmor" width="300" height="250"></canvas></div>`
+    + (tierOf(id) ? `<span class="vtier">${(window.ZTECH && window.ZTECH.RANKS[tierOf(id) - 1]) || tierOf(id)}</span>` : '');
+  catSymbol(box.querySelector('.vsym'), c.cat, '#f0e8c8');
+  const av = box.querySelector('.vdarmor');
+  if (!drawArmorDiagram(av, id)) av.remove();
+}
+// ---- vehicle card (the picker's footer): traits (2 strengths, 1 weakness), gun, and a top-down armour diagram ----
 // colour for an effective thickness: thin red -> orange -> yellow -> thick green
 function armorColor(mm) {
   const stops = SET.colorblind   // orange (thin) -> pale -> blue (thick): readable without red/green
@@ -5120,55 +5379,55 @@ function armorColor(mm) {
   const [m0, c0] = stops[i - 1], [m1, c1] = stops[i], f = clamp((mm - m0) / (m1 - m0), 0, 1);
   return `rgb(${c0.map((v, k) => Math.round(v + (c1[k] - v) * f)).join(',')})`;
 }
-function armorTipSoon(tile, id) {
-  armorTipHide();
-  armorTipT = setTimeout(() => showArmorTip(tile, id), ARMOR_TIP_DELAY);
+// traits.js: the vehicle's two strengths and one weakness, each with its symbol
+function traitsHtml(id) {
+  const TR = window.ZTRAITS, tr = TR ? TR.traitsOf(id) : null;
+  if (!tr) return '';
+  return [...tr.pro, ...(tr.con ? [tr.con] : [])].map(t =>
+    `<div class="attrait ${t.kind}"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill-rule="evenodd" d="${TR.ICONS[t.icon] || ''}"/></svg>`
+    + `<span>${escapeHtml(t.name)}</span></div>`).join('');
 }
-function armorTipHide() { clearTimeout(armorTipT); armorTipT = null; armorTip.classList.add('hidden'); }
-function showArmorTip(tile, id) {
+// the main gun's penetration (and APCR, and a second gun's)
+function gunHtml(id) {
   const A = window.ZARMOR, c = CLASSES[id];
-  if (!A || !c || !A.armorOf(id)) return;
+  if (!A || !c || !c.guns.length || c.support) return '';
+  const apcr = A.ammoOf(id).apcr, g2 = c.grp2 >= 0 ? c.guns[c.grp2] : null;
+  return `<span>Penetration <b>${A.penOf(id)} mm</b> AP</span>` + (apcr ? `<span><b>${A.apcrPenOf(id)} mm</b> APCR</span>` : '')
+    + (g2 ? `<span>${g2.mm} mm gun <b>${g2.penMm} mm</b></span>` : '');
+}
+// top-down hull on a 150x125 canvas (drawn at 2x), front up, each side a plate coloured by its effective armour
+function drawArmorDiagram(cv, id) {
+  const A = window.ZARMOR, c = CLASSES[id];
+  const g = cv.getContext('2d'), S = 2;
+  g.setTransform(S, 0, 0, S, 0, 0); g.clearRect(0, 0, cv.width, cv.height);
+  if (!A || !c || !A.armorOf(id)) return false;
   const [front, side, rear] = A.armorOf(id), slope = A.slopeOf(id);
   const effFront = Math.round(front / Math.cos(slope * Math.PI / 180));
-  armorTip.querySelector('.atname').textContent = c.name;
-  const apcr = A.ammoOf(id).apcr;
-  armorTip.querySelector('.atgun').innerHTML = `Gun: <b>${A.penOf(id)} mm</b> AP` + (apcr ? ` · <b>${A.apcrPenOf(id)} mm</b> APCR` : '');
-  // top-down hull, front up, each side a plate coloured by its effective armour
-  const cv = armorTip.querySelector('canvas'), g = cv.getContext('2d'), S = 2;     // drawn at 2x for crispness
-  g.setTransform(S, 0, 0, S, 0, 0); g.clearRect(0, 0, cv.width, cv.height);
-  const cx = 110, cy = 92, k = 52 / Math.max(c.hull[0], c.hull[1] * 1.2);
-  const L = c.hull[0] * k, Wd = c.hull[1] * k, x0 = cx - Wd / 2, y0 = cy - L / 2, pw = 7;
+  const cx = 75, cy = 66, k = 40 / Math.max(c.hull[0], c.hull[1] * 1.2);
+  const L = c.hull[0] * k, Wd = c.hull[1] * k, x0 = cx - Wd / 2, y0 = cy - L / 2, pw = 6;
   g.fillStyle = 'rgba(231,220,177,0.08)'; g.fillRect(x0, y0, Wd, L);
   const plate = (x, y, w, h, mm) => { g.fillStyle = armorColor(mm); g.fillRect(x, y, w, h); };
   plate(x0, y0 - pw, Wd, pw, effFront);                // front
   plate(x0, y0 + L, Wd, pw, rear);                     // rear
   plate(x0 - pw, y0, pw, L, side); plate(x0 + Wd, y0, pw, L, side);   // sides
-  // a turret / casemate hint so the front reads at a glance
+  // a turret hint so the front reads at a glance
   g.fillStyle = 'rgba(231,220,177,0.18)';
   g.beginPath(); g.arc(cx, cy - L * 0.05, Wd * 0.28, 0, TAU); g.fill();
-  g.fillRect(cx - 1.5, y0 - pw - 10, 3, cy - L * 0.05 - (y0 - pw - 10));
-  const label = (txt, x, y, col, size = 13, align = 'center', weight = 600) => {
+  g.fillRect(cx - 1, y0 - pw - 7, 2, cy - L * 0.05 - (y0 - pw - 7));
+  const label = (txt, x, y, col, size = 12, align = 'center', weight = 600) => {
     g.font = `${weight} ${size}px Oswald, Impact, sans-serif`; g.textAlign = align; g.textBaseline = 'middle';
     g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,0.8)'; g.strokeText(txt, x, y); g.fillStyle = col; g.fillText(txt, x, y);
   };
-  label(`${effFront} mm`, cx, y0 - pw - 22, armorColor(effFront), 15);
-  if (slope) label(`${front} mm @ ${slope}°`, cx, y0 - pw - 37, '#a99f78', 10, 'center', 400);
-  label(`${rear} mm`, cx, y0 + L + pw + 14, armorColor(rear));
-  label(`${side}`, x0 - pw - 6, cy, armorColor(side), 13, 'right');
-  label(`${side}`, x0 + Wd + pw + 6, cy, armorColor(side), 13, 'left');
-  label('FRONT', cx, y0 + 9, 'rgba(231,220,177,0.45)', 8, 'center', 400);
-  label('REAR', cx, y0 + L - 9, 'rgba(231,220,177,0.45)', 8, 'center', 400);
-  // place it beside the tile, on whichever side has room
-  armorTip.classList.remove('hidden');
-  const r = tile.getBoundingClientRect(), w = armorTip.offsetWidth, h = armorTip.offsetHeight;
-  let x = r.left - w - 10; if (x < 8) x = Math.min(innerWidth - w - 8, r.right + 10);
-  armorTip.style.left = x + 'px';
-  armorTip.style.top = clamp(r.top + r.height / 2 - h / 2, 8, innerHeight - h - 8) + 'px';
+  label(`${effFront} mm`, cx, y0 - pw - 15, armorColor(effFront), 13);
+  if (slope) label(`${front} mm @ ${slope}°`, cx, y0 - pw - 28, '#a99f78', 9, 'center', 400);
+  label(`${rear} mm`, cx, y0 + L + pw + 11, armorColor(rear));
+  label(`${side}`, x0 - pw - 5, cy, armorColor(side), 12, 'right');
+  label(`${side}`, x0 + Wd + pw + 5, cy, armorColor(side), 12, 'left');
+  return true;
 }
 
 function buildPicker(el, team, sp = null) {
   if (!el) return;
-  armorTipHide();
   const nations = nationsAt(team, sp);
   el.dataset.nations = nations.join();
   selCls[team] = pickFor(team, sp);
@@ -5176,7 +5435,6 @@ function buildPicker(el, team, sp = null) {
   const tabs = nations.length > 1;
   el.innerHTML = (tabs ? '<div class="vtabs">' + nations.map(n => `<button class="vtab" data-n="${n}"><canvas width="40" height="40"></canvas>${escapeHtml(Z.FACTIONS[n].name)}</button>`).join('') + '</div>' : '')
     + '<div class="vgroups"></div><div class="vdetail"></div>';
-  el.dataset.hover = '';
   if (tabs) {
     el.querySelectorAll('.vtab').forEach(b => {
       const cv = b.querySelector('canvas'), c = cv.getContext('2d');
@@ -5188,7 +5446,7 @@ function buildPicker(el, team, sp = null) {
 }
 // the vehicle list for one nation (nat), or for everyone who fights there (null)
 function fillPicker(el, team, sp, nat) {
-  armorTipHide();
+  hideClassTip();
   el.dataset.nat = nat || '';
   el.querySelectorAll('.vtab').forEach(b => b.classList.toggle('sel', b.dataset.n === nat));
   // on a nation's tab, your pick is one of its vehicles: the last one you chose of it, else its first
@@ -5205,8 +5463,18 @@ function fillPicker(el, team, sp, nat) {
     if (!grids[cat]) {
       const sec = document.createElement('div');
       sec.className = 'vgroup';
-      sec.innerHTML = `<div class="vgrouphead" data-cat="${cat}">${escapeHtml(CATS[cat].name)}<span></span></div><div class="vgrid"></div>`;
+      sec.innerHTML = `<div class="vgrouphead" data-cat="${cat}"><canvas class="vsym" width="36" height="36"></canvas>`
+        + `<span class="vgname">${escapeHtml(CATS[cat].name)}</span>`
+        + (CATS[cat].about ? '<button class="vhelp" type="button" aria-label="About this class">?</button>' : '')
+        + `<span class="vcount"></span></div><div class="vgrid"></div>`;
       groups.appendChild(sec);
+      catSymbol(sec.querySelector('canvas'), cat);
+      const help = sec.querySelector('.vhelp');
+      if (help) {
+        help.addEventListener('mouseenter', () => showClassTip(help, cat));
+        help.addEventListener('mouseleave', hideClassTip);
+        help.addEventListener('click', e => { e.stopPropagation(); classTip.classList.contains('hidden') ? showClassTip(help, cat) : hideClassTip(); });
+      }
       grids[cat] = sec.querySelector('.vgrid');
     }
     const grid = grids[cat];
@@ -5214,25 +5482,57 @@ function fillPicker(el, team, sp, nat) {
     b.className = 'veh' + (id === selCls[team] ? ' sel' : '');
     b.dataset.id = id;
     // logistics cost: how much of the top-left ring this vehicle fills, and the time it adds
-    const lf = clamp(logiCost(id) / logiLimit(), 0, 1);
-    b.innerHTML = `<canvas width="160" height="120"></canvas><div class="vtext"><span>${escapeHtml(CLASSES[id].name)}</span>`
-      + `<em class="vlogi"><i class="lring" style="--f:${lf};--c:${logiColor(lf)}"></i>+${mmss(logiCost(id))}</em><em class="vcat"></em></div>`;
+    const cost = logiCost(id), lf = clamp(cost / logiLimit(), 0, 1);
+    b.innerHTML = `<canvas width="160" height="120"></canvas><div class="vtext"><span class="vname">${escapeHtml(CLASSES[id].name)}</span>`
+      + `<em class="vlogi"><i class="lring" style="--f:${lf};--c:${logiColor(lf)}"></i>+${mmss(cost)}</em>`
+      + `<em class="vcat"></em></div>` + (tierOf(id) ? `<span class="vtier">${(window.ZTECH && window.ZTECH.RANKS[tierOf(id) - 1]) || tierOf(id)}</span>` : '');
     b.title = CATS[CLASSES[id].cat].name;
+    // a vehicle with none left can still be clicked, to look at it: it shows in the footer but isn't picked
     b.addEventListener('click', () => {
-      if (b.classList.contains('empty')) return;
+      if (b.classList.contains('empty')) { el.dataset.view = id; pickerMarks(el); pickerDetail(el, id); return; }
       selCls[team] = id; selCls['n:' + CLASSES[id].faction] = id; saveSel();
-      el.querySelectorAll('.veh').forEach(v => v.classList.toggle('sel', v.dataset.id === id));
+      el.dataset.view = ''; pickerMarks(el);
       pickerDetail(el, id);
     });
-    b.addEventListener('mouseenter', () => { el.dataset.hover = id; pickerDetail(el, id); armorTipSoon(b, id); });
-    b.addEventListener('mouseleave', () => { el.dataset.hover = ''; pickerDetail(el, selCls[team]); armorTipHide(); });
     grid.appendChild(b);
     drawPreview(b.querySelector('canvas'), id, team, 0);
   }
+  el.dataset.view = '';
   pickerDetail(el, selCls[team]);
   el.dataset.team = team; el.dataset.sig = '';
   refreshPicker(el);
 }
+// a vehicle's tier: its rank in the research tree (techtree.js), or 0 when it isn't in one
+function tierOf(id) {
+  const T = window.ZTECH;
+  if (!T) return 0;
+  for (const n of T.NATIONS) { const q = (T.TREES[n] || []).find(x => x.id === id); if (q) return q.rank; }
+  return 0;
+}
+// the picked tile, and the one only being looked at
+function pickerMarks(el) {
+  const sel = selCls[el.dataset.team], view = el.dataset.view;
+  el.querySelectorAll('.veh').forEach(v => { v.classList.toggle('sel', v.dataset.id === sel); v.classList.toggle('viewing', !!view && v.dataset.id === view); });
+}
+// the (?) beside a class: its role in a sentence or two and three traits, beside the panel
+const classTip = document.createElement('div');
+classTip.className = 'classtip hidden';
+document.body.appendChild(classTip);
+function showClassTip(btn, cat) {
+  const C = CATS[cat], TR = window.ZTRAITS;
+  const tags = TR && C.tags ? C.tags.map(TR.traitTag).filter(Boolean) : [];
+  classTip.innerHTML = `<div class="cthead"><canvas class="vsym" width="40" height="40"></canvas><b>${escapeHtml(C.name)}</b></div>`
+    + `<p>${escapeHtml(C.about || '')}</p>`
+    + `<div class="vtraits">${tags.map(t => `<div class="attrait ${t.kind}"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill-rule="evenodd" d="${TR.ICONS[t.icon] || ''}"/></svg><span>${escapeHtml(t.name)}</span></div>`).join('')}</div>`;
+  catSymbol(classTip.querySelector('canvas'), cat, '#f0e8c8');
+  classTip.classList.remove('hidden');
+  const r = btn.getBoundingClientRect(), panel = btn.closest('.deploypanel, .panel') || btn;
+  const pr = panel.getBoundingClientRect(), w = classTip.offsetWidth, h = classTip.offsetHeight;
+  let x = pr.left - w - 10; if (x < 8) x = Math.min(innerWidth - w - 8, pr.right + 10);
+  classTip.style.left = x + 'px';
+  classTip.style.top = clamp(r.top + r.height / 2 - h / 2, 8, innerHeight - h - 8) + 'px';
+}
+function hideClassTip() { classTip.classList.add('hidden'); }
 // keep the reserve badges current; an empty category can't be picked. A vehicle held back by the
 // logistics load can still be selected (you deploy once its countdown runs out).
 function refreshPicker(el) {
@@ -5247,13 +5547,18 @@ function refreshPicker(el) {
     b.classList.toggle('empty', n <= 0);
     b.classList.toggle('wait', wait > 0);
   });
-  el.querySelectorAll('.vgrouphead').forEach(h => { h.querySelector('span').textContent = Z.RANGE ? 'unlimited' : `${r[+h.dataset.cat]} in reserve`; });
+  el.querySelectorAll('.vgrouphead').forEach(h => {
+    const n = r[+h.dataset.cat], cnt = h.querySelector('.vcount');
+    cnt.textContent = Z.RANGE ? '∞' : n; cnt.title = Z.RANGE ? 'Unlimited' : `${n} in reserve`;
+    h.classList.toggle('none', !Z.RANGE && n <= 0);
+  });
   const cur = CLASSES[selCls[team]];
   if (cur && r[cur.cat] <= 0) {
     const alt = sideClasses(team, dmap.sel).filter(id => !el.dataset.nat || CLASSES[id].faction === el.dataset.nat).find(id => r[CLASSES[id].cat] > 0);
-    if (alt) { selCls[team] = alt; el.querySelectorAll('.veh').forEach(v => v.classList.toggle('sel', v.dataset.id === alt)); }
+    if (alt) selCls[team] = alt;
   }
-  pickerDetail(el, el.dataset.hover || selCls[team]);
+  pickerMarks(el);
+  pickerDetail(el, el.dataset.view || selCls[team]);
 }
 function saveSel() {
   try { localStorage.setItem('zitadelle.cls', JSON.stringify(selCls)); } catch (e) { /* ignore */ }
@@ -5463,6 +5768,9 @@ const factionBtns = [...document.querySelectorAll('.faction')];
 // each side's button shows its emblem: Balkenkreuz or red star
 factionBtns.forEach(b => {
   b.querySelector('.fname').textContent = sideName(b.dataset.team);
+  // under the side's name: the nations fighting for it here, or for a single nation its coalition (Germany: Axis)
+  const nats = SIDE_NATIONS[b.dataset.team] || [];
+  b.querySelector('.fnat').textContent = nats.length > 1 ? nats.map(n => Z.FACTIONS[n].name).join(' \u00b7 ') : nats.length ? Z.FACTIONS[nats[0]].coalition || '' : '';
   const cv = b.querySelector('canvas'), c = cv.getContext('2d');
   c.clearRect(0, 0, cv.width, cv.height);
   c.save(); c.translate(cv.width / 2, cv.height / 2);
@@ -5606,6 +5914,7 @@ function renderTechDetail() {
     <div class="rdkind"><canvas width="36" height="36" class="rdflag"></canvas>${escapeHtml(Z.FACTIONS[c.faction].name)} · ${escapeHtml(c.role || CATS[c.cat].name)}</div>
     <h2>${escapeHtml(c.name)}</h2>
     ${c.desc ? `<p class="rddesc">${escapeHtml(c.desc)}</p>` : ''}
+    <div class="vtraits rdtraits">${traitsHtml(n.id)}</div>
     <div class="rdsec">Armour</div>
     ${bar('Front', arm[0], `${arm[0]} mm`, best(id => (A ? A.armorOf(id) || [0] : [0])[0]))}
     ${bar('Side', arm[1], `${arm[1]} mm`, best(id => (A ? A.armorOf(id) || [0, 0] : [0, 0])[1]))}
@@ -5613,7 +5922,8 @@ function renderTechDetail() {
     <div class="rdfrom"><b>${escapeHtml(built.name)}</b> anti-tank guns: ${built.penMm} mm penetration, ${built.reload} s reload, ${Math.round(built.arc * 360 / Math.PI)}° arc of fire. ${SUP.BUILD.carry} per trip; ${SUP.BUILD.time} s to emplace.</div>` : `<div class="rdsec">Firepower</div>
     ${bar('Penetration', pen, `${pen} mm${apcr ? ` · ${apcr} APCR` : ''}`, best(id => (A ? A.penOf(id) : 0)))}
     ${bar('Damage', dmg, `${dmg} · ${g.mm || '?'} mm`, best(id => 13 * CLASSES[id].guns[0].dmg * Z.DMG_MULT[CLASSES[id].guns[0].kind]))}
-    ${bar('Reload', 1 / reload, `${reload.toFixed(1)} s`, best(id => 1 / (0.5 * CLASSES[id].guns[0].reload * Z.RELOAD_MULT[CLASSES[id].guns[0].kind])))}`}
+    ${bar('Reload', 1 / reload, `${reload.toFixed(1)} s`, best(id => 1 / (0.5 * CLASSES[id].guns[0].reload * Z.RELOAD_MULT[CLASSES[id].guns[0].kind])))}
+    ${c.grp2 >= 0 ? (g2 => `<div class="rdfrom">Second gun (fires with the main gun): <b>${g2.mm} mm</b> in the turret, ${g2.penMm} mm penetration, ${Math.round(13 * g2.dmg * Z.DMG_MULT[g2.kind])} damage, ${(0.5 * g2.reload * Z.RELOAD_MULT[g2.kind]).toFixed(1)} s reload.</div>`)(c.guns[c.grp2]) : ''}`}
     <div class="rdsec">Mobility and survival</div>
     ${bar('Health', c.hp, `${Math.round(c.hp * 100)}`, best(id => CLASSES[id].hp))}
     ${bar('Speed', c.kph, `${c.kph} km/h`, best(id => CLASSES[id].kph))}
@@ -5840,7 +6150,9 @@ function enterFront(id) {
   const b = FRONTS.find(q => q.id === id);
   if (!b || !b.live || lastStatus) return;
   Sound.init();
-  document.getElementById('menusub').textContent = b.name === MAP.name ? MAP.name : `${b.name} · ${MAP.name}`;
+  // the map's name big, the front (the battle it belongs to) under it
+  document.getElementById('menumap').textContent = MAP.name;
+  document.getElementById('menusub').textContent = b.name === MAP.name ? '' : b.name;
   homeEl.classList.add('hidden');
   ui.menu.classList.remove('hidden');
   nameInput.focus();
@@ -5850,7 +6162,8 @@ renderBrief();
 fitHomeMap();
 // the test range page skips the theatre map: straight to picking a side
 if (ON_RANGE_PAGE) {
-  document.getElementById('menusub').textContent = `${MAP.name} · Test range`;
+  document.getElementById('menumap').textContent = MAP.name;
+  document.getElementById('menusub').textContent = 'Test range';
   document.getElementById('tohome').innerHTML = '&larr; Back to the war';
   homeEl.classList.add('hidden');
   ui.menu.classList.remove('hidden');
@@ -5990,7 +6303,7 @@ function frame(ms) {
   updateEngine(dt);
   updateHorns();
   frameDt = dt;
-  Sound.rain(state === 'menu' ? 0 : condParts()[1].sound === 'storm' ? 1.4 : condParts()[1].sound === 'rain' ? 1 : 0);
+  Sound.rain(state === 'menu' && !hearBattle() ? 0 : condParts()[1].sound === 'storm' ? 1.4 : condParts()[1].sound === 'rain' ? 1 : 0);
   render();
   requestAnimationFrame(frame);
 }

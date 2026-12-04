@@ -50,18 +50,29 @@
 
 <div id="menu" class="overlay hidden">
   <div class="panel wide">
-    <button id="tohome" class="tohome">&larr; Theatre map</button>
-    <h1>ZITADELLE</h1>
-    <div class="sub" id="menusub"></div>
-    <input id="name" maxlength="16" placeholder="Commander name" autocomplete="off" spellcheck="false">
-    <div class="menulbl">Choose a Side</div>
-    <div class="factions">
-      <button class="faction axis" data-team="axis"><canvas width="240" height="180"></canvas><span class="fname">Axis</span></button>
-      <button class="faction allies" data-team="allies"><canvas width="240" height="180"></canvas><span class="fname">Allies</span></button>
+    <div class="mdock">
+    <div class="mtitle">
+      <button id="tohome" class="tohome">&larr; Theatre map</button>
+      <h1 id="menumap"></h1>
+      <div class="sub" id="menusub"></div>
     </div>
-    <button id="deploy" class="btn">Deploy</button>
-    <div><button id="infobtn" class="btn secondary menuinfo">Nation info</button> <button id="progbtn" class="btn secondary menuinfo">Progression</button> <button id="menusettings" class="btn secondary menuinfo">Settings</button></div>
-    <div id="status"></div>
+    <div class="mfield">
+      <label class="menulbl" for="name">Commander</label>
+      <input id="name" maxlength="16" placeholder="Your name" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="mfield">
+    <div class="menulbl">Choose a side</div>
+    <div class="factions">
+      <button class="faction axis" data-team="axis"><canvas width="240" height="180"></canvas><span class="ftext"><span class="fname">Axis</span><small class="fnat"></small></span></button>
+      <button class="faction allies" data-team="allies"><canvas width="240" height="180"></canvas><span class="ftext"><span class="fname">Allies</span><small class="fnat"></small></span></button>
+    </div>
+    </div>
+    <div class="mgo">
+      <button id="deploy" class="btn">Deploy</button>
+      <div id="status"></div>
+    </div>
+    </div>
+    <div class="mlinks"><button id="infobtn" class="btn secondary menuinfo">Nation info</button> <button id="progbtn" class="btn secondary menuinfo">Progression</button> <button id="menusettings" class="btn secondary menuinfo">Settings</button></div>
   </div>
 </div>
 
@@ -185,8 +196,6 @@
   </div>
 </div>
 <div id="infotip" class="infotip hidden"></div>
-<!-- deploy picker: hold the mouse on a vehicle to see its armour -->
-<div id="armortip" class="armortip hidden"><div class="atname"></div><canvas width="440" height="360"></canvas><div class="atgun"></div></div>
 
 <!-- main gun ammo, bottom centre: a display, switched with 1 / 2 -->
 <div id="ammobar" class="ammobar hidden">
@@ -209,6 +218,7 @@
 <script src="water.js"></script>
 <script src="forest.js"></script>
 <script src="shared.js"></script>
+<script src="traits.js"></script>
 <script src="fronts.js"></script>
 <script src="europe.js"></script>
 <script src="techtree.js"></script>
