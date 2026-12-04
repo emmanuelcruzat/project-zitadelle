@@ -159,9 +159,10 @@ const VEHICLES = {
     kph: 34, hp: 1.5, traverse: 3, hullTraverse: 18, fov: 1, ram: 1, steer: 'neutral',
     gun: { reload: 2.6, dmg: 3.7, spd: 1.75, pen: 2.6, spread: 0.03, range: 1.75, recoil: 3, splash: 1.4 },
   },
-  sturmtiger: { // (switched off)
-    kph: 40, hp: 1.9, traverse: 3, hullTraverse: 24, fov: 1, ram: 1, steer: 'neutral',
-    gun: { reload: 3, dmg: 4.5, spd: 0.55, pen: 3.4, spread: 0.03, range: 1.3, recoil: 2, splash: 2.6 },
+  sturmtiger: { // 380mm StuM RM 61 L/5.4 rocket mortar, on a Tiger I hull (14 rounds, crane-loaded)
+    armor: [150, 80, 80],   slope: 45, pen: 160, ammo: 14, apcr: 0, logi: 420, cal: 380,
+    kph: 40, hp: 1.9, traverse: 3, hullTraverse: 22, fov: 1, ram: 1.4, steer: 'neutral',
+    gun: { reload: 11, dmg: 7, spd: 0.55, pen: 3.4, spread: 0.03, range: 1.15, recoil: 3.5, splash: 2.6 },
   },
   kugelblitz: { // (switched off)
     kph: 38, hp: 1, traverse: 40, hullTraverse: 30, fov: 1, ram: 1,

@@ -216,14 +216,17 @@ function def(id, o) {
     caseX: 0, caseW: 1.2, size: 1,
     guns: [G({})], tier: 0, desc: '',
   }, o, s.vehicle);
-  // every barrel of a gun shares its stats; shell guns also get their calibre (sound, overmatch). A vehicle can
+  // every barrel of a gun shares its stats; main guns also get their calibre (sound, overmatch). A main gun is a
+  // shell gun, or a single heavy rocket tube with a calibre in armor.js (the Sturmtiger's 380mm mortar): it gets
+  // armour penetration, the ammo panel and a loading sound. Rocket racks without a calibre aren't. A vehicle can
   // carry a second main gun: its barrels are in group 1 (grp: 1, fired with the main gun's left button) and take
   // gun2's stats from armor.js. A barrel with mount: 'hull' sits in a hull sponson at x (forward) / off (right),
   // in tank radii, and traverses arc radians either side of straight ahead on its own; the rest ride the turret.
   for (const g of c.guns) {
     const two = g.grp === 1 && s.gun2;
     Object.assign(g, two ? s.gun2 : s.gun);
-    if (g.kind === 'shell') g.mm = two ? s.gun2.cal : s.cal || g.mm;
+    g.main = g.kind === 'shell' || (g.kind === 'rocket' && !two && !!s.cal);
+    if (g.main) g.mm = two ? s.gun2.cal : s.cal || g.mm;
   }
   c.hullGun = c.guns.find(g => g.mount === 'hull') || null;         // the sponson gun, if any (one per vehicle)
   c.grp2 = c.guns.findIndex(g => g.grp === 1);                       // first barrel of the second gun, or -1
@@ -286,7 +289,7 @@ def('jagdtiger', { name: 'Jagdtiger', tier: 3, style: 'casemate', hull: [2.7, 1.
   desc: '128mm. Nothing survives a clean hit.' });
 def('sturmtiger', { name: 'Sturmtiger', tier: 3, style: 'casemate', hull: [2.3, 1.85], size: 1.15, caseX: 0.05, caseW: 1.5,
   guns: [G({ len: 0.85, w: 0.62, size: 1.3, kind: 'rocket' })],
-  desc: '380mm rocket mortar. Flattens everything.' });
+  desc: '380mm rocket mortar on a Tiger hull. One slow, enormous round: flattens whatever it lands on.' });
 def('kugelblitz', { name: 'Kugelblitz', tier: 3, hull: [2.15, 1.6], turretShape: 'ball', turret: 0.58,
   guns: twin(0.09, { len: 1.75, w: 0.14, kind: 'mg' }),
   desc: 'Twin 30mm cannons in a ball turret.' });
@@ -690,7 +693,7 @@ const CAT = {
   tiger: 2, tiger2: 2, kv1s: 2, kv85: 2, is2: 2,
   stug: 3, hetzer: 3, jgpz4: 3, su76: 3, su85: 3,
   ferdinand: 4, jagdpanther: 4, su100: 4,
-  jagdtiger: 6, brummbaer: 6, su122: 6, su152: 6, isu152: 6,
+  jagdtiger: 6, brummbaer: 6, su122: 6, su152: 6, isu152: 6, sturmtiger: 6,
   l640: 0, m3stuart: 0, tetrarch: 0, valentine: 0,
   m1340: 1, m4sherman: 1, m3lee: 1, grant: 1, cromwell: 1,
   p2640: 2, m26: 2, churchill: 2, matilda2: 2,
@@ -699,15 +702,15 @@ const CAT = {
   nashorn: 3, m1139: 0, m1441: 1, m1542: 1, sem4732: 3, sem7534: 3, sem10525: 6, sem9053: 4, m5stuart: 0, m24: 0, m4a1_76: 1, m4a3e8: 1, m18: 3, m36: 4, m4a3e2: 2, t28gmc: 6, crusader3: 1, firefly: 1, comet: 1, archer: 3, tortoise: 6,
 };
 for (const id of CLASS_IDS) CLASSES[id].cat = CAT[id] !== undefined ? CAT[id] : -1;
-// For now only gun vehicles are in play: anything whose main armament is all MGs / autocannon or rockets
-// (flak, halftracks, rocket launchers, Sturmtiger) is switched off. Flip this to bring them back.
+// For now only main-gun vehicles are in play: anything whose main armament is all MGs / autocannon or rocket
+// racks (flak, halftracks, rocket launchers) is switched off. Flip this to bring them back.
 const GUNS_ONLY = true;
 // vehicles kept out of play for now, whatever their armament (take one out of the list to bring it back; put
 // it back in the research tree, techtree.js, too)
-const SWITCHED_OFF = ['wirbelwind', 'ostwind'];
+const SWITCHED_OFF = ['wirbelwind', 'ostwind', 'sturmtiger'];
 for (const id of CLASS_IDS) {
   const c = CLASSES[id];
-  c.enabled = FACTIONS[c.faction].playable && (!GUNS_ONLY || c.support || c.guns.some(g => g.kind === 'shell')) && c.cat >= 0 && !SWITCHED_OFF.includes(id);
+  c.enabled = FACTIONS[c.faction].playable && (!GUNS_ONLY || c.support || c.guns.some(g => g.main)) && c.cat >= 0 && !SWITCHED_OFF.includes(id);
 }
 // may team field vehicle id when deploying at sp? And the one to fall back on there.
 const classOk = (id, team, sp) => !!CLASSES[id] && CLASSES[id].enabled && nationsAt(team, sp).includes(CLASSES[id].faction);
