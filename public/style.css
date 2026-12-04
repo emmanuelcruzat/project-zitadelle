@@ -252,6 +252,12 @@ body.board-open #menu, body.board-open .deathcard, body.board-open .deploypanel,
 
 /* the end-of-battle screen covers everything: hide the deploy-screen panels behind it */
 body.end-open .deathcard, body.end-open .deploypanel, body.end-open .mapbar { visibility: hidden; }
+/* the debrief after the victory / defeat banner: a Main menu button centred in the bottom letterbox, and a cursor */
+.endmenu { display: none; position: fixed; left: 50%; bottom: 5vh; transform: translate(-50%, 50%); z-index: 20;
+  font-size: 20px; padding: 10px 48px; box-shadow: 0 0 0 1px #000, 0 6px 18px rgba(0,0,0,.6); }
+body.debrief .endmenu { display: block; animation: endmenuin .4s ease-out; }
+@keyframes endmenuin { from { opacity: 0; transform: translate(-50%, 90%); } to { opacity: 1; transform: translate(-50%, 50%); } }
+body.debrief canvas#game { cursor: default; }
 
 .infosoon { margin-left: 14px; vertical-align: middle; font-family: 'Oswald', Impact, sans-serif; font-size: 12px; letter-spacing: 2px;
   text-transform: uppercase; color: #d9b46b; border: 1px solid #7a6a3a; padding: 2px 8px; }

@@ -11,6 +11,7 @@
     "elbe": "node -e \"process.env.ZITADELLE_MAP='elbe';require('./server/server.js')\"",
     "kleinburg": "node -e \"process.env.ZITADELLE_MAP='kleinburg';require('./server/server.js')\"",
     "loweraustria": "node -e \"process.env.ZITADELLE_MAP='loweraustria';require('./server/server.js')\"",
+    "storm": "node -e \"process.env.ZITADELLE_TIME='day';process.env.ZITADELLE_WEATHER='storm';require('./server/server.js')\"",
     "range": "node -e \"process.env.ZITADELLE_MAP='range';require('./server/server.js')\""
   },
   "engines": {

@@ -826,7 +826,7 @@ const Sound = (() => {
   let rainNode = null;
   // Truck horns, sustained: horn(id, h, v, pan) keeps that truck's horn sounding at loudness v (0 = let go), where
   // h is its nation's entry in support.js HORNS. Called every frame for each truck that's honking.
-  const horns = new Map(), HORN_LEVEL = 0.037;   // its loudness up close: well under a gun, about the engine's
+  const horns = new Map(), HORN_LEVEL = 0.055;   // its loudness up close: well under a gun, a little over the engine
   api.horn = (id, h, v, pan = 0) => {
     if (!ac) return;
     let n = horns.get(id);
@@ -1604,7 +1604,7 @@ function drawMedal(c, id, k, x, y, s) {
 }
 const ribbonOrder = (a, b) => (AW.RIBBONS[a].order || 0) - (AW.RIBBONS[b].order || 0);
 // in battle: every ribbon earned so far, in a grid at the top right (RIBBON_COLS across, in ribbon order), each
-// with its count; the newest flashes and its name shows to the left of it for a moment
+// with its count, straight on the battlefield (no panel behind); the newest flashes and its name shows to the left of it for a moment
 const RIBBON_COLS = 3;
 function drawRibbons() {
   const ids = Object.keys(ribbonHud.n).sort(ribbonOrder);
@@ -1612,8 +1612,6 @@ function drawRibbons() {
   const w = 46, h = 15, cellW = w + 34, cellH = 24, pad = 8;
   const cols = Math.min(RIBBON_COLS, ids.length), rows = Math.ceil(ids.length / RIBBON_COLS);
   const pw = cols * cellW + pad * 2 - 6, ph = rows * cellH + pad * 2 - 6, px = W - 16 - pw, py = 16;
-  ctx.fillStyle = 'rgba(14,14,10,0.45)'; rrect(ctx, px, py, pw, ph, 4); ctx.fill();
-  ctx.strokeStyle = 'rgba(231,220,177,0.15)'; ctx.lineWidth = 1; rrect(ctx, px + 0.5, py + 0.5, pw - 1, ph - 1, 4); ctx.stroke();
   let newest = ids[0];
   for (const id of ids) if (ribbonHud.t[id] > ribbonHud.t[newest]) newest = id;
   ids.forEach((id, i) => {
@@ -1635,7 +1633,7 @@ function drawRibbons() {
   });
   ribbonPanelBottom = py + ph;
 }
-// a medal earned mid-battle: a card slides in at the right, then away
+// a medal earned mid-battle: slides in at the right (no backing card, like the ribbons above it), then away
 function drawMedalCard() {
   while (medalCards.length && now - medalCards[0].t > MEDAL_CARD) medalCards.shift();
   const q = medalCards[0];
@@ -1645,10 +1643,6 @@ function drawMedalCard() {
   const inn = ease(a / 0.4), out = clamp((MEDAL_CARD - a) / 0.5, 0, 1);
   const w = 300, h = 76, x = W - w - 16 + (1 - inn) * 60, y = ribbonPanelBottom + 12;
   ctx.save(); ctx.globalAlpha = inn * out;
-  ctx.fillStyle = 'rgba(20,19,14,0.9)'; rrect(ctx, x, y, w, h, 4); ctx.fill();
-  const [base] = medalMetal(q.id, q.k);
-  ctx.strokeStyle = base; ctx.globalAlpha = inn * out * 0.6; ctx.lineWidth = 1; rrect(ctx, x + 0.5, y + 0.5, w - 1, h - 1, 4); ctx.stroke();
-  ctx.globalAlpha = inn * out;
   const pop = 1 + 0.2 * Math.max(0, 1 - Math.abs(a - 0.35) / 0.2);
   drawMedal(ctx, q.id, q.k, x + 36, y + 8, 15 * pop);
   hudText('MEDAL EARNED', x + 68, y + 17, 11, '#d9b46b', 'left', 600);
@@ -1656,14 +1650,14 @@ function drawMedalCard() {
   hudText(AW.medalDesc(q.id, q.k), x + 68, y + 58, 11, '#a99f78', 'left', 400);
   ctx.restore();
 }
-// end screen: the battle's ribbons (with counts) and medals, centred on cx from y down; returns the bottom
-function drawBattleAwards(cx, y, alpha) {
+// end screen: the battle's ribbons (with counts) and medals, centred on cx from y down, inside width; returns the bottom
+function drawBattleAwards(cx, y, alpha, width = W * 0.85) {
   const s = battleSummary; if (!s) return y;
   const rb = Object.keys(s.rb || {}).filter(id => AW.RIBBONS[id]).sort(ribbonOrder);
   const md = (s.md || []).filter(([id]) => AW.MEDALS[id]);
   ctx.save(); ctx.globalAlpha = alpha;
   if (rb.length) {
-    const w = 40, h = 13, gap = 26, per = Math.max(1, Math.floor((W * 0.8 + gap) / (w + gap))), rows = Math.ceil(rb.length / per);
+    const w = 40, h = 13, gap = 26, per = Math.max(1, Math.floor((width + gap) / (w + gap))), rows = Math.ceil(rb.length / per);
     for (let r = 0; r < rows; r++) {
       const row = rb.slice(r * per, (r + 1) * per), total = row.length * w + (row.length - 1) * gap;
       row.forEach((id, i) => {
@@ -1675,7 +1669,7 @@ function drawBattleAwards(cx, y, alpha) {
     y += rows * 26 + 8;
   }
   if (md.length) {
-    const ms = 13, cw = 92, per = Math.max(1, Math.floor(W * 0.85 / cw)), shown = md.slice(0, per * 2);
+    const ms = 13, cw = 92, per = Math.max(1, Math.floor(width / cw)), shown = md.slice(0, per * 2);
     for (let r = 0; r * per < shown.length; r++) {
       const row = shown.slice(r * per, (r + 1) * per);
       row.forEach(([id, k], i) => {
@@ -2005,73 +1999,171 @@ const END_WORDS = {
   gb: { win: 'VICTORY', lose: 'DEFEAT' },
 };
 let endScreen = null;   // { w: winning side, t: when it started }
+let endSummary = null;  // both sides' battle from the server's 're' event (see teamSummary in server/game.js)
+// The end screen has two stages: the banner (SIEG / ПОБЕДА...) alone for END_BANNER seconds, then it shrinks to
+// the top over END_MOVE seconds and the debrief comes up under it: your battle (stats, ribbons, medals) beside
+// both sides' (totals and best crews), with a Main menu button in the bottom letterbox and the next battle's countdown.
+const END_BANNER = 4.5, END_MOVE = 0.8;
+const easeOut = x => 1 - Math.pow(1 - clamp(x, 0, 1), 3);
+// 0 while the banner has the screen, 1 once the debrief is fully up
+const endStage = () => (endScreen ? easeOut((now - endScreen.t - END_BANNER) / END_MOVE) : 0);
+// both sides' battle when the server's summary is missing (joined during the break): what the scoreboard knows
+function boardSummary() {
+  if (!board) return null;
+  const out = {};
+  for (const tm of ['axis', 'allies']) {
+    const l = board.filter(r => TEAM_IDS[r[1]] === tm), sum = f => l.reduce((n, r) => n + r[f], 0);
+    out[tm] = { score: sum(3), kills: sum(4), losses: sum(5), crews: l.length,
+      top: l.slice().sort((p, q) => q[3] - p[3]).slice(0, 5).map(r => [r[2], r[9], r[6], r[3], r[4], r[5], 1, r[0]]) };
+  }
+  return out;
+}
+function endPanel(x, y, w, h, title) {
+  ctx.fillStyle = 'rgba(18,17,12,0.9)'; ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = 'rgba(93,86,57,0.9)'; ctx.lineWidth = 1.5; ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+  hudText(title, x + 16, y + 20, 14, '#d9b46b', 'left', 600);
+  ctx.fillStyle = 'rgba(217,180,107,0.3)'; ctx.fillRect(x + 16, y + 36, w - 32, 1);
+}
+// your battle: who you are, your numbers, your ribbons and medals
+function drawYourBattle(x, y, w, h, side) {
+  endPanel(x, y, w, h, 'Your battle');
+  const st = (battleSummary && battleSummary.st) || you || {}, nat = myNation(side), rank = st.rank || 0;
+  const rk = RANKS[nat] && RANKS[nat][rank];
+  drawInsignia(ctx, nat, rank, x + 34, y + 66, 22);
+  hudText(playerName, x + 58, y + 60, 20, '#f2ead0', 'left', 600);
+  if (rk) hudText(rk[1], x + 58, y + 81, 12, '#a99f78', 'left', 400);
+  const cell = (cells, cy, big) => cells.forEach(([k, v], i) => {
+    const sx = x + w * (i + 0.5) / cells.length;
+    hudText(v, sx, cy, big ? 30 : 19, big ? '#f2ead0' : '#e2d9b8');
+    hudText(k, sx, cy + (big ? 26 : 19), big ? 11 : 10, '#8d8668', 'center', 400);
+  });
+  const kd = (st.kills || 0) / Math.max(1, st.deaths || 0);
+  cell([['SCORE', fmt(st.score || 0)], ['KILLS', String(st.kills || 0)], ['DEATHS', String(st.deaths || 0)]], y + 124, true);
+  cell([['K/D', kd.toFixed(kd >= 10 ? 0 : 1)], ['BEST STREAK', String(st.streak || 0)], ['HEAVIES', String(st.heavy || 0)], ['COMPONENTS', String(st.parts || 0)]], y + 186, false);
+  ctx.fillStyle = 'rgba(217,180,107,0.3)'; ctx.fillRect(x + 16, y + 226, w - 32, 1);
+  hudText('RIBBONS AND MEDALS', x + 16, y + 244, 12, '#d9b46b', 'left', 600);
+  const hasAwards = battleSummary && (Object.keys(battleSummary.rb || {}).length || (battleSummary.md || []).length);
+  if (hasAwards) drawBattleAwards(x + w / 2, y + 270, ctx.globalAlpha, w - 40);
+  else hudText('None this battle', x + w / 2, y + 290, 12, '#8d8668', 'center', 400);
+}
+// both sides: totals compared row by row, then each side's best crews
+function drawSidesBattle(x, y, w, h, wt) {
+  endPanel(x, y, w, h, 'The battle');
+  const ts = endSummary || boardSummary();
+  if (!ts) { hudText('No battle report', x + w / 2, y + h / 2, 13, '#8d8668', 'center', 400); return; }
+  const cx = x + w / 2, colX = { axis: x + w * 0.2, allies: x + w * 0.8 };
+  for (const tm of ['axis', 'allies']) {
+    // the side's own emblem (the Allies' shield, not their lead nation's star), as on the banner
+    ctx.save(); ctx.translate(colX[tm], y + 64); drawFactionMark(ctx, tm, 13); ctx.restore();
+    hudText(TEAMS[tm].name.toUpperCase(), colX[tm], y + 92, 16, TEAMS[tm].mini);
+    hudText(tm === wt ? 'VICTORIOUS' : 'DEFEATED', colX[tm], y + 110, 10, tm === wt ? '#f6e27a' : '#8d8668', 'center', 600);
+  }
+  hudText('vs', cx, y + 78, 13, '#8d8668', 'center', 400);
+  const rows = [['Score', 'score', fmt], ['Enemies destroyed', 'kills'], ['Vehicles lost', 'losses', null, true],
+    ['Objectives captured', 'caps'], ['Objectives neutralized', 'neut'], ['Components destroyed', 'parts'],
+    ['Guns emplaced', 'guns'], ['Vehicles deployed', 'used'], ['Reserves left', 'left']]
+    .filter(([, k]) => ts.axis[k] !== undefined && ts.allies[k] !== undefined && !(k === 'guns' && !ts.axis[k] && !ts.allies[k]));
+  let ry = y + 140;
+  rows.forEach(([label, k, f, lowWins], i) => {
+    if (i % 2) { ctx.fillStyle = 'rgba(255,255,255,0.035)'; ctx.fillRect(x + 12, ry - 11, w - 24, 22); }
+    const a = ts.axis[k], b = ts.allies[k], lead = a === b ? null : (a > b) !== !!lowWins ? 'axis' : 'allies';
+    hudText(label, cx, ry, 12, '#a99f78', 'center', 400);
+    for (const tm of ['axis', 'allies']) hudText((f || String)(ts[tm][k]), colX[tm], ry, 16, lead === tm ? '#f6ecd0' : '#a8a084', 'center', lead === tm ? 600 : 400);
+    ry += 22;
+  });
+  ry += 12;
+  ctx.fillStyle = 'rgba(217,180,107,0.3)'; ctx.fillRect(x + 16, ry, w - 32, 1);
+  hudText('BEST CREWS', x + 16, ry + 18, 12, '#d9b46b', 'left', 600);
+  ry += 42;
+  for (const tm of ['axis', 'allies']) {
+    const x0 = tm === 'axis' ? x + 16 : cx + 8, x1 = tm === 'axis' ? cx - 8 : x + w - 16;
+    (ts[tm].top || []).forEach((r, i) => {
+      const yy = ry + i * 22, mine = you && r[7] === you.id;
+      if (mine) { ctx.fillStyle = 'rgba(231,220,177,0.14)'; ctx.fillRect(x0 - 4, yy - 11, x1 - x0 + 8, 22); }
+      hudText(String(i + 1), x0 + 6, yy, 11, '#8d8668', 'center', 400);
+      drawInsignia(ctx, Z.FACTIONS[r[1]] ? r[1] : leadNation(tm), r[2], x0 + 26, yy, 14);
+      ctx.save(); ctx.beginPath(); ctx.rect(x0 + 38, yy - 11, x1 - x0 - 120, 22); ctx.clip();
+      hudText(r[0], x0 + 42, yy, 13, mine ? '#fff6c8' : '#e8e0c0', 'left', mine ? 600 : 400);
+      ctx.restore();
+      hudText(`${r[4]}/${r[5]}`, x1 - 58, yy, 11, '#8d8668', 'right', 400);
+      hudText(fmt(r[3]), x1, yy, 13, '#e8e0c0', 'right', 400);
+    });
+  }
+}
 function drawEndScreen(myTeam) {
   const [w, secs] = phase, wt = OWNER[w];
   if (!wt) return;
-  // joined during the break: show it already settled, no entrance animation
-  if (!endScreen || endScreen.w !== wt) endScreen = { w: wt, t: now - 5 };
-  const a = now - endScreen.t, ease = x => 1 - Math.pow(1 - clamp(x, 0, 1), 3);
+  // joined during the break: show it already settled, straight to the debrief
+  if (!endScreen || endScreen.w !== wt) endScreen = { w: wt, t: now - END_BANNER - END_MOVE - 2 };
+  const a = now - endScreen.t, ease = easeOut, k = endStage();
   const won = myTeam ? wt === myTeam : true, side = myTeam || wt;
   const accent = won ? '#f6e27a' : '#e0573f';
-  const cx = W / 2, cy = H * (battleSummary && you ? 0.34 : 0.42);   // higher when there are ribbons and medals to show
+  const m = Math.min(W, H), fs = Math.min(W * 0.11, 120), es0 = m * 0.06;
+  const bar = H * 0.1 * ease(a / 0.5);
+  // the banner settles at the screen's centre, then shrinks into the debrief's header
+  const sB = 1 - 0.58 * k, cyA = H * 0.42, cyB = bar + 10 + sB * (m * 0.16 + es0), cx = W / 2, cy = cyA + (cyB - cyA) * k;
   ctx.save();
-  // dim with a tinted vignette, letterbox bars
+  // dim with a tinted vignette (darker once the debrief is up), letterbox bars
   const dim = ease(a / 0.6);
-  ctx.fillStyle = `rgba(0,0,0,${0.5 * dim})`; ctx.fillRect(0, 0, W, H);
-  const vg = ctx.createRadialGradient(cx, cy, Math.min(W, H) * 0.15, cx, cy, Math.max(W, H) * 0.75);
+  ctx.fillStyle = `rgba(0,0,0,${(0.5 + 0.25 * k) * dim})`; ctx.fillRect(0, 0, W, H);
+  const vg = ctx.createRadialGradient(cx, cyA, m * 0.15, cx, cyA, Math.max(W, H) * 0.75);
   vg.addColorStop(0, won ? 'rgba(246,226,122,0.10)' : 'rgba(224,87,63,0.10)'); vg.addColorStop(1, 'rgba(0,0,0,0.55)');
   ctx.globalAlpha = dim; ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1;
-  const bar = H * 0.1 * ease(a / 0.5);
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, bar); ctx.fillRect(0, H - bar, W, bar);
+  // ---- the banner, drawn about its centre and scaled down as it rises ----
+  ctx.save(); ctx.translate(cx, cy); ctx.scale(sB, sB);
   // the winner's emblem drops in with a glow
-  const ea = ease((a - 0.2) / 0.7), es = Math.min(W, H) * 0.06 * (1.5 - 0.5 * ea), ey = cy - Math.min(W, H) * 0.16;
+  const ea = ease((a - 0.2) / 0.7), es = es0 * (1.5 - 0.5 * ea), ey = -m * 0.16;
   ctx.globalAlpha = ea;
-  const g = ctx.createRadialGradient(cx, ey, 0, cx, ey, es * 3);
+  const g = ctx.createRadialGradient(0, ey, 0, 0, ey, es * 3);
   g.addColorStop(0, won ? 'rgba(255,236,170,0.4)' : 'rgba(255,120,90,0.3)'); g.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, ey, es * 3, 0, TAU); ctx.fill();
-  ctx.save(); ctx.translate(cx, ey); drawFactionMark(ctx, wt, es); ctx.restore();
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, ey, es * 3, 0, TAU); ctx.fill();
+  ctx.save(); ctx.translate(0, ey); drawFactionMark(ctx, wt, es); ctx.restore();
   // title in your side's language, settling in from wide letter spacing
-  const ta = ease((a - 0.45) / 0.6), fs = Math.min(W * 0.11, 120);
+  const ta = ease((a - 0.45) / 0.6);
   const word = ((SET.bannerLang === 'english' ? null : END_WORDS[myNation(side)]) || END_WORDS.us)[won ? 'win' : 'lose'];
   ctx.globalAlpha = ta;
   ctx.font = `600 ${fs}px Oswald, Impact, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   if ('letterSpacing' in ctx) ctx.letterSpacing = `${(1 - ta) * 30 + 6}px`;
   ctx.lineJoin = 'round'; ctx.lineWidth = fs * 0.1; ctx.strokeStyle = 'rgba(0,0,0,0.85)';
-  ctx.strokeText(word, cx, cy + fs * 0.25);
-  ctx.fillStyle = accent; ctx.fillText(word, cx, cy + fs * 0.25);
+  ctx.strokeText(word, 0, fs * 0.25);
+  ctx.fillStyle = accent; ctx.fillText(word, 0, fs * 0.25);
   if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
   // English, then a rule that wipes out from the centre
   const english = !myTeam ? `${TEAMS[wt].name.toUpperCase()} VICTORIOUS` : won ? 'VICTORY' : 'DEFEAT';
-  ctx.globalAlpha = ease((a - 0.8) / 0.5);
-  if (english !== word) hudText(english, cx, cy + fs * 0.85, Math.max(14, fs * 0.17), '#e8e0c0', 'center', 400);
+  ctx.globalAlpha = ease((a - 0.8) / 0.5) * (1 - k);   // too small to read once the banner has shrunk
+  if (english !== word) hudText(english, 0, fs * 0.85, Math.max(14, fs * 0.17), '#e8e0c0', 'center', 400);
   const lw = Math.min(W * 0.55, 620) * ease((a - 0.9) / 0.6);
-  ctx.globalAlpha = 1; ctx.fillStyle = accent; ctx.fillRect(cx - lw / 2, cy + fs * 1.08, lw, 2);
-  // how it was won, and your battle
-  const by = cy + fs * 1.08 + 28;
+  ctx.globalAlpha = 1; ctx.fillStyle = accent; ctx.fillRect(-lw / 2, fs * 1.08, lw, 2);
+  ctx.restore();
+  // how it was won: under the banner's rule, at full size whatever the banner's scale
+  const by = cy + sB * fs * 1.08 + 24 - 6 * k;
   ctx.globalAlpha = ease((a - 1.2) / 0.5);
   hudText(phase[2] === 3 ? `${TEAMS[enemyOfSide(wt)].name} has run out of tickets`
     : phase[2] === 4 ? `Time — ${TEAMS[wt].name} has more tickets left`
     : phase[2] === 2 ? `Sudden death — ${TEAMS[wt].name} retakes the last objective`
     : phase[2] === 1 ? `Time runs out — ${TEAMS[wt].name} holds the line`
     : wt === ATTACKER ? `${TEAMS[wt].name} ${MAP.attackerWins || 'takes every objective'}` : `${TEAMS[wt].name} holds the line`,
-    cx, by, 17, '#d9cf9f', 'center', 400);
-  if (you) {
-    ctx.globalAlpha = ease((a - 1.5) / 0.5);
-    const stats = [['SCORE', fmt(you.score || 0)], ['KILLS', String(you.kills || 0)], ['DEATHS', String(you.deaths || 0)]];
-    stats.forEach(([k, v], i) => {
-      const sx = cx + (i - 1) * 120;
-      hudText(v, sx, by + 44, 26, '#f2ead0');
-      hudText(k, sx, by + 68, 11, '#8d8668', 'center', 400);
-    });
-    // this battle's ribbons and medals
-    drawBattleAwards(cx, by + 96, ease((a - 1.9) / 0.6));
+    cx, by, 17 - 2 * k, '#d9cf9f', 'center', 400);
+  // ---- the debrief: your battle and both sides', laid out at a base size and scaled to the room there is ----
+  if (k > 0) {
+    const mineToo = !!you, Wb = mineToo ? 1080 : 660, Hb = 520, gap = 20, yourW = 400;
+    const top = by + 22, bottom = H - bar - 40;
+    const ks = clamp(Math.min((W - 40) / Wb, (bottom - top) / Hb), 0.5, 1.35);
+    const x0 = (W - Wb * ks) / 2;
+    ctx.save(); ctx.translate(x0, top + (1 - k) * 30); ctx.scale(ks, ks);
+    ctx.globalAlpha = k;
+    if (mineToo) drawYourBattle(0, 0, yourW, Hb, side);
+    ctx.globalAlpha = easeOut((now - endScreen.t - END_BANNER - 0.2) / END_MOVE);
+    drawSidesBattle(mineToo ? yourW + gap : 0, 0, mineToo ? Wb - yourW - gap : Wb, Hb, wt);
+    ctx.restore();
   }
-  // countdown to the next battle: a draining bar above the bottom letterbox
+  // countdown to the next battle: a draining bar above the bottom letterbox (the Main menu button sits in it)
   ctx.globalAlpha = ease((a - 0.6) / 0.5);
-  const total = Z.ROUND_END || 30, f = clamp(secs / total, 0, 1), cw = Math.min(W * 0.4, 420), cy2 = H - bar - 30;
+  const total = Z.ROUND_END || 30, f = clamp(secs / total, 0, 1), cw = Math.min(W * 0.4, 420), cy2 = H - bar - 14;
   ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(cx - cw / 2, cy2, cw, 3);
   ctx.fillStyle = accent; ctx.fillRect(cx - cw / 2, cy2, cw * f, 3);
-  hudText(`Next battle${phase[3] ? ': ' + phase[3] : ''} in ${secs}s  ·  T — switch sides`, cx, cy2 - 14, 13, '#b9b195', 'center', 400);
+  hudText(`Next battle${phase[3] ? ': ' + phase[3] : ''} in ${secs}s  ·  stay to fight on  ·  T — switch sides`, cx, cy2 - 13, 13, '#b9b195', 'center', 400);
   ctx.restore();
 }
 // coalition shields pre-rendered once (drawCoalitionBadge clears the canvas it's given)
@@ -2338,11 +2430,12 @@ function handleEvent(e) {
     }
     case 're':
       endScreen = { w: e.w, t: now };
+      endSummary = e.ts || null;
       // the winning side's victory song if one has been supplied, otherwise a short fanfare
       if (!Music.play('victory', e.w) && you) Sound.tone(e.w === you.team ? [392, 523, 659, 784] : [392, 330, 262, 196], 0.22, 0.09);
       break;
     case 'rn':
-      resetBattleAwards();
+      resetBattleAwards(); endSummary = null;
       battleIntro(you ? you.team : playerTeam);
       if (!(you && Music.play('intro', you.team))) Music.fadeOut();
       break;
@@ -4108,11 +4201,11 @@ function drawHUD() {
         else ctx.fillRect(cx + (sw / 2 - 2) * mine, sy + 14, -(sw / 2 - 2) * mine, 6);
         ctx.fillStyle = '#fff'; ctx.fillRect(cx - 1, sy + 11, 2, 12);
         // who's in the circle: your side at the right end of the bar (the way your progress grows), the enemy at the left
-        // (+n): how much of that count support trucks add (each counts as 2)
+        // the number of vehicles, then (+n): the extra strength of the ones that count double (light tanks, support trucks)
         const enemy = you.team === 'axis' ? 'allies' : 'axis', cnt = t => (t === 'axis' ? cps[i][4] : cps[i][5]) || 0;
         const svOf = t => (t === 'axis' ? cps[i][8] : cps[i][9]) || 0;
         [[you.team, cx + sw / 2 + 16, 'left'], [enemy, cx - sw / 2 - 16, 'right']].forEach(([t, ex, al]) => {
-          const n = cnt(t), sv = svOf(t), nx = ex + (al === 'left' ? 14 : -14);
+          const sv = svOf(t), n = Math.max(0, cnt(t) - sv), nx = ex + (al === 'left' ? 14 : -14);
           ctx.globalAlpha = n ? 1 : 0.45;
           ctx.save(); ctx.translate(ex, sy + 17); drawFactionMark(ctx, t, 8); ctx.restore();
           if (sv && al === 'left') {
@@ -5348,6 +5441,8 @@ function updateUI(dt) {
   updateAmmoBar();
   updateChat();
   document.body.classList.toggle('end-open', !!phase);   // hides the deploy-screen panels behind the end screen
+  // the debrief's Main menu button (and a visible cursor), while you're in the battle rather than on the menu
+  document.body.classList.toggle('debrief', !!phase && state !== 'menu' && endStage() > 0.5);
   if (state === 'dead') {
     if (dmap.open) updateDeployMap(dt);
     refreshPicker(ui.deathPicker);
@@ -5812,6 +5907,12 @@ document.getElementById('escleave').addEventListener('click', () => {
   closeEscMenu();
   if (you) { send({ t: 'leave' }); you = null; }
   backToMenu();
+});
+// the debrief's Main menu: out of the battle and all the way back to the theatre map of Europe
+document.getElementById('endmenu').addEventListener('click', () => {
+  if (you) { send({ t: 'leave' }); you = null; }
+  backToMenu();
+  showHome();
 });
 document.getElementById('tomenu').addEventListener('click', () => {
   if (you) { send({ t: 'leave' }); you = null; }
