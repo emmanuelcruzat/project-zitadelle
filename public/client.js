@@ -3640,8 +3640,8 @@ function render() {
   if (mapA > 0) drawDeployMap(mapA);
   if (state === 'dead' && dmap.open && dmap.stage === 'pick') drawDeployButton();
   if (view2.sight && state === 'play') drawSightOverlay();
-  // choosing a side: just the battle behind the menu, no HUD at all
-  if (!ui.menu.classList.contains('hidden')) return;
+  // choosing a side: just the battle behind the menu, and the front line on the right
+  if (!ui.menu.classList.contains('hidden')) { if (connected && !Z.RANGE) drawFrontLine(); return; }
   // between battles the end screen replaces the whole HUD (minimap, feed, crosshair...), like the intro does
   if (phase) drawEndScreen(you ? you.team : null);
   else { endScreen = null; drawHUD(); }
@@ -4726,6 +4726,49 @@ function drawDeployMap(a) {
     hudText(`${TEAMS[playerTeam].name} · click a highlighted point`, W / 2, 128, 13, '#b9b195', 'center', 400);
   }
   ctx.restore();
+}
+// the choose-a-side screen's front line, on the right: every point where it is on the map, joined along the
+// routes, coloured by who holds it (a red ring: being fought over), with a legend under it. No card behind it.
+function drawFrontLine() {
+  const S = clamp(Math.min(W * 0.24, H * 0.46), 200, 320), pad = 20, head = 0, foot = 40;
+  const x0 = W - S - pad * 2 - clamp(W * 0.03, 24, 56), y0 = H / 2 - (S + head + foot + pad * 2) / 2;
+  const bw = S + pad * 2, bh = S + head + foot + pad * 2;
+  // the points, fitted into the square (keeping the map's proportions)
+  const xs = CAP_POINTS.map(p => p.x), ys = CAP_POINTS.map(p => p.y);
+  const mx0 = Math.min(...xs), mx1 = Math.max(...xs), my0 = Math.min(...ys), my1 = Math.max(...ys);
+  const k = S * 0.86 / Math.max(mx1 - mx0, my1 - my0, 1), cx = x0 + pad + S / 2, cy = y0 + pad + head + S / 2;
+  const P = p => [cx + (p.x - (mx0 + mx1) / 2) * k, cy + (p.y - (my0 + my1) / 2) * k];
+  const owner = i => OWNER[cps[i] ? cps[i][1] : 0];
+  const off = p => p.line && isLineClosed(p.line);
+  // routes
+  ctx.lineWidth = 2;
+  CAP_POINTS.forEach((p, i) => {
+    if (!(p.next >= 0)) return;
+    const q = CAP_POINTS[p.next], [ax, ay] = P(p), [bx, by] = P(q);
+    ctx.globalAlpha = off(p) ? 0.25 : 1;
+    ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+    ctx.strokeStyle = 'rgba(240,232,200,0.7)'; ctx.lineWidth = 2; ctx.stroke();
+  });
+  ctx.globalAlpha = 1;
+  // points: objectives bigger, named
+  CAP_POINTS.forEach((p, i) => {
+    const [x, y] = P(p), goal = !p.line, r = goal ? 10 : 7;
+    ctx.globalAlpha = off(p) ? 0.3 : 1;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fillStyle = ptColor(owner(i)); ctx.fill();
+    ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.stroke();
+    if (cps[i] && cps[i][2]) { ctx.strokeStyle = `rgba(255,90,60,${0.55 + 0.45 * Math.sin(now * 8)})`; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, r + 4, 0, TAU); ctx.stroke(); }
+    hudText(p.id, x + r + 5, y, goal ? 13 : 10, goal ? '#f0e8c8' : '#b9b195', 'left', goal ? 600 : 400);
+    ctx.globalAlpha = 1;
+  });
+  // legend: each side's colour, then neutral
+  let lx = x0 + pad;
+  const ly = y0 + bh - pad - 6;
+  for (const [col, label] of [[ptColor('axis'), sideName('axis')], [ptColor('allies'), sideName('allies')], [ptColor(null), 'Neutral']]) {
+    ctx.beginPath(); ctx.arc(lx + 5, ly, 5, 0, TAU); ctx.fillStyle = col; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.stroke();
+    hudText(label.toUpperCase(), lx + 15, ly + 1, 10, '#e8e0c0', 'left', 400);
+    ctx.font = '400 10px Oswald, Impact, sans-serif';
+    lx += 15 + ctx.measureText(label.toUpperCase()).width + 16;
+  }
 }
 
 // =====================================================================
