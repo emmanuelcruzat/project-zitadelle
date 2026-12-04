@@ -447,7 +447,7 @@ function createGame(opts = {}) {
         vx: Math.cos(fa) * v0 + this.vx * 0.2, vy: Math.sin(fa) * v0 + this.vy * 0.2,
         r: Math.max(3, g.w * r * 0.5 * g.size), dmg: this.bDmg * g.dmg * DMG_MULT[g.kind] * (apcr ? APCR_DMG : 1), hp: this.bPen * g.pen,
         team: this.team, owner: this, life: 1.45 * g.range * (rocket ? 1.25 : 1), kind: g.kind,
-        pen: (g.kind === 'shell' && (g.grp ? g.penMm : apcr ? ARMOR.apcrPenOf(this.clsId) : ARMOR.penOf(this.clsId))) || (g.kind === 'mg' ? 8 : 40), cal: g.mm || (g.kind === 'mg' ? 7.9 : 20),
+        pen: (g.main && (g.grp ? g.penMm : apcr ? ARMOR.apcrPenOf(this.clsId) : ARMOR.penOf(this.clsId))) || (g.kind === 'mg' ? 8 : 40), cal: g.mm || (g.kind === 'mg' ? 7.9 : 20),
         splash: g.splash * 40 * (r / 24), accel: rocket ? spd * 2.6 : 0, maxSpd: spd * 1.15, hits: [],
       });
       this.invuln = 0;
@@ -1875,7 +1875,7 @@ function createGame(opts = {}) {
           if (lbl && b.kind !== 'mg' && b.owner && b.owner.client && !e.dummy) pev(b.owner, { e: 't', x: r1(b.x), y: r1(b.y - 10), text: lbl[0], c: lbl[1], s: 14 });
           if (res.out !== 'pen' && b.kind !== 'mg' && e.client) pev(e, { e: 't', x: r1(b.x), y: r1(b.y - 10), text: res.out === 'ric' ? 'RICOCHET' : 'NON-PENETRATION', c: '#9fd1ff', s: 14 });
           // (m: an MG round, so clients skip the clank when it glances off)
-          if (res.out !== 'ric' || b.kind === 'mg') ev({ e: 'h', x: r1(b.x), y: r1(b.y), z: res.out === 'pen' ? (hit.face === 'rear' ? 2 : 0) : 1, vx: Math.round(b.vx), vy: Math.round(b.vy), m: b.kind === 'mg' ? 1 : undefined });
+          if (res.out !== 'ric' || b.kind === 'mg') ev({ e: 'h', x: r1(b.x), y: r1(b.y), z: res.out === 'pen' ? (hit.face === 'rear' ? 2 : 0) : 1, vx: Math.round(b.vx), vy: Math.round(b.vy), m: b.kind === 'mg' ? 1 : undefined, c: Math.round(b.cal || 0) || undefined });
           if (res.out === 'ric') {
             // skip off the plate and keep going (slower, briefly)
             const c = Math.cos(e.hullA), sn = Math.sin(e.hullA);
@@ -1883,7 +1883,7 @@ function createGame(opts = {}) {
             b.vx = (b.vx - 2 * dot * nx) * 0.6; b.vy = (b.vy - 2 * dot * ny) * 0.6;
             b.a = Math.atan2(b.vy, b.vx); b.accel = 0;
             b.x += nx * 2; b.y += ny * 2; b.life = Math.min(b.life, 0.35);
-            if (b.kind !== 'mg') ev({ e: 'h', x: r1(b.x), y: r1(b.y), z: 4, vx: Math.round(b.vx), vy: Math.round(b.vy) });
+            if (b.kind !== 'mg') ev({ e: 'h', x: r1(b.x), y: r1(b.y), z: 4, vx: Math.round(b.vx), vy: Math.round(b.vy), c: Math.round(b.cal || 0) || undefined });
             break;
           }
           if (b.splash) explode(b.x, b.y, b.splash, b.dmg * 0.6, b.team, b.owner);

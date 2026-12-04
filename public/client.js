@@ -590,17 +590,19 @@ const Sound = (() => {
     // How much the big-gun traits below come through: none for small guns, fully from about 120mm
     const heavy = clamp((mm - 60) / 60, 0, 1);
     const smear = [1, 2.6, 5.5][band];
-    const td = (0.00022 + mm * 0.000046) * smear * (lv ? 1.35 : 1);               // blast positive phase (s)
+    const td = (0.0002 + mm * 0.00006) * smear * (lv ? 1.35 : 1);               // blast positive phase (s)
     const mgT = p.mg ? MG_TONE[p.type] || { gas: 1, bright: 1, body: [420, 1800], mix: 0.45 } : null;
     const tauGas = (0.022 + mm * 0.00105) * (lv ? 1.6 + 0.9 * heavy : xv ? 0.65 : hv ? 0.85 : 1) * (p.brake ? 0.8 : 1) * sigT * (mgT ? mgT.gas : 1);
-    const tauLow = (0.035 + mm * 0.0013) * (lv ? 1.4 : 1) * [1, 1.3, 1.7][band];
-    const gasHi = Math.min([16000, 2600, 900][band], ((p.brake ? 9500 : 6500) - mm * 14) * (mgT ? mgT.bright : 1)) * sigF;
+    const tauLow = (0.03 + mm * 0.0019) * (lv ? 1.4 : 1) * [1, 1.3, 1.7][band];
+    const gasHi = Math.min([16000, 2600, 900][band], ((p.brake ? 9500 : 7000) - mm * 22) * (mgT ? mgT.bright : 1)) * sigF;
     const gasLo = clamp(2600 - mm * 16, 160, 2400) * sigF * [1, 0.6, 0.4][band] * (mgT ? mgT.bright : 1);
-    const lowFc = clamp(55 + 1400 / Math.sqrt(mm), 70, 520) * [1, 0.8, 0.7][band];
+    const lowFc = clamp(30 + 1800 / Math.sqrt(mm), 60, 560) * [1, 0.8, 0.7][band];
     const echoes = band === 0 ? [] : Array.from({ length: band === 1 ? 3 : 6 }, (_, k) => 0.12 + (k + rnd()) * (band === 1 ? 0.28 : 0.3)).sort((a, b) => a - b);
     const len = Math.ceil(sr * (Math.min(1.6, 0.18 + 6 * Math.max(tauGas, tauLow)) + (echoes.length ? echoes[echoes.length - 1] + 0.6 : 0)));
     const dry = new Float32Array(len);
     const big = Math.pow(mm / 75, 0.35);
+    // the felt low thump scales much harder than the blast: next to the crack, it's what says "big gun"
+    const thumpW = Math.pow(mm / 75, 0.8);
     // blast (with a ground reflection), and the brake's second report
     const pulse = (at, amp, tdx) => {
       const i0 = Math.floor(at * sr), n = Math.min(len - i0, Math.ceil(tdx * 7 * sr));
@@ -631,7 +633,7 @@ const Sound = (() => {
     const nGas = Math.min(len, Math.ceil(sr * tauGas * 7)), nLow = Math.min(len, Math.ceil(sr * tauLow * 7));
     // envelopes and the gas filter's sweep step every 16 samples (a third of a millisecond): far cheaper than
     // per sample, and inaudible
-    const kLow = pole(lowFc, sr), STEP = 16, gasAmp = 1.6 * (band ? 0.7 : 1), lowAmp = 5.5 * big;
+    const kLow = pole(lowFc, sr), STEP = 16, gasAmp = 1.6 * (band ? 0.7 : 1), lowAmp = 5.5 * thumpW;
     let k = 0, eGas = 0, eLow = 0;
     for (let i = 0, n = Math.max(nGas, nLow); i < n; i++) {
       if (i % STEP === 0) {
@@ -710,6 +712,76 @@ const Sound = (() => {
     const buf = ac.createBuffer(1, len, sr); buf.getChannelData(0).set(d.map(x => Math.tanh(1.3 * x) * 0.85));
     crackCache.set(key, buf);
     return buf;
+  }
+  // A shell striking armour without getting in, baked like the gunfire (a few takes of each, so repeats differ).
+  // Ricochet (skips off and flies on) or non-penetration (stopped by the plate, shatters against it):
+  //   strike   a hard, bright crack of steel on steel with a dull body under it (heavier and lower when it stops)
+  //   ring     the plate is thick, so it doesn't sing like a bell: a few inharmonic partials, damped fast
+  //   thump    stopped rounds: the whole hull takes the blow, a low knock, and the shell's pieces spray off
+  //   tumble   ricochets: the deflected round leaves tumbling: a breathy whistle (noise through a narrow
+  //            resonance with a faint tone at its centre) that flutters at the tumble rate and sags in pitch
+  // Played back slower and louder for big shells, faster and lighter for small ones (playArmour).
+  const armCache = new Map();
+  function armourBuffer(ric, i = Math.floor(Math.random() * 4)) {
+    const key = (ric ? 'r' : 'n') + i;
+    if (armCache.has(key)) return armCache.get(key);
+    const sr = ac.sampleRate, len = Math.ceil(sr * (ric ? 0.95 : 0.6)), d = new Float32Array(len), rnd = lcg((ric ? 9103 : 5309) + i * 7919);
+    // strike: high-passed noise, a few ms
+    let lp = 0;
+    for (let n = 0, N = Math.ceil(0.03 * sr); n < N; n++) { const w = rnd() * 2 - 1; lp += (w - lp) * 0.25; d[n] += (w - lp) * 1.1 * Math.exp(-n / (0.004 * sr)); }
+    // body: band-passed noise round 800 Hz
+    const bq = (fc, q) => { const w0 = 2 * Math.PI * fc / sr, al = Math.sin(w0) / (2 * q), a0 = 1 + al; return { b0: al / a0, b2: -al / a0, a1: -2 * Math.cos(w0) / a0, a2: (1 - al) / a0, x1: 0, x2: 0, y1: 0, y2: 0 }; };
+    const run = (f, x) => { const y = f.b0 * x + f.b2 * f.x2 - f.a1 * f.y1 - f.a2 * f.y2; f.x2 = f.x1; f.x1 = x; f.y2 = f.y1; f.y1 = y; return y; };
+    const body = bq(ric ? 650 + 350 * rnd() : 420 + 260 * rnd(), 2.2), bTau = ric ? 0.028 : 0.045;
+    for (let n = 0, N = Math.ceil(bTau * 6 * sr); n < N; n++) d[n] += run(body, rnd() * 2 - 1) * (ric ? 2.4 : 3) * Math.exp(-n / (bTau * sr));
+    if (!ric) {
+      // the hull taking the blow: low-passed noise
+      let l1 = 0, l2 = 0; const k = pole(170, sr);
+      for (let n = 0, N = Math.ceil(0.4 * sr); n < N; n++) { l1 += (rnd() * 2 - 1 - l1) * k; l2 += (l1 - l2) * k; d[n] += l2 * 9 * Math.min(1, n / (0.002 * sr)) * Math.exp(-n / (0.06 * sr)); }
+      // the shell breaking up against the plate: a short, dull crunch (broadband grit, low-passed; nothing
+      // narrow or tonal, which is what made it sound like chimes)
+      let g1 = 0, g2 = 0; const kg = pole(1400, sr), g0 = Math.floor(0.004 * sr);
+      for (let n = 0, N = Math.ceil(0.09 * sr); n < N && g0 + n < len; n++) {
+        const w = (rnd() * 2 - 1) * (rnd() < 0.15 ? 2.5 : 1);
+        g1 += (w - g1) * kg; g2 += (g1 - g2) * kg;
+        d[g0 + n] += g2 * 2.2 * Math.min(1, n / (0.003 * sr)) * Math.exp(-n / (0.02 * sr));
+      }
+    }
+    // ring: damped inharmonic partials
+    // (ricochets only: on a stopped round the shell's crunch and the hull's knock swamp it, and alone it chimes)
+    const f0 = 420 + 280 * rnd();
+    if (ric) [[1, 1, 0.09], [2.32, 0.7, 0.065], [4.25, 0.5, 0.045], [6.63, 0.35, 0.03], [9.38, 0.22, 0.022]].forEach(([m, a, tau]) => {
+      const fr = f0 * m * (0.98 + 0.04 * rnd()), ph = rnd() * 6.28;
+      for (let n = 0, N = Math.ceil(tau * 7 * sr); n < N && n < len; n++) d[n] += 0.32 * a * Math.exp(-n / (tau * sr)) * Math.sin(ph + 6.2832 * fr * n / sr);
+    });
+    // tumble: the whistle of the round going away
+    if (ric) {
+    const at = Math.floor((0.008 + 0.01 * rnd()) * sr), fA = 1300 + 1000 * rnd(), tr0 = 16 + 22 * rnd(), tq = 0.22 + 0.12 * rnd();
+    // Mostly a real tone (with a little 2nd and 3rd harmonic) and only a trace of air noise: all noise sounded
+    // like whispering. Its pitch wobbles with the tumble and bends down as the round flies off.
+    let res = bq(fA, 30), ph = 0, tph = rnd() * 6.28;
+    for (let n = 0; at + n < len; n++) {
+      const t = n / sr, fc = fA * (0.6 + 0.4 * Math.exp(-t / 0.25)) * (1 + 0.025 * Math.sin(tph * 0.5));
+      if (n % 32 === 0) { const r2 = bq(fc, 30); r2.x1 = res.x1; r2.x2 = res.x2; r2.y1 = res.y1; r2.y2 = res.y2; res = r2; }
+      ph += 6.2832 * fc / sr; tph += 6.2832 * tr0 * (1 - 0.3 * t) / sr;
+      const flutter = 0.3 + 0.7 * Math.pow(Math.abs(Math.sin(tph)), 1.5);
+      const e = Math.min(1, t / 0.02) * Math.exp(-t / tq) * flutter;
+      const tone = Math.sin(ph) + 0.3 * Math.sin(2 * ph + 0.7) + 0.12 * Math.sin(3 * ph + 1.9);
+      d[at + n] += (tone * 0.5 + run(res, rnd() * 2 - 1) * 2) * e * 0.6;
+    }
+    }
+    let peak = 0; for (let n = 0; n < len; n++) peak = Math.max(peak, Math.abs(d[n]));
+    const buf = ac.createBuffer(1, len, sr), out = buf.getChannelData(0);
+    for (let n = 0; n < len; n++) out[n] = Math.tanh(1.6 * d[n] / (peak || 1)) * 0.9;
+    armCache.set(key, buf);
+    return buf;
+  }
+  // S: the shell's calibre / 75mm
+  function playArmour(o, ric, gain, S = 1) {
+    const s = ac.createBufferSource(), g = ac.createGain(); s.buffer = armourBuffer(ric);
+    g.gain.value = gain * clamp(Math.pow(S, 0.35), 0.65, 1.3);
+    s.playbackRate.value = clamp(Math.pow(1 / S, 0.3), 0.78, 1.3) * (0.93 + Math.random() * 0.14);
+    s.connect(g); g.connect(o.out); s.start(o.t);
   }
   // own gun: the breech slamming back and the spent case ringing on the turret floor (struck metal: decaying
   // inharmonic partials, no sweeps)
@@ -967,7 +1039,9 @@ const Sound = (() => {
     node.connect(master);
     const wet = ac.createGain(); wet.gain.value = 0.22 + 0.75 * dn; node.connect(wet); wet.connect(verbIn);
     const src = ac.createBufferSource(); src.buffer = shotBuffer(p, band);
-    src.playbackRate.value = 0.97 + Math.random() * 0.06;
+    // calibre pitch: small cannon play back higher and tighter, big guns lower and longer (MGs keep their own voices)
+    const calRate = p.mg ? 1 : clamp(Math.pow(75 / p.mm, 0.22), 0.82, 1.3);
+    src.playbackRate.value = calRate * (0.97 + Math.random() * 0.06);
     src.connect(out); src.start(t);
     if (own && !p.mg) { const b = ac.createBufferSource(), g = ac.createGain(); b.buffer = breechBuffer(); g.gain.value = 0.55; b.connect(g); g.connect(master); b.start(t); }
     // a shell passing close: its snap arrives well before the gun's report
@@ -980,10 +1054,16 @@ const Sound = (() => {
 
   // ---- sound recipes ----
   const R = {
-    rocket(o) {
-      osc(o, 'sine', 95, 40, 0.3, 0.9, 0.003, 0.35);
-      nz(o, 'bandpass', 350, 2600, 0.9, 0.55, 0.06, 1.1);                      // shriek
-      nz(o, 'lowpass', 900, 180, 1.1, 0.8, 0.02, 1.4, true);                    // roar
+    // S: 1 a rack's rocket .. 1.8 the Sturmtiger's 380mm: lower, longer, with a heavy launch thump
+    rocket(o, S = 1) {
+      const L = Math.min(1.8, S);
+      osc(o, 'sine', 95 / L, 40 / L, 0.3 * L, 0.9, 0.003, 0.35 * L);
+      nz(o, 'bandpass', 350 / L, 2600 / L, 0.9 * L, 0.55, 0.06, 1.1 * L);          // shriek
+      nz(o, 'lowpass', 900 / L, 180 / L, 1.1 * L, 0.8 * L, 0.02, 1.4 * L, true);  // roar
+      if (L > 1.2) {                                                             // the motor lighting in the tube
+        nz(o, 'lowpass', 2400, 160, 0.25, 1.4, 0.001, 0.4, true);
+        osc(o, 'sine', 58, 24, 0.5, 1.6, 0.002, 0.7);
+      }
     },
     // Explosion, built the way a real one sounds: a near-instant shock crack, a saturated blast that darkens
     // as it expands, a ground thump you feel more than hear, fragments and dirt pattering down at random,
@@ -1012,23 +1092,14 @@ const Sound = (() => {
       nz(o, 'bandpass', 1900, 450, 0.15, 1.0, 0.001, 0.18, true);
       osc(o, 'sine', 220, 70, 0.15, 0.8, 0.002, 0.18);
     },
-    ricochet(o) {                                                              // glancing strike, then the round whines away
-      nz(o, 'highpass', 3800, 3800, 0, 0.55, 0.001, 0.025);
-      osc(o, 'sine', 1900, 1750, 0.2, 0.16, 0.001, 0.25);
-      osc(o, 'triangle', 3600, 650, 0.6, 0.22, 0.01, 0.65, 0.02);              // zing
-      osc(o, 'sine', 2900, 500, 0.7, 0.08, 0.02, 0.7, 0.03);
-    },
+    ricochet(o, S) { playArmour(o, true, 1, S); },                                            // glancing strike, then the round tumbles away
     bounce(o, S, own, ric) {                                                   // shell off your own armour: a heavy bell-like clang
       nz(o, 'lowpass', 5000, 900, 0.05, 1.3, 0.001, 0.07, true);
       for (const [f, v, d] of [[190, 0.75, 0.9], [447, 0.4, 0.7], [863, 0.28, 0.55], [1390, 0.16, 0.4]]) osc(o, 'sine', f, f * 0.985, d, v, 0.002, d);
       osc(o, 'sine', 95, 50, 0.2, 1.0, 0.003, 0.25);
-      if (ric) osc(o, 'triangle', 3400, 600, 0.6, 0.16, 0.02, 0.6, 0.05);   // and the round singing off
+      if (ric) playArmour(o, true, 0.5);                                              // and the round tumbling off
     },
-    clank(o) {                                                                 // ricochet: ringing plate + whine
-      nz(o, 'highpass', 3500, 3500, 0, 0.5, 0.001, 0.03);
-      for (const f of [1240, 2870, 4410]) osc(o, 'sine', f, f * 0.97, 0.4, 0.18, 0.001, 0.45);
-      osc(o, 'triangle', 3300, 900, 0.5, 0.12, 0.01, 0.5, 0.02);
-    },
+    clank(o, S) { playArmour(o, false, 1, S); },                               // stopped by the armour: a heavy steel knock
   };
   const COST = { ricochet: 0.8, bounce: 1.5, cannon: 1, boom: 4, rocket: 1.5, mg: 0.3, hit: 0.6, clank: 0.6, reload: 0.5 };
 
@@ -1098,7 +1169,7 @@ if (!SET.sound) Sound.toggle();   // remembered from last time
 const ld = { rl: 0, t: 0, rate: 0, played: true };
 function trackLoading(y) {
   const t = performance.now() / 1000, cls = y && clsByIdx(y.c), g = cls && cls.guns[0];
-  const rl = y && y.alive && g && g.kind === 'shell' ? y.rl || 0 : 0;
+  const rl = y && y.alive && g && g.main ? y.rl || 0 : 0;
   if (rl > ld.rl + 0.05) { ld.played = false; ld.rate = 0; }                     // a new reload began
   else if (rl > 0 && ld.rl > rl && t > ld.t) {
     const r = (ld.rl - rl) / (t - ld.t);
@@ -2252,7 +2323,10 @@ function interpolate() {
     // where each round was first seen (just out of the muzzle): its tracer grows from there instead of
     // reaching back through the turret
     let o = bOrigin.get(id);
-    if (!o) { o = { x: v.x, y: v.y }; bOrigin.set(id, o); }
+    if (!o) { o = { x: v.x, y: v.y, a: v.a }; bOrigin.set(id, o); }
+    // it ricocheted (its heading jumped): the tracer starts again from the plate, rather than reaching back
+    // along the new heading through the tank it skipped off
+    else if (Math.abs(angDiff(v.a, o.a)) > 0.2) { o.x = v.x; o.y = v.y; o.a = v.a; }
     v.trav = Math.hypot(v.x - o.x, v.y - o.y);
     vBullets.push(v);
   }
@@ -2326,8 +2400,14 @@ function updateLocal(dt) {
   for (const [id, st] of ostate) if (now - st.seen > 3) ostate.delete(id);
 
   for (const b of vBullets) {
-    if (b.kind === 'rocket' && Math.random() < dt * 40)
-      addP(b.x - Math.cos(b.a) * b.r * 2, b.y - Math.sin(b.a) * b.r * 2, rand(-10, 10), rand(-10, 10), rand(0.4, 0.9), b.r * 1.3, '#d8d3c6', 'smoke');
+    if (b.kind !== 'rocket') continue;
+    // a billowing smoke trail (thicker and longer-lived behind a heavy round) and the odd spark from the motor
+    const heavy = b.r >= 7, ca = Math.cos(b.a), sa = Math.sin(b.a), back = b.r * (heavy ? 2 : 2.8);
+    if (Math.random() < dt * (heavy ? 60 : 40))
+      addP(b.x - ca * back + rand(-2, 2), b.y - sa * back + rand(-2, 2), -ca * rand(5, 20) + rand(-8, 8), -sa * rand(5, 20) + rand(-8, 8),
+        rand(0.6, 1.1) * (heavy ? 1.8 : 1), b.r * rand(1.1, 1.6) * (heavy ? 1.2 : 1), pick(['#d8d3c6', '#cbc5b6', '#e2ddd0']), 'smoke');
+    if (Math.random() < dt * (heavy ? 25 : 10))
+      addP(b.x - ca * back, b.y - sa * back, -ca * rand(40, 90) + rand(-25, 25), -sa * rand(40, 90) + rand(-25, 25), rand(0.12, 0.25), rand(1.5, 2.5), '#ffcf70', 'spark');
   }
 
   for (let i = particles.length - 1; i >= 0; i--) {
@@ -2372,7 +2452,13 @@ function handleEvent(e) {
         soundAt('mg', e.x, e.y, mine ? 0.8 : 0.6, 1, mine, { a: e.a, mgt: mount ? mount.t : '', cal: mount ? mount.cal : 7.9 });
       } else if (kind === 'rocket') {
         for (let k = 0; k < 4; k++) addP(e.x, e.y, -Math.cos(e.a) * rand(40, 120) + rand(-30, 30), -Math.sin(e.a) * rand(40, 120) + rand(-30, 30), rand(0.5, 1), r * 0.3, '#cfcabd', 'smoke');
-        soundAt('rocket', e.x, e.y, mine ? 0.8 : 0.65, 1, mine);
+        // a heavy single tube (the Sturmtiger's 380mm) is a far bigger, deeper launch than a rack's small rockets
+        const S = e.mm ? clamp(Math.pow(e.mm / 150, 0.6), 1, 1.8) : 1;
+        if (S > 1) {
+          for (let k = 0; k < 10; k++) { const da = e.a + Math.PI + rand(-1.2, 1.2), sp = rand(30, 110); addP(e.x, e.y, Math.cos(da) * sp, Math.sin(da) * sp, rand(1, 2), r * rand(0.4, 0.7), '#cfcabd', 'smoke'); }
+          if (mine) cam.shake = Math.min(18, cam.shake + 9);
+        }
+        soundAt('rocket', e.x, e.y, (mine ? 0.8 : 0.65) * Math.min(1.4, S), S, mine);
       } else {
         // big muzzle flash, a blast of dust thrown forward and sideways
         addP(e.x, e.y, Math.cos(e.a) * 40, Math.sin(e.a) * 40, 0.11, r * (0.6 + cal * 0.3), '#fff1b8', 'flash');
@@ -2384,7 +2470,7 @@ function handleEvent(e) {
         // weight from the actual calibre when the server sends it, else the old light/medium/heavy class
         const S = e.mm ? clamp(Math.pow(e.mm / 75, 0.55), 0.45, 1.75) : [0.8, 1, 1.4][cal];
         const shooter = vTanks.find(q => q.id === e.id), gun = shooter && shooter.cls && shooter.cls.guns[e.g];
-        soundAt('cannon', e.x, e.y, (mine ? 1 : 0.9) * clamp(0.3 + 0.65 * S, 0.6, 1.25), S, mine, { mm: e.mm, v: e.v, a: e.a, brake: !!(gun && gun.brake) });
+        soundAt('cannon', e.x, e.y, (mine ? 1 : 0.9) * clamp(0.1 + 0.85 * S, 0.45, 1.5), S, mine, { mm: e.mm, v: e.v, a: e.a, brake: !!(gun && gun.brake) });
         if (mine) cam.shake = Math.min(18, cam.shake + [4, 7, 11][cal]);
         else cam.shake = Math.min(18, cam.shake + [1.5, 3, 6][cal] * near * near);
       }
@@ -2406,11 +2492,11 @@ function handleEvent(e) {
         }
         addP(e.x, e.y, ux * 40, uy * 40, 0.12, 14, '#fff6d8', 'flash');
         addP(e.x, e.y, rand(-10, 10), rand(-10, 10), 0.5, 10, 'rgba(210,205,190,0.5)', 'smoke');
-        soundAt('ricochet', e.x, e.y, 0.75);
+        soundAt('ricochet', e.x, e.y, 0.75, (e.c || 75) / 75);
         break;
       }
       // MG rounds glancing off armour: sparks only, no ricochet clank
-      if (!(e.z === 1 && e.m)) soundAt(e.z === 1 ? 'clank' : 'hit', e.x, e.y, 0.7);
+      if (!(e.z === 1 && e.m)) soundAt(e.z === 1 ? 'clank' : 'hit', e.x, e.y, 0.7, (e.c || 75) / 75);
       break;
     case 'x': {
       explosionFx(e.x, e.y, e.s);
@@ -2485,7 +2571,7 @@ function handleEvent(e) {
       const S = clamp(Math.pow((e.mm || 75) / 75, 0.55), 0.45, 1.75);
       addP(e.x, e.y, Math.cos(e.a) * 40, Math.sin(e.a) * 40, 0.11, 16 + e.mm * 0.12, '#fff1b8', 'flash');
       for (let k = 0; k < 4; k++) { const sa = e.a + rand(-1.4, 1.4); addP(e.x, e.y, Math.cos(sa) * rand(40, 130), Math.sin(sa) * rand(40, 130), rand(0.6, 1.3), rand(6, 11), '#bdb7a6', 'smoke'); }
-      soundAt('cannon', e.x, e.y, 0.85 * clamp(0.3 + 0.65 * S, 0.6, 1.2), S, false, { mm: e.mm, v: 1.2, a: e.a, brake: e.mm >= 75 });
+      soundAt('cannon', e.x, e.y, 0.85 * clamp(0.1 + 0.85 * S, 0.45, 1.4), S, false, { mm: e.mm, v: 1.2, a: e.a, brake: e.mm >= 75 });
       const near = clamp(1 - Math.hypot(e.x - cam.x, e.y - cam.y) / 1500, 0, 1);
       cam.shake = Math.min(18, cam.shake + 2.5 * near * near);
       break;
@@ -3395,16 +3481,65 @@ function drawOwnTracer(b, len, w) {
   ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(b.x, b.y); ctx.stroke();
   ctx.lineCap = 'butt';
 }
+// A rocket in flight, nose along +x. Two kinds, told apart by size: a rack's rocket (slim body, pointed ogive
+// nose, four tail fins, one exhaust) and a heavy rocket-mortar round (the Sturmtiger's 380mm: a fat, short,
+// round-nosed shell with no fins, spun by a ring of angled nozzles round its base, so its exhaust is several
+// jets splayed out behind it). Bodies are shaded as cylinders; a band in the side's colour behind the nose.
+function drawRocket(b, T) {
+  const r = b.r, heavy = r >= 7, fl = 0.8 + 0.4 * Math.random();
+  const hw = heavy ? r * 0.95 : r * 0.6;                    // body half-width
+  const nose = heavy ? r * 1.4 : r * 1.9, tail = heavy ? -r * 1.6 : -r * 2.6;
+  ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.a);
+  // exhaust: a soft glow, then flame (orange outside, white-hot inside)
+  const jet = (ang, len, w) => {
+    ctx.save(); ctx.translate(tail, 0); ctx.rotate(ang);
+    const fg = ctx.createLinearGradient(0, 0, -len, 0);
+    fg.addColorStop(0, 'rgba(255,200,90,0.95)'); fg.addColorStop(0.5, 'rgba(255,120,30,0.6)'); fg.addColorStop(1, 'rgba(255,80,20,0)');
+    ctx.fillStyle = fg;
+    ctx.beginPath(); ctx.moveTo(0, -w); ctx.quadraticCurveTo(-len * 0.4, -w * 1.25, -len, 0); ctx.quadraticCurveTo(-len * 0.4, w * 1.25, 0, w); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(255,252,230,0.95)';
+    ctx.beginPath(); ctx.moveTo(0, -w * 0.45); ctx.quadraticCurveTo(-len * 0.2, 0, 0, w * 0.45); ctx.lineTo(-len * 0.38, 0); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  };
+  const glow = ctx.createRadialGradient(tail, 0, 0, tail, 0, r * (heavy ? 4.5 : 3.2));
+  glow.addColorStop(0, 'rgba(255,180,80,0.45)'); glow.addColorStop(1, 'rgba(255,140,40,0)');
+  ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(tail, 0, r * (heavy ? 4.5 : 3.2), 0, TAU); ctx.fill();
+  if (heavy) for (const ang of [-0.5, -0.17, 0.17, 0.5]) jet(ang + (Math.random() - 0.5) * 0.06, r * 2.6 * fl, r * 0.28);
+  else jet(0, r * 3.4 * fl, hw * 0.75);
+  // tail fins (rack rockets): one above, one below, a stub of the side pair seen edge-on
+  if (!heavy) {
+    ctx.fillStyle = '#3f3e38'; ctx.strokeStyle = '#1e1d1a'; ctx.lineWidth = 1;
+    for (const s of [-1, 1]) {
+      ctx.beginPath(); ctx.moveTo(tail + r * 1.1, s * hw); ctx.lineTo(tail - r * 0.15, s * hw * 2.1); ctx.lineTo(tail, s * hw * 0.9); ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+    ctx.fillRect(tail, -r * 0.08, r * 1.0, r * 0.16);
+  }
+  // body: a cylinder (dark at the edges, a highlight along the top), ending in its nose
+  const bg = ctx.createLinearGradient(0, -hw, 0, hw);
+  bg.addColorStop(0, '#2c2b27'); bg.addColorStop(0.3, heavy ? '#8a8676' : '#7c7a6e'); bg.addColorStop(0.45, heavy ? '#a9a593' : '#9a978a'); bg.addColorStop(1, '#25241f');
+  ctx.fillStyle = bg; ctx.strokeStyle = '#1b1a17'; ctx.lineWidth = Math.max(1, r * 0.12);
+  const shoulder = heavy ? nose - r * 0.9 : nose - r * 1.5;
+  ctx.beginPath();
+  ctx.moveTo(tail, -hw); ctx.lineTo(shoulder, -hw);
+  if (heavy) ctx.bezierCurveTo(shoulder + r * 0.6, -hw, nose, -hw * 0.55, nose, 0), ctx.bezierCurveTo(nose, hw * 0.55, shoulder + r * 0.6, hw, shoulder, hw);
+  else ctx.quadraticCurveTo(shoulder + r * 1.1, -hw * 0.85, nose, 0), ctx.quadraticCurveTo(shoulder + r * 1.1, hw * 0.85, shoulder, hw);
+  ctx.lineTo(tail, hw); ctx.closePath(); ctx.fill(); ctx.stroke();
+  // the side's colour band behind the nose, and (heavy) the nozzle ring at the base
+  ctx.fillStyle = T.bullet; ctx.globalAlpha = 0.9;
+  ctx.fillRect(shoulder - r * (heavy ? 0.45 : 0.4), -hw + 0.5, r * (heavy ? 0.3 : 0.25), hw * 2 - 1);
+  ctx.globalAlpha = 1;
+  if (heavy) {
+    ctx.fillStyle = '#1f1e1b'; ctx.fillRect(tail - r * 0.12, -hw * 0.92, r * 0.32, hw * 1.84);
+    ctx.fillStyle = '#4a4840';
+    for (const y of [-0.6, -0.2, 0.2, 0.6]) ctx.fillRect(tail - r * 0.18, y * hw - r * 0.08, r * 0.14, r * 0.16);
+  }
+  ctx.restore();
+}
 function drawBullet(b) {
   const T = TEAMS[b.team] || TEAMS.x;
   if (b.kind === 'rocket') {
     if (b.mine) drawOwnTracer(b, 160 + b.r * 18, Math.max(1.5, b.r * 0.6));
-    ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.a);
-    ctx.fillStyle = '#ffb347';
-    ctx.beginPath(); ctx.ellipse(-b.r * 2.4, 0, b.r * 1.4 * rand(0.8, 1.2), b.r * 0.7, 0, 0, TAU); ctx.fill();
-    ctx.fillStyle = T.bullet; ctx.strokeStyle = '#2b2a26'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.ellipse(0, 0, b.r * 1.8, b.r * 0.85, 0, 0, TAU); ctx.fill(); ctx.stroke();
-    ctx.restore();
+    drawRocket(b, T);
     return;
   }
   if (b.kind === 'mg') {
@@ -5047,6 +5182,7 @@ const VEHICLE_HISTORY = {
   panther: 'A medium tank designed in answer to the T-34, with sloped armour and a high-velocity 75mm KwK 42. Rushed into service for Kursk, where mechanical breakdowns crippled its debut.',
   tiger2: 'The King Tiger: the heaviest German tank in series production, with the long 88mm KwK 43 and 150mm of sloped frontal armour. In service from 1944; about 490 were built.',
   jagdtiger: 'At around 72 tonnes, the heaviest armoured vehicle of the war to reach production, armed with a 128mm PaK 44. Only some 80–90 were built, from 1944.',
+  sturmtiger: 'A Tiger I rebuilt around a 380mm rocket-propelled mortar, made to destroy buildings and bunkers in street fighting. It carried 14 rounds, each loaded with a small crane on the roof. Only 18 were built, in 1944.',
   t26: 'A Soviet development of the British Vickers 6-ton tank and the world\'s most numerous tank in the late 1930s. A thinly armoured infantry tank with a 45mm gun; a few survivors still served in 1943.',
   bt7: 'A "fast tank" built on American J. Walter Christie\'s suspension, able to run on its road wheels with the tracks removed. Very quick but lightly armoured, and lost in large numbers in 1941.',
   t70: 'A two-man light tank with a 45mm gun, built in large numbers in 1942–43, about 8,200 in all. The commander also had to load and fire the gun.',
@@ -5715,7 +5851,7 @@ function setAmmo(s) {
 // (a display only: switched with 1 / 2)
 function updateAmmoBar() {
   const cls = you ? clsByIdx(you.c) : null;
-  const show = state === 'play' && you && you.alive && cls && cls.guns.length && cls.guns[0].kind === 'shell' && you.ap !== undefined;
+  const show = state === 'play' && you && you.alive && cls && cls.guns.length && cls.guns[0].main && you.ap !== undefined;
   ammoBar.classList.toggle('hidden', !show);
   if (!show) { ammoSig = ''; partsSig = ''; mgSig = ''; kitSig = ''; return; }
   updatePartsRack();

@@ -34,6 +34,7 @@ const TREES = {
     { id: 'jagdpanther', rank: 5, cost: 5000, from: 'jgpz4' },
     { id: 'brummbaer', rank: 4, cost: 3000, from: 'stug' },
     { id: 'jagdtiger', rank: 5, cost: 10000, from: 'brummbaer' },
+    // { id: 'sturmtiger', rank: 5, cost: 8000, from: 'brummbaer' },   // switched off (shared.js SWITCHED_OFF)
     { id: 'ferdinand', rank: 5, cost: 7000, from: 'jgpz4' },
     { id: 'blitz', rank: 1, cost: 0 },
     { id: 'bussing', rank: 2, cost: 1500, from: 'blitz' },
