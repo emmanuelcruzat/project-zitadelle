@@ -130,20 +130,36 @@ const CAP_BONUS = HOLD || RANGE ? 0 : MAP.capBonus != null ? MAP.capBonus : 90;
 
 // ---------- reserves ----------
 // Every deployment uses one vehicle of its category from the side's reserve pool for the battle.
+// icon: the class symbol (client drawCatIcon): shape diamond / tri (pointing down) / square, fill none / half /
+// solid, chevron = a chevron under it, ring = a smaller one inside an outline of the same shape.
+// mark: the label on the mark wheel, when the name shortened there is still too long. heavy: counts as a heavy (bots go for its tracks; Heavy Hunter medal).
+// about / tags (ROLE_INFO below): the class's role in a sentence or two, and three traits that sum it up (traits.js
+// ids; '-' = a weakness), shown by the (?) beside each class in the deploy picker.
 const CATS = [
-  { key: 'lt', name: 'Light tanks', short: 'LT' },
-  { key: 'mt', name: 'Medium tanks', short: 'MT' },
-  { key: 'ht', name: 'Heavy tanks', short: 'HT' },
-  { key: 'td', name: 'Tank destroyers', short: 'TD' },
-  { key: 'htd', name: 'Heavy tank destroyers', short: 'HTD' },
-  { key: 'sv', name: 'Support vehicles', short: 'SV' },
+  { key: 'lt', name: 'Light tanks', short: 'LT', icon: { shape: 'diamond', fill: 'none' } },
+  { key: 'mt', name: 'Medium tanks', short: 'MT', icon: { shape: 'diamond', fill: 'solid' } },
+  { key: 'ht', name: 'Heavy tanks', short: 'HT', heavy: true, icon: { shape: 'diamond', fill: 'solid', ring: true } },
+  { key: 'td', name: 'Tank destroyers', short: 'TD', icon: { shape: 'tri', fill: 'none' } },
+  { key: 'htd', name: 'Heavy tank destroyers', short: 'HTD', mark: 'HTD', heavy: true, icon: { shape: 'tri', fill: 'solid' } },
+  { key: 'sv', name: 'Support vehicles', short: 'SV', mark: 'SV', icon: { shape: 'square', fill: 'none' } },
+  { key: 'ag', name: 'Assault guns', short: 'AG', mark: 'AG', heavy: true, icon: { shape: 'tri', fill: 'solid', chevron: true } },
 ];
+const ROLE_INFO = {
+  sv:  { tags: ['atguns', 'capture', '-unarmed'], about: 'Trucks. They carry anti-tank guns to set up wherever the line needs them, and capture points fast. Unarmed: keep them behind your tanks.' },
+  lt:  { tags: ['view', 'capture', '-armor'], about: 'Scouts used for spotting and taking points. They have the longest view range on the field and capture twice as fast as anything else, so they find the enemy first and take undefended points. Their armour won’t survive a stand-up fight: spot for your team from cover, grab what you can and keep moving.' },
+  mt:  { tags: ['speed', 'rate', '-armor'], about: 'All-rounders. Quick, turreted and well armed: flank, support the heavies and fight anything your size. No match for a heavy head-on.' },
+  ht:  { tags: ['armor', 'hp', '-speed'], about: 'Spearheads. The thickest armour and the most health. Lead the push and soak up fire so the rest of the team can work.' },
+  td:  { tags: ['pen', 'punch', '-armor'], about: 'Ambushers. A big gun on a light hull. Fire from cover, then move before you are spotted.' },
+  htd: { tags: ['pen', 'view', '-rate'], about: 'Long-range killers. Guns that go through almost anything, and a long view range. Hold a lane from far back; every miss costs a long reload.' },
+  ag:  { tags: ['he', 'punch', '-rate'], about: 'Close support. Huge high-explosive shells that splash damage and hurt even through armour. Break defences up close; slow to reload.' },
+};
+for (const c of CATS) Object.assign(c, ROLE_INFO[c.key] || {});
 // the order categories are listed in (deploy panel, reserve counts, nation info, research tree): indices into CATS.
 // CATS' own order is fixed (reserve arrays and the snapshot index it); this is only how they're shown
-const CAT_ORDER = ['sv', 'lt', 'mt', 'ht', 'td', 'htd'].map(k => CATS.findIndex(c => c.key === k));
+const CAT_ORDER = ['sv', 'lt', 'mt', 'ht', 'td', 'htd', 'ag'].map(k => CATS.findIndex(c => c.key === k));
 const RESERVES = {
-  axis: [60, 60, 40, 30, 20, 16],      // the attacker's reserves are split evenly between its attack lines
-  allies: [60, 60, 40, 30, 20, 16],
+  axis: [60, 60, 40, 30, 20, 16, 12],      // the attacker's reserves are split evenly between its attack lines
+  allies: [60, 60, 40, 30, 20, 16, 12],
 };
 
 // ---------- realism tuning ----------
@@ -172,7 +188,7 @@ const ARMOR = IS_NODE ? require('./armor.js') : root.ZARMOR;
 const SUPPORT = IS_NODE ? require('./support.js') : root.ZSUPPORT;
 // barrel geometry and weapon kind; its stats are merged in from armor.js by def()
 function G(o) {
-  return Object.assign({ off: 0, ang: 0, len: 1.5, w: 0.28, size: 1, delay: 0, kind: 'shell', brake: false }, o);
+  return Object.assign({ off: 0, ang: 0, len: 1.5, w: 0.28, size: 1, delay: 0, kind: 'shell', brake: false, grp: 0, mount: 'turret' }, o);
 }
 function rack(n, width, ripple, o) {
   const out = [];
@@ -200,11 +216,17 @@ function def(id, o) {
     caseX: 0, caseW: 1.2, size: 1,
     guns: [G({})], tier: 0, desc: '',
   }, o, s.vehicle);
-  // every barrel of a vehicle shares its gun stats; shell guns also get their calibre (sound, overmatch)
+  // every barrel of a gun shares its stats; shell guns also get their calibre (sound, overmatch). A vehicle can
+  // carry a second main gun: its barrels are in group 1 (grp: 1, fired with the main gun's left button) and take
+  // gun2's stats from armor.js. A barrel with mount: 'hull' sits in a hull sponson at x (forward) / off (right),
+  // in tank radii, and traverses arc radians either side of straight ahead on its own; the rest ride the turret.
   for (const g of c.guns) {
-    Object.assign(g, s.gun);
-    if (g.kind === 'shell' && s.cal) g.mm = s.cal;
+    const two = g.grp === 1 && s.gun2;
+    Object.assign(g, two ? s.gun2 : s.gun);
+    if (g.kind === 'shell') g.mm = two ? s.gun2.cal : s.cal || g.mm;
   }
+  c.hullGun = c.guns.find(g => g.mount === 'hull') || null;         // the sponson gun, if any (one per vehicle)
+  c.grp2 = c.guns.findIndex(g => g.grp === 1);                       // first barrel of the second gun, or -1
 }
 
 // ---- Germany ----
@@ -250,7 +272,9 @@ def('ferdinand', { name: 'Ferdinand', tier: 2, style: 'casemate', hull: [2.6, 1.
 def('brummbaer', { name: 'Brummbär', tier: 2, style: 'casemate', hull: [2.15, 1.7], caseX: 0.1, caseW: 1.3,
   guns: [G({ len: 1.15, w: 0.5, size: 1.15 })], desc: '150mm assault howitzer. Shells burst on impact.' });
 def('wirbelwind', { name: 'Wirbelwind', tier: 2, hull: [2.15, 1.6], turretShape: 'open', turret: 0.62,
-  guns: quad({ len: 1.5, w: 0.1, kind: 'mg' }), desc: 'Quad 20mm flak. A wall of lead.' });
+  guns: quad({ len: 1.5, w: 0.1 }), desc: 'Quad 20mm flak on a Panzer IV. A wall of lead, 20-round magazines.' });
+def('ostwind', { name: 'Ostwind', tier: 2, hull: [2.15, 1.6], turretShape: 'open', turret: 0.64,
+  guns: [G({ len: 1.75, w: 0.15, brake: true })], desc: '37mm flak on a Panzer IV. Hard-hitting bursts, 8-round clips.' });
 def('stukafuss', { name: 'Stuka zu Fuß', tier: 2, style: 'halftrack', hull: [2.2, 1.35], turret: 0.42, turretShape: 'rack',
   turretX: -0.15,
   guns: rack(6, 0.7, 0.35, { len: 1.0, w: 0.14, kind: 'rocket' }), desc: 'Halftrack rocket frames. Ripple-fire volleys.' });
@@ -358,6 +382,9 @@ FACTION = 'us';
 def('m3stuart', { name: 'M3 Stuart', tier: 0, hull: [1.85, 1.45], size: 0.9, turretShape: 'round', turret: 0.5, turretX: 0.02,
   guns: [G({ len: 1.3, w: 0.18 })],
   desc: 'Fast light tank with a 37mm gun.' });
+def('m3lee', { name: 'M3 Lee', hull: [2.2, 1.62], turretShape: 'round', turret: 0.46, turretX: -0.05,
+  guns: [G({ mount: 'hull', x: 0.5, off: 0.44, len: 1.15, w: 0.25, arc: 0.26 }), G({ grp: 1, len: 1.2, w: 0.15 })],
+  desc: 'Two guns firing together: a 75mm in the hull sponson and a 37mm in the turret, each laid on its own.' });
 def('m4sherman', { name: 'M4 Sherman', tier: 1, hull: [2.1, 1.6], turretShape: 'round', turret: 0.62, turretX: 0.05,
   guns: [G({ len: 1.5, w: 0.28 })],
   desc: 'Reliable medium tank with a 75mm gun and a quick turret.' });
@@ -390,6 +417,12 @@ FACTION = 'gb';
 def('tetrarch', { name: 'Tetrarch', tier: 0, hull: [1.75, 1.35], size: 0.86, turretShape: 'box', turret: 0.46,
   guns: [G({ len: 1.3, w: 0.17 })],
   desc: 'Airborne light tank with a 2-pounder gun.' });
+def('grant', { name: 'Grant', hull: [2.2, 1.62], turretShape: 'box', turret: 0.5, turretX: -0.08,
+  guns: [G({ mount: 'hull', x: 0.5, off: 0.44, len: 1.15, w: 0.25, arc: 0.26 }), G({ grp: 1, len: 1.2, w: 0.15 })],
+  desc: 'The Lee with a lower British turret: a 75mm in the sponson and a 37mm in the turret, firing together.' });
+def('valentine', { name: 'Valentine IX', hull: [2.0, 1.5], size: 0.95, turretShape: 'box', turret: 0.5, turretX: 0.05,
+  guns: [G({ len: 1.6, w: 0.22 })],
+  desc: 'Slow, tough little infantry tank rearmed with the 6-pounder.' });
 def('cromwell', { name: 'Cromwell', tier: 2, hull: [2.15, 1.6], turretShape: 'box', turret: 0.62, turretX: 0.02,
   guns: [G({ len: 1.55, w: 0.27 })],
   desc: 'Fast cruiser tank with a 75mm gun.' });
@@ -409,7 +442,9 @@ def('firefly', { name: 'Sherman Firefly', hull: [2.15, 1.6], turretShape: 'round
   desc: "A Sherman with the 17-pounder: the Allied answer to the Tiger." });
 def('comet', { name: 'Comet', hull: [2.3, 1.65], turretShape: 'box', turret: 0.64, turretX: 0.02, guns: [G({ len: 2.25, w: 0.25, brake: true })],
   desc: "Fast cruiser tank with the 77mm high-velocity gun." });
-def('archer', { name: 'Archer', style: 'casemate', hull: [1.95, 1.45], caseX: -0.1, caseW: 1.0, guns: [G({ len: 2.5, w: 0.25, brake: true })],
+// caseA: which way a casemate's gun faces, relative to the hull (rad; default 0, forward). The Archer's points back
+// over the engine deck, so it fights in reverse
+def('archer', { name: 'Archer', style: 'casemate', hull: [1.95, 1.45], caseX: 0.2, caseW: 1.0, caseA: Math.PI, guns: [G({ len: 2.25, w: 0.25, brake: true })],
   desc: "Low 17-pounder tank destroyer on the Valentine chassis." });
 def('tortoise', { name: 'Tortoise', style: 'casemate', hull: [2.95, 2.0], size: 1.25, caseX: -0.05, caseW: 1.7, guns: [G({ len: 2.4, w: 0.34, brake: true })],
   desc: "Super-heavy assault tank with the 32-pounder." });
@@ -473,6 +508,7 @@ const MG_FIT = {
   isu152:      c => [ROOF('dshk', -0.3, 0.4)],
   m1340:       c => [BOW('breda38', c)],
   m3stuart:    c => [BOW('m1919', c)],
+  m3lee:       c => [ROOF('m1919', -0.1, 0)],
   m4sherman:   c => [BOW('m1919', c), ROOF('m2hb', -0.3, 0.32)],
   m26:         c => [BOW('m1919', c), ROOF('m2hb', -0.32, 0.34)],
   m10:         c => [ROOF('m2hb', -0.4, 0)],
@@ -499,7 +535,7 @@ const COAX_FIT = {
   pz2c: 'mg34', pz38t: 'mg34', luchs: 'mg34', pz3: 'mg34', pz4: 'mg34', tiger: 'mg34', panther: 'mg34', tiger2: 'mg34',
   t26: 'dt', bt7: 'dt', t28: 'dt', t70: 'dt', t34: 'dt', kv1s: 'dt', kv85: 'dt', t3485: 'dt', is2: 'dt',
   l640: 'breda38', m1340: 'breda38', m1139: 'breda38', m1441: 'breda38', m1542: 'breda38', p2640: 'breda38',
-  m3stuart: 'm1919', m5stuart: 'm1919', m24: 'm1919', m4sherman: 'm1919', m4a1_76: 'm1919', m4a3e8: 'm1919', m4a3e2: 'm1919', m26: 'm1919',
+  m3stuart: 'm1919', m3lee: 'm1919', grant: 'm1919', m5stuart: 'm1919', m24: 'm1919', m4sherman: 'm1919', m4a1_76: 'm1919', m4a3e8: 'm1919', m4a3e2: 'm1919', m26: 'm1919',
   tetrarch: 'besa', crusader3: 'besa', matilda2: 'besa', cromwell: 'besa', churchill: 'besa', comet: 'besa', firefly: 'm1919',
 };
 for (const id in MG_FIT) CLASSES[id].mgs = MG_FIT[id](CLASSES[id]).map(m => Object.assign({}, ARMOR.MGS[m.t], m));
@@ -637,37 +673,41 @@ const ROLES = ['Light tank', 'Medium tank', 'Heavy tank', 'Tank destroyer', 'Ass
 const ROLE = {
   pz3: 1, pz4: 1, panther: 1, t34: 1, t3485: 1, t28: 1, t70: 0, pz2c: 0, pz38t: 0, luchs: 0, t26: 0, bt7: 0,
   tiger: 2, tiger2: 2, kv1s: 2, kv85: 2, is2: 2,
-  ferdinand: 3, jagdpanther: 3, jagdtiger: 3, su85: 3, su100: 3, hetzer: 3, jgpz4: 3, su76: 3,
+  ferdinand: 3, jagdpanther: 3, jagdtiger: 4, su85: 3, su100: 3, hetzer: 3, jgpz4: 3, su76: 3,
   stug: 4, brummbaer: 4, su122: 4, su152: 4, isu152: 4, sturmtiger: 5,
-  wirbelwind: 6, kugelblitz: 6, zsu37: 6, m17: 6, sdkfz: 7,
+  wirbelwind: 6, ostwind: 6, kugelblitz: 6, zsu37: 6, m17: 6, sdkfz: 7,
   stukafuss: 8, panzerwerfer: 8, katyusha: 8, bm31: 8,
-  l640: 0, m3stuart: 0, tetrarch: 0, m1340: 1, m4sherman: 1, cromwell: 1,
+  l640: 0, m3stuart: 0, tetrarch: 0, valentine: 0, m1340: 1, m4sherman: 1, m3lee: 1, grant: 1, cromwell: 1,
   p2640: 2, m26: 2, churchill: 2, matilda2: 2, m10: 3, achilles: 3, sem7518: 4,
   blitz: 9, zis5: 9, cckw: 9, bedford: 9, fiat626: 9, bussing: 9, us6: 9, diamondt: 9, matador: 9, fiat666: 9,
-  nashorn: 3, m1139: 0, m1441: 1, m1542: 1, sem4732: 3, sem7534: 4, sem10525: 4, sem9053: 3, m5stuart: 0, m24: 0, m4a1_76: 1, m4a3e8: 1, m18: 3, m36: 3, m4a3e2: 2, t28gmc: 3, crusader3: 1, firefly: 1, comet: 1, archer: 3, tortoise: 3,
+  nashorn: 3, m1139: 0, m1441: 1, m1542: 1, sem4732: 3, sem7534: 4, sem10525: 4, sem9053: 3, m5stuart: 0, m24: 0, m4a1_76: 1, m4a3e8: 1, m18: 3, m36: 3, m4a3e2: 2, t28gmc: 4, crusader3: 1, firefly: 1, comet: 1, archer: 3, tortoise: 4,
 };
 for (const id of CLASS_IDS) { CLASSES[id].roleIdx = ROLE[id]; CLASSES[id].role = ROLES[ROLE[id]]; }
 // reserve category (index into CATS)
 const CAT = {
   t70: 0, pz2c: 0, pz38t: 0, luchs: 0, t26: 0, bt7: 0,
-  pz3: 1, pz4: 1, panther: 1, t34: 1, t3485: 1, t28: 1,
+  pz3: 1, pz4: 1, panther: 1, t34: 1, t3485: 1, t28: 1, wirbelwind: 1, ostwind: 1,
   tiger: 2, tiger2: 2, kv1s: 2, kv85: 2, is2: 2,
   stug: 3, hetzer: 3, jgpz4: 3, su76: 3, su85: 3,
-  ferdinand: 4, jagdpanther: 4, brummbaer: 4, jagdtiger: 4, su122: 4, su152: 4, isu152: 4, su100: 4,
-  l640: 0, m3stuart: 0, tetrarch: 0,
-  m1340: 1, m4sherman: 1, cromwell: 1,
+  ferdinand: 4, jagdpanther: 4, su100: 4,
+  jagdtiger: 6, brummbaer: 6, su122: 6, su152: 6, isu152: 6,
+  l640: 0, m3stuart: 0, tetrarch: 0, valentine: 0,
+  m1340: 1, m4sherman: 1, m3lee: 1, grant: 1, cromwell: 1,
   p2640: 2, m26: 2, churchill: 2, matilda2: 2,
-  sem7518: 3, m10: 3, achilles: 3,
+  sem7518: 3, m10: 3, achilles: 4,
   blitz: 5, zis5: 5, cckw: 5, bedford: 5, fiat626: 5, bussing: 5, us6: 5, diamondt: 5, matador: 5, fiat666: 5,
-  nashorn: 3, m1139: 0, m1441: 1, m1542: 1, sem4732: 3, sem7534: 3, sem10525: 4, sem9053: 4, m5stuart: 0, m24: 0, m4a1_76: 1, m4a3e8: 1, m18: 3, m36: 4, m4a3e2: 2, t28gmc: 4, crusader3: 1, firefly: 1, comet: 1, archer: 3, tortoise: 4,
+  nashorn: 3, m1139: 0, m1441: 1, m1542: 1, sem4732: 3, sem7534: 3, sem10525: 6, sem9053: 4, m5stuart: 0, m24: 0, m4a1_76: 1, m4a3e8: 1, m18: 3, m36: 4, m4a3e2: 2, t28gmc: 6, crusader3: 1, firefly: 1, comet: 1, archer: 3, tortoise: 6,
 };
 for (const id of CLASS_IDS) CLASSES[id].cat = CAT[id] !== undefined ? CAT[id] : -1;
 // For now only gun vehicles are in play: anything whose main armament is all MGs / autocannon or rockets
 // (flak, halftracks, rocket launchers, Sturmtiger) is switched off. Flip this to bring them back.
 const GUNS_ONLY = true;
+// vehicles kept out of play for now, whatever their armament (take one out of the list to bring it back; put
+// it back in the research tree, techtree.js, too)
+const SWITCHED_OFF = ['wirbelwind', 'ostwind'];
 for (const id of CLASS_IDS) {
   const c = CLASSES[id];
-  c.enabled = FACTIONS[c.faction].playable && (!GUNS_ONLY || c.support || c.guns.some(g => g.kind === 'shell')) && c.cat >= 0;
+  c.enabled = FACTIONS[c.faction].playable && (!GUNS_ONLY || c.support || c.guns.some(g => g.kind === 'shell')) && c.cat >= 0 && !SWITCHED_OFF.includes(id);
 }
 // may team field vehicle id when deploying at sp? And the one to fall back on there.
 const classOk = (id, team, sp) => !!CLASSES[id] && CLASSES[id].enabled && nationsAt(team, sp).includes(CLASSES[id].faction);

@@ -48,6 +48,10 @@
  *   recoil  muzzle blast: how much ground dust a shot kicks up round the vehicle (x vehicle size; firing
  *           doesn't move the vehicle)                splash  blast radius multiplier (0 = none)
  *
+ * Second main gun (gun2: {...}, for the barrels shared.js puts in group 1, fired with the main gun's left button):
+ *   the same fields as gun, plus penMm (AP penetration in mm; no APCR) and cal (calibre in mm). The M3 Lee's
+ *   turret 37mm, beside its 75mm in the hull sponson.
+ *
  * Values are approximate historical figures rounded for the game, not a reference.
  */
 (function (root) {
@@ -130,9 +134,15 @@ const VEHICLES = {
     kph: 40, hp: 1.5, traverse: 3, hullTraverse: 24, fov: 1, ram: 1,
     gun: { reload: 2, dmg: 2.6, spd: 0.62, pen: 2.2, spread: 0.03, range: 0.95, recoil: 3, splash: 1.6 },
   },
-  wirbelwind: { // (switched off)
-    kph: 38, hp: 1, traverse: 30, hullTraverse: 30, fov: 1, ram: 1,
-    gun: { reload: 0.28, dmg: 0.42, spd: 1, pen: 0.7, spread: 0.04, range: 1, recoil: 0.15 },
+  wirbelwind: { // 4x 20mm FlaK 38 (Flakvierling), on a Panzer IV hull
+    armor: [80, 30, 20],    slope: 10, pen: 25, ammo: 3200, apcr: 400, logi: 45, cal: 20,
+    kph: 38, hp: 1, traverse: 30, hullTraverse: 30, fov: 1.3, ram: 1,
+    gun: { reload: 2.6, dmg: 0.36, spd: 1.15, pen: 0.6, spread: 0.035, range: 1, recoil: 0.3, clip: 20, cycle: 0.2 },
+  },
+  ostwind: { // 37mm FlaK 43, on a Panzer IV hull
+    armor: [80, 30, 20],    slope: 10, pen: 50, ammo: 1000, apcr: 100, logi: 60, cal: 37,
+    kph: 38, hp: 1, traverse: 25, hullTraverse: 30, fov: 1.3, ram: 1,
+    gun: { reload: 2.4, dmg: 0.7, spd: 1.15, pen: 0.85, spread: 0.035, range: 1.05, recoil: 0.5, clip: 8, cycle: 0.3 },
   },
   stukafuss: { // (switched off)
     kph: 52, hp: 0.95, traverse: 4, hullTraverse: 30, fov: 1, ram: 1,
@@ -196,7 +206,7 @@ const VEHICLES = {
   },
   su122: { // 122mm M-30S (shaped charge)
     armor: [45, 45, 40],    slope: 50, pen: 100, ammo: 40, apcr: 0, logi: 90, cal: 122,
-    kph: 55, hp: 1.5, traverse: 3, hullTraverse: 30, fov: 1, ram: 1,
+    kph: 55, hp: 1.5, traverse: 3, hullTraverse: 30, fov: 1.2, ram: 1,
     gun: { reload: 1.55, dmg: 1.9, spd: 0.8, pen: 1.5, spread: 0.03, range: 1, recoil: 2, splash: 1 },
   },
   su76: { // 76mm ZiS-3
@@ -223,7 +233,7 @@ const VEHICLES = {
   },
   su152: { // 152mm ML-20S
     armor: [75, 60, 60],    slope: 25, pen: 125, ammo: 20, apcr: 0, logi: 210, cal: 152,
-    kph: 43, hp: 1.5, traverse: 3, hullTraverse: 24, fov: 1, ram: 1,
+    kph: 43, hp: 1.5, traverse: 3, hullTraverse: 24, fov: 1.2, ram: 1,
     gun: { reload: 2, dmg: 3, spd: 0.85, pen: 2.3, spread: 0.03, range: 1, recoil: 3, splash: 1.4 },
   },
   su85: { // 85mm D-5S
@@ -243,11 +253,11 @@ const VEHICLES = {
     armor: [120, 90, 60],   slope: 60, pen: 142, ammo: 28, apcr: 0, logi: 300, cal: 122,
     lights: [-0.62],
     kph: 37, hp: 1.7, traverse: 16, hullTraverse: 26, fov: 1, ram: 1.7,
-    gun: { reload: 1.85, dmg: 3, spd: 1.25, pen: 2.1, spread: 0.03, range: 1, recoil: 2.6 },
+    gun: { reload: 1.85, dmg: 3, spd: 1.25, pen: 2.1, spread: 0.03, range: 1, recoil: 2.6, splash: 1 },
   },
   isu152: { // 152mm ML-20S
     armor: [90, 90, 60],    slope: 30, pen: 125, ammo: 21, apcr: 0, logi: 270, cal: 152,
-    kph: 35, hp: 1.5, traverse: 3, hullTraverse: 22, fov: 1, ram: 1,
+    kph: 35, hp: 1.5, traverse: 3, hullTraverse: 22, fov: 1.2, ram: 1,
     gun: { reload: 2.6, dmg: 4.4, spd: 0.9, pen: 3, spread: 0.03, range: 1, recoil: 3.4, splash: 1.9 },
   },
   m17: { // (switched off)
@@ -318,22 +328,28 @@ const VEHICLES = {
 
   // ---- United States (not playable yet) ----
   m3stuart: { // 37mm M6
-    armor: [38, 25, 25],    slope: 20, pen: 46, ammo: 103, apcr: 10, cal: 37,
+    armor: [38, 25, 25],    slope: 20, pen: 46, ammo: 103, apcr: 10, logi: 0, cal: 37,
     kph: 58, hp: 0.8, traverse: 24, hullTraverse: 42, fov: 1.5, ram: 1, capture: 2,
     gun: { reload: 0.48, dmg: 0.58, spd: 1.15, pen: 0.8, spread: 0.05, range: 1, recoil: 0.5 },
   },
+  m3lee: { // 75mm M2 in the hull sponson; 37mm M6 in the turret (gun2)
+    armor: [51, 38, 38],    slope: 30, pen: 62, ammo: 46, apcr: 0, logi: 60, cal: 75,
+    kph: 39, hp: 1.1, traverse: 24, hullTraverse: 30, fov: 1.2, ram: 1.1,
+    gun: { reload: 1, dmg: 1.1, spd: 1, pen: 0.95, spread: 0.035, range: 0.95, recoil: 1 },
+    gun2: { reload: 0.48, dmg: 0.58, spd: 1.15, pen: 0.8, spread: 0.05, range: 1, recoil: 0.5, penMm: 46, cal: 37 },
+  },
   m4sherman: { // 75mm M3
-    armor: [51, 38, 38],    slope: 56, pen: 76, ammo: 97, apcr: 6, cal: 75,
+    armor: [51, 38, 38],    slope: 56, pen: 76, ammo: 97, apcr: 6, logi: 60, cal: 75,
     kph: 39, hp: 1, traverse: 24, hullTraverse: 32, fov: 1.2, ram: 1,
     gun: { reload: 1, dmg: 1.15, spd: 1.1, pen: 1, spread: 0.03, range: 1, recoil: 1 },
   },
   m26: { // 90mm M3
-    armor: [102, 76, 51],   slope: 46, pen: 147, ammo: 70, apcr: 6, cal: 90,
+    armor: [102, 76, 51],   slope: 46, pen: 147, ammo: 70, apcr: 6, logi: 300, cal: 90,
     kph: 40, hp: 1.7, traverse: 20, hullTraverse: 30, fov: 1.0, ram: 1,
     gun: { reload: 1.35, dmg: 2, spd: 1.45, pen: 1.75, spread: 0.03, range: 1.3, recoil: 2 },
   },
   m10: { // 3-inch M7
-    armor: [51, 19, 19],    slope: 55, pen: 99, ammo: 54, apcr: 6, cal: 76,
+    armor: [51, 19, 19],    slope: 55, pen: 99, ammo: 54, apcr: 6, logi: 75, cal: 76,
     kph: 51, hp: 1.1, traverse: 4.5, hullTraverse: 32, fov: 1.2, ram: 1,
     gun: { reload: 1.2, dmg: 1.6, spd: 1.45, pen: 1.5, spread: 0.03, range: 1.4, recoil: 1.6 },
   },
@@ -375,19 +391,30 @@ const VEHICLES = {
   t28gmc: { // 105mm T5E1
     armor: [305, 64, 51], slope: 0, pen: 200, ammo: 62, apcr: 0, logi: 360, cal: 105,
     kph: 13, hp: 1.5, traverse: 3, hullTraverse: 14, fov: 1.0, ram: 1, steer: 'neutral',
-    gun: { reload: 2.1, dmg: 3.0, spd: 1.7, pen: 2.4, spread: 0.03, range: 1.6, recoil: 2.6 },
+    gun: { reload: 2.1, dmg: 3.0, spd: 1.7, pen: 2.4, spread: 0.03, range: 1.6, recoil: 2.6, splash: 1.1 },
   },
 
   // ---- United Kingdom (not playable yet) ----
   tetrarch: { // 2-pounder
-    armor: [16, 14, 14],    slope: 10, pen: 52, ammo: 50, apcr: 8, cal: 40,
+    armor: [16, 14, 14],    slope: 10, pen: 52, ammo: 50, apcr: 8, logi: 0, cal: 40,
     kph: 64, hp: 0.8, traverse: 12, hullTraverse: 44, fov: 1.5, ram: 1, capture: 2,
     gun: { reload: 0.46, dmg: 0.6, spd: 1.2, pen: 0.85, spread: 0.05, range: 1, recoil: 0.5 },
   },
   cromwell: { // 75mm OQF
-    armor: [76, 32, 32],    slope: 0,  pen: 68, ammo: 64, apcr: 6, cal: 75,
+    armor: [76, 32, 32],    slope: 0,  pen: 68, ammo: 64, apcr: 6, logi: 60, cal: 75,
     kph: 64, hp: 1, traverse: 24, hullTraverse: 40, fov: 1.2, ram: 1, steer: 'neutral',
     gun: { reload: 1, dmg: 1.15, spd: 1.1, pen: 1, spread: 0.03, range: 1, recoil: 1 },
+  },
+  grant: { // the M3 Lee with the British turret: 75mm M2 in the hull sponson; 37mm M6 in the turret (gun2)
+    armor: [51, 38, 38],    slope: 30, pen: 62, ammo: 46, apcr: 0, logi: 60, cal: 75,
+    kph: 39, hp: 1.1, traverse: 24, hullTraverse: 30, fov: 1.2, ram: 1.1,
+    gun: { reload: 1, dmg: 1.1, spd: 1, pen: 0.95, spread: 0.035, range: 0.95, recoil: 1 },
+    gun2: { reload: 0.48, dmg: 0.58, spd: 1.15, pen: 0.8, spread: 0.05, range: 1, recoil: 0.5, penMm: 46, cal: 37 },
+  },
+  valentine: { // Valentine IX, 6-pounder
+    armor: [65, 60, 60], slope: 0, pen: 89, ammo: 53, apcr: 8, logi: 30, cal: 57,
+    kph: 24, hp: 1.1, traverse: 15, hullTraverse: 30, fov: 1.3, ram: 1.1, capture: 2,
+    gun: { reload: 0.8, dmg: 0.95, spd: 1.3, pen: 1.15, spread: 0.04, range: 1.15, recoil: 0.9 },
   },
   matilda2: { // 2-pounder
     armor: [78, 65, 55], slope: 0, pen: 52, ammo: 93, apcr: 10, logi: 90, cal: 40,
@@ -395,13 +422,13 @@ const VEHICLES = {
     gun: { reload: 0.46, dmg: 0.6, spd: 1.2, pen: 0.85, spread: 0.05, range: 1, recoil: 0.5 },
   },
   churchill: { // 75mm OQF
-    armor: [152, 95, 50],   slope: 0,  pen: 68, ammo: 84, apcr: 6, cal: 75,
+    armor: [152, 95, 50],   slope: 0,  pen: 68, ammo: 84, apcr: 6, logi: 150, cal: 75,
     kph: 24, hp: 1.7, traverse: 18, hullTraverse: 26, fov: 1.0, ram: 1.5, steer: 'neutral',
     gun: { reload: 1, dmg: 1.15, spd: 1.1, pen: 1, spread: 0.03, range: 1, recoil: 1 },
   },
   achilles: { // 17-pounder
-    armor: [51, 19, 19],    slope: 55, pen: 171, ammo: 50, apcr: 8, cal: 76,
-    kph: 51, hp: 1.1, traverse: 4.5, hullTraverse: 32, fov: 1.2, ram: 1,
+    armor: [51, 19, 19],    slope: 55, pen: 171, ammo: 50, apcr: 8, logi: 120, cal: 76,
+    kph: 51, hp: 1.1, traverse: 4.5, hullTraverse: 32, fov: 1.4, ram: 1,
     gun: { reload: 1.4, dmg: 2.3, spd: 1.75, pen: 1.95, spread: 0.03, range: 1.55, recoil: 2 },
   },
   crusader3: { // 6-pounder
@@ -427,7 +454,7 @@ const VEHICLES = {
   tortoise: { // 32-pounder
     armor: [228, 152, 152], slope: 0, pen: 220, ammo: 60, apcr: 0, logi: 420, cal: 94,
     kph: 19, hp: 1.5, traverse: 3, hullTraverse: 12, fov: 1.0, ram: 1, steer: 'neutral',
-    gun: { reload: 2.3, dmg: 3.3, spd: 1.75, pen: 2.5, spread: 0.03, range: 1.6, recoil: 2.8 },
+    gun: { reload: 2.3, dmg: 3.3, spd: 1.75, pen: 2.5, spread: 0.03, range: 1.6, recoil: 2.8, splash: 1 },
   },
 
   // ---- support trucks: unarmed, soft-skinned (sheet steel and canvas); they build anti-tank guns (support.js).
@@ -495,12 +522,12 @@ const MGS = {
 // carried a pair; late T-34s, the KV-85, IS-2, Panther and Tiger II a single lamp on the left of the glacis.
 const VEHICLE_DEFAULTS = { kph: 40, hp: 1, traverse: 12, hullTraverse: 30, fov: 1, ram: 1, capture: 1, lights: [-0.62, 0.62], turnRadius: 9 };
 const GUN_DEFAULTS = { reload: 1, dmg: 1, spd: 1, pen: 1, spread: 0.03, range: 1, recoil: 1, splash: 0, clip: 0, cycle: 0 };
-// { vehicle: {kph, hp, traverse, hullTraverse, fov, ram, capture, lights[, steer]}, gun: {...}, cal } for a vehicle id
+// { vehicle: {kph, hp, traverse, hullTraverse, fov, ram, capture, lights[, steer]}, gun: {...}, cal, gun2 } for a vehicle id
 function statsOf(id) {
   const v = VEHICLES[id] || {}, vehicle = {};
   for (const k in VEHICLE_DEFAULTS) vehicle[k] = v[k] !== undefined ? v[k] : VEHICLE_DEFAULTS[k];
   if (v.steer) vehicle.steer = v.steer;
-  return { vehicle, gun: Object.assign({}, GUN_DEFAULTS, v.gun), cal: v.cal || 0 };
+  return { vehicle, gun: Object.assign({}, GUN_DEFAULTS, v.gun), cal: v.cal || 0, gun2: v.gun2 ? Object.assign({}, GUN_DEFAULTS, v.gun2) : null };
 }
 
 // [front, side, rear] armour in mm for a vehicle id (null if it has none)

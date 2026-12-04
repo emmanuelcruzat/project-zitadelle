@@ -76,7 +76,7 @@ const SCORE = { assist: 50, damage: 60, capture: 150, neutral: 50, raid: 50, def
 // seconds; enemy bots within GUN_FLASH_SEEN of a firing gun see the flash, and GUN_HUNT_CHANCE of them go looking for
 // it (when they have nothing else to fight) until GUN_HUNT_TIME seconds after its last shot
 const GUN_REPLY_TIME = 8, GUN_FLASH_SEEN = 1400, GUN_HUNT_CHANCE = 0.5, GUN_HUNT_TIME = 20;
-const KILL_SCORE = { lt: 70, mt: 100, ht: 150, td: 100, htd: 150, sv: 60 };
+const KILL_SCORE = { lt: 70, mt: 100, ht: 150, td: 100, htd: 150, ag: 150, sv: 60 };
 const killScore = c => (CATS[c.cat] && KILL_SCORE[CATS[c.cat].key]) || 100;
 // MGs of this calibre (mm) and up are heavy MGs (DShK, M2 .50): bigger rounds, drawn as heavier tracers
 const HMG_CAL = 12;
@@ -216,7 +216,7 @@ function createGame(opts = {}) {
       this.recalc();
       this.hp = this.maxHp;
       this.placeAt(spawn);
-      this.input.fire = this.input.mg = false; this.input.th = this.input.rot = 0;
+      this.input.fire = this.input.fire2 = this.input.mg = false; this.input.th = this.input.rot = 0;
       this.initGuns();
       this.lastHit = -99; this.ai = null;
       this.resetParts();
@@ -304,7 +304,7 @@ function createGame(opts = {}) {
       this.ammoNext = this.ammoSel;
       this.ammo = this.cls.guns.map(g => g.clip);          // rounds left in the magazine (magazine guns)
       this.magLoad = this.cls.guns.map(() => false);       // true while changing magazines
-      this.wasFiring = false;
+      this.wasFiringGrp = [false, false];
       // secondary MGs: angle relative to their frame (so they ride with hull/turret), cooldown, can-bear flag
       const mgs = this.cls.mgs || [];
       this.mgRel = mgs.map(m => m.b); this.mgCd = mgs.map(() => 0); this.mgBear = mgs.map(() => false);
@@ -364,6 +364,11 @@ function createGame(opts = {}) {
     }
     muzzle(i) {
       const c = this.cls, g = c.guns[i], r = this.r;
+      if (g.mount === 'hull') {     // a sponson gun: pivots at (x, off) on the hull, laid gunRel off straight ahead
+        const ch = Math.cos(this.hullA), sh = Math.sin(this.hullA), a = this.hullA + this.gunRel + g.ang;
+        const px = this.x + ch * g.x * r - sh * g.off * r, py = this.y + sh * g.x * r + ch * g.off * r;
+        return { x: px + Math.cos(a) * g.len * r, y: py + Math.sin(a) * g.len * r, a };
+      }
       const cas = c.style === 'casemate';
       const px = (cas ? c.caseX : c.turretX) * r;
       const ox = this.x + Math.cos(this.hullA) * px, oy = this.y + Math.sin(this.hullA) * px;
@@ -400,8 +405,8 @@ function createGame(opts = {}) {
       this.invuln = 0;
       ev({ e: 'f', id: this.id, g: -1 - i, x: r1(mx), y: r1(my), a: r3(fa), k: KINDS.indexOf('mg'), b: 0, r: r1(r) });
     }
-    // main gun shells are counted; everything else (MGs, rockets on other guns) is unlimited
-    usesAmmo(i) { return i === 0 && this.cls.guns[0].kind === 'shell'; }
+    // main gun shells (every barrel of it: a quad flak's four too) are counted; everything else (MGs, rockets) is unlimited
+    usesAmmo(i) { return this.cls.guns[i].kind === 'shell' && !this.cls.guns[i].grp; }   // (the second gun: AP, unlimited)
     hasAmmo(i) { return !this.usesAmmo(i) || this.ammoAP + this.ammoAPCR > 0; }
     // take a round of the loaded type (the other one if it has run out); returns 'ap' | 'apcr' | null
     takeRound(i) {
@@ -442,7 +447,7 @@ function createGame(opts = {}) {
         vx: Math.cos(fa) * v0 + this.vx * 0.2, vy: Math.sin(fa) * v0 + this.vy * 0.2,
         r: Math.max(3, g.w * r * 0.5 * g.size), dmg: this.bDmg * g.dmg * DMG_MULT[g.kind] * (apcr ? APCR_DMG : 1), hp: this.bPen * g.pen,
         team: this.team, owner: this, life: 1.45 * g.range * (rocket ? 1.25 : 1), kind: g.kind,
-        pen: (i === 0 && (apcr ? ARMOR.apcrPenOf(this.clsId) : ARMOR.penOf(this.clsId))) || (g.kind === 'mg' ? 8 : 40), cal: g.mm || (g.kind === 'mg' ? 7.9 : 20),
+        pen: (g.kind === 'shell' && (g.grp ? g.penMm : apcr ? ARMOR.apcrPenOf(this.clsId) : ARMOR.penOf(this.clsId))) || (g.kind === 'mg' ? 8 : 40), cal: g.mm || (g.kind === 'mg' ? 7.9 : 20),
         splash: g.splash * 40 * (r / 24), accel: rocket ? spd * 2.6 : 0, maxSpd: spd * 1.15, hits: [],
       });
       this.invuln = 0;
@@ -486,15 +491,19 @@ function createGame(opts = {}) {
       this.hullA += dHull;
       const turBefore = this.turA;
       if (c.style === 'casemate') {
-        // fixed superstructure: the gun only has a small traverse arc; point the hull to aim further
-        const want = clamp(angDiff(aimA, this.hullA), -CASEMATE_ARC, CASEMATE_ARC);
+        // fixed superstructure: the gun only has a small traverse arc either side of the way it faces (caseA:
+        // forward, or back for the Archer); point the hull to aim further
+        const face = this.hullA + (c.caseA || 0);
+        const want = clamp(angDiff(aimA, face), -CASEMATE_ARC, CASEMATE_ARC);
         this.gunRel = turnToward(this.gunRel, want, trav);
-        this.turA = this.hullA + this.gunRel;
+        this.turA = face + this.gunRel;
       } else {
         // The turret sits on the hull: a pivoting hull carries it round, then the traverse motor works
         // on top of that. Traversing with the hull's turn is fast; against it is slow (or loses ground).
         this.turA += dHull;
         this.turA = turnToward(this.turA, aimA, trav);
+        // a sponson gun traverses on its own, within its arc either side of the hull's heading
+        if (c.hullGun) this.gunRel = turnToward(this.gunRel, clamp(angDiff(aimA, this.hullA), -c.hullGun.arc, c.hullGun.arc), trav);
       }
       this.hullA = angDiff(this.hullA, 0); this.turA = angDiff(this.turA, 0); // keep in [-PI, PI]
       if (c.mgs) {
@@ -539,13 +548,17 @@ function createGame(opts = {}) {
       updateBuild(this, dt);                                          // support trucks: building, refilling
       // support trucks have no gun: the left button sounds the horn for as long as it's held (sent in the snapshot)
       this.honk = !!(c.support && inp.fire);
-      const firing = inp.fire && phase === 'play';
-      if (firing && !this.wasFiring) {
-        for (let i = 0; i < c.guns.length; i++) this.cds[i] = Math.max(this.cds[i], c.guns[i].delay * this.gunReload(i));
-      }
-      this.wasFiring = firing;
+      // the left button fires both main guns (a second one, group 1: the M3 Lee's turret 37mm). Bots trigger
+      // the second on its own (fire2), when it bears, so they don't waste rounds from the other
+      const fireGrp = [!!inp.fire && phase === 'play', !!(inp.fire || inp.fire2) && phase === 'play'];
+      this.wasFiringGrp = this.wasFiringGrp || [false, false];
       for (let i = 0; i < c.guns.length; i++) {
-        const g = c.guns[i], loading = this.cds[i] > 0;
+        const gp = c.guns[i].grp;
+        if (fireGrp[gp] && !this.wasFiringGrp[gp]) this.cds[i] = Math.max(this.cds[i], c.guns[i].delay * this.gunReload(i));
+      }
+      this.wasFiringGrp = fireGrp;
+      for (let i = 0; i < c.guns.length; i++) {
+        const g = c.guns[i], loading = this.cds[i] > 0, firing = fireGrp[g.grp];
         this.cds[i] -= dt;
         if (this.cds[i] <= 0) {
           // breech closes / fresh magazine seated (not between rounds of a magazine)
@@ -594,7 +607,7 @@ function createGame(opts = {}) {
         // battle stats for medals: heavies (and a light tank getting one), kills close together, kills in one
         // life, the battle's first kill
         const catOf = k => CATS[k.cls.cat] && CATS[k.cls.cat].key, st = src.stats;
-        if (/^ht/.test(catOf(t) || '')) { st.heavy = (st.heavy || 0) + 1; if (catOf(src) === 'lt') st.giant = (st.giant || 0) + 1; }
+        if (CATS[t.cls.cat] && CATS[t.cls.cat].heavy) { st.heavy = (st.heavy || 0) + 1; if (catOf(src) === 'lt') st.giant = (st.giant || 0) + 1; }
         if (!firstKill && phase === 'play') { firstKill = true; st.first = 1; }
         src.killTimes = src.killTimes.filter(k => time - k <= AWARDS.MULTI_WINDOW); src.killTimes.push(time);
         st.multi = Math.max(st.multi || 0, src.killTimes.length);
@@ -861,7 +874,7 @@ function createGame(opts = {}) {
     }
     // attackers with no spawn given go to the rear of the line they draw from, so the two match
     if (sp == null && t.team === ATTACKER) { const L = poolLine(t.team, null), k = REARS.findIndex(q => q.line === L); if (k >= 0) sp = -1 - k; }
-    r = r || [0, 0, 0, 0, 0];
+    r = r || CATS.map(() => 0);
     const inStock = id => classOk(id, t.team, sp) && r[CLASSES[id].cat] > 0;
     const ok = id => inStock(id) && logiWait(t, id) <= 0;
     let id = ok(want) ? want : null;
@@ -1214,7 +1227,7 @@ function createGame(opts = {}) {
     if (Math.abs(dy) / d < 0.45) return null;
     return { x: e.x + px * c - py * s, y: e.y + px * s + py * c };
   }
-  const isHeavy = c => !!CATS[c.cat] && (CATS[c.cat].key === 'ht' || CATS[c.cat].key === 'htd');
+  const isHeavy = c => !!CATS[c.cat] && !!CATS[c.cat].heavy;
   function botThink(t, dt) {
     const ai = t.ai, c = t.cls;
     if (ARMOR.REPAIR_KIT.enabled && phase === 'play' && time >= (t.kitAt || 0) && ARMOR.COMPONENT_IDS.some(k => t.parts[k].down > 4)) t.useKit();
@@ -1289,7 +1302,7 @@ function createGame(opts = {}) {
     ai.strafeT -= dt;
     if (ai.strafeT <= 0) { ai.strafeT = rand(1, 3); ai.strafe *= -1; }
 
-    let mx = 0, my = 0, ax = t.x + Math.cos(t.turA) * 200, ay = t.y + Math.sin(t.turA) * 200, fire = false;
+    let mx = 0, my = 0, ax = t.x + Math.cos(t.turA) * 200, ay = t.y + Math.sin(t.turA) * 200, fire = false, fire2 = false, turOk = false;
     if (t.hp < t.maxHp * (ai.scout ? 0.5 : 0.3) && ai.tgt) ai.retreat = true;      // scouts pull out earlier
     const rks = rearsOf(t.team), rear = rks.length ? REARS[rks.reduce((a, b) => (Math.hypot(REARS[a].x - t.x, REARS[a].y - t.y) < Math.hypot(REARS[b].x - t.x, REARS[b].y - t.y) ? a : b))] : null;
     if (t.hp > t.maxHp * 0.75 || !rear || Math.hypot(rear.x - t.x, rear.y - t.y) < 500) ai.retreat = false;
@@ -1303,7 +1316,9 @@ function createGame(opts = {}) {
       const tt = d / gunSpd;
       const a = Math.atan2(y + vy * tt - t.y, x + vx * tt - t.x) + ai.err;
       ax = t.x + Math.cos(a) * d; ay = t.y + Math.sin(a) * d;
-      return Math.abs(angDiff(t.turA, a)) < (c.guns[0].kind === 'mg' ? 0.35 : 0.16);
+      turOk = Math.abs(angDiff(t.turA, a)) < 0.16;                            // the turret (a second gun) bears
+      const ga = c.hullGun ? t.hullA + t.gunRel : t.turA;                     // the main gun: turret or sponson
+      return Math.abs(angDiff(ga, a)) < (c.guns[0].kind === 'mg' ? 0.35 : 0.16);
     };
 
     let holdFace = false, spot = null;
@@ -1325,7 +1340,7 @@ function createGame(opts = {}) {
       const via = WATER.route(t.x, t.y, rear.x, rear.y) || rear;      // over a bridge if there's water in the way
       const rx = via.x - t.x, ry = via.y - t.y, rd = Math.hypot(rx, ry) || 1;
       mx = rx / rd; my = ry / rd;
-      if (e) fire = aimAt(spot.x, spot.y, e.vx, e.vy) && Math.hypot(e.x - t.x, e.y - t.y) < reach * 0.8;
+      if (e) { const ok = Math.hypot(e.x - t.x, e.y - t.y) < reach * 0.8; fire = aimAt(spot.x, spot.y, e.vx, e.vy) && ok; fire2 = turOk && ok; }
     } else {
       // drive to the objective; turrets keep shooting on the way
       const p = points[ai.obj];
@@ -1364,23 +1379,25 @@ function createGame(opts = {}) {
         }
         // fighting without much driving to do: keep the (angled) front toward the enemy
         holdFace = c.style !== 'casemate' && Math.hypot(mx, my) < 0.4 && d < reach * 0.85;
-        fire = aimAt(spot.x, spot.y, e.vx, e.vy) && d < reach * 0.85;
+        fire = aimAt(spot.x, spot.y, e.vx, e.vy) && d < reach * 0.85; fire2 = turOk && d < reach * 0.85;
       } else if (ai.ob && !ai.ob.dead) {
         const o = ai.ob;
-        fire = aimAt(o.x, o.y, o.vx, o.vy) && Math.hypot(o.x - t.x, o.y - t.y) < (o === ai.gunTgt ? sight * 1.3 : o.E ? sight * 0.8 : 480);
+        const ok = Math.hypot(o.x - t.x, o.y - t.y) < (o === ai.gunTgt ? sight * 1.3 : o.E ? sight * 0.8 : 480);
+        fire = aimAt(o.x, o.y, o.vx, o.vy) && ok; fire2 = turOk && ok;
       }
     }
-    if (phase !== 'play') { mx = my = 0; fire = false; }
+    if (phase !== 'play') { mx = my = 0; fire = fire2 = false; }
     // don't waste rounds into a wall
-    if (fire && bldLine(t.x, t.y, ax, ay)) fire = false;
+    if ((fire || fire2) && bldLine(t.x, t.y, ax, ay)) fire = fire2 = false;
     if (mx || my) [mx, my] = steerAround(t, mx, my);
     // Bots think in "drive toward this world direction"; translate that into hull-relative controls.
     let th = 0, rot = 0;
     const ml = Math.min(1, Math.hypot(mx, my));
-    const aimHull = c.style === 'casemate' && e && !ai.retreat;
+    const aimHull = (c.style === 'casemate' || c.hullGun) && e && !ai.retreat;   // a sponson gun aims with the hull too
     if (aimHull) {
-      // casemates pivot the whole vehicle onto the target, then creep forward/back along it
-      rot = clamp(angDiff(Math.atan2(ay - t.y, ax - t.x), t.hullA) * 3, -1, 1);
+      // casemates pivot the whole vehicle onto the target (gun first: a rear-facing one backs onto it), then
+      // creep forward/back along it
+      rot = clamp(angDiff(Math.atan2(ay - t.y, ax - t.x), t.hullA + (c.caseA || 0)) * 3, -1, 1);
       th = clamp(mx * Math.cos(t.hullA) + my * Math.sin(t.hullA), -1, 1);
     } else if (holdFace && e) {
       // front toward the enemy, angled off-square so the plate is effectively thicker
@@ -1406,6 +1423,7 @@ function createGame(opts = {}) {
     // bots hose close targets with the roof MG
     botMgs(t, dt);
     t.input.ax = ax; t.input.ay = ay; t.input.fire = fire;
+    t.input.fire2 = c.grp2 >= 0 && fire2;          // a second main gun fires whenever the turret bears
   }
 
   // =====================================================================
@@ -2074,7 +2092,7 @@ function createGame(opts = {}) {
     for (const k of tanks) {
       if (!k.alive) continue;
       T.push([k.id, TEAM_IDS.indexOf(k.team), k.cls.idx, r1(k.x), r1(k.y), r3(k.hullA), r3(k.turA), r1(k.r),
-        r2(k.hp / k.maxHp), k.invuln > 0 ? 1 : 0, k.name, k.cls.mgs ? k.mgRel.map(r2) : 0, k.rank, k.partsFx(), k.lights ? 1 : 0, k.honk ? 1 : 0]);
+        r2(k.hp / k.maxHp), k.invuln > 0 ? 1 : 0, k.name, k.cls.mgs ? k.mgRel.map(r2) : 0, k.rank, k.partsFx(), k.lights ? 1 : 0, k.honk ? 1 : 0, k.cls.hullGun ? r3(k.gunRel) : 0]);
     }
     const B = [];
     // last field: 1 if this client fired it (so it can draw its own rounds differently)
@@ -2110,6 +2128,7 @@ function createGame(opts = {}) {
         // reload progress; a magazine gun only shows it while changing magazines (am = rounds left)
         rl: !t.alive || !t.cls.guns.length ? 0 : t.cls.guns[0].clip ? (t.magLoad[0] ? r2(clamp(t.cds[0] / t.gunReload(0), 0, 1)) : 0) : r2(clamp(t.cds[0] / t.gunReload(0), 0, 1)),
         am: t.cls.guns.length && t.cls.guns[0].clip ? t.ammo[0] : undefined,
+        rl2: t.alive && t.cls.grp2 >= 0 ? r2(clamp(t.cds[t.cls.grp2] / t.gunReload(t.cls.grp2), 0, 1)) : undefined,   // second gun's reload
         // support trucks: guns still carried, building progress (0..1), and guns of yours standing
         sv: t.cls.support ? [t.supply, t.build ? r2(t.build.t / SUPPORT.BUILD.time) : 0, ...gunLimit(t)] : undefined,
         // main gun ammo: AP left, APCR left, which is loaded (0 AP, 1 APCR)

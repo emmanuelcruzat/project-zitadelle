@@ -47,7 +47,7 @@ const RIBBONS = {
 const STATS = {
   kills: 'enemies destroyed',
   deaths: 'times knocked out',
-  heavy: 'heavy tanks and heavy tank destroyers destroyed',
+  heavy: 'heavy tanks, heavy tank destroyers and assault guns destroyed',
   giant: 'heavies destroyed while in a light tank',
   multi: 'most kills within MULTI_WINDOW seconds of each other',
   streak: 'most kills in one life',
@@ -68,7 +68,7 @@ const MEDALS = {
   lightning: { name: 'Lightning Strike',  shape: 'star',   stripes: ['#2c3d5a', '#f2c84a', '#2c3d5a'], need: { multi: [2, 3, 4] },
                desc: 'Destroy {n} enemy vehicles within 8 seconds of each other.' },
   hunter:    { name: 'Heavy Hunter',      shape: 'disc',   stripes: ['#43160f', '#c8a24a', '#43160f'], need: { heavy: [3, 5, 7] },
-               desc: 'Destroy {n} heavy tanks or heavy tank destroyers.' },
+               desc: 'Destroy {n} heavy tanks, heavy tank destroyers or assault guns.' },
   underdog:  { name: 'Giant Slayer',      shape: 'disc',   stripes: ['#3b4a1e', '#f2c84a', '#3b4a1e'], need: { giant: 1 },
                desc: 'Destroy a heavy while driving a light tank.' },
   crippler:  { name: 'Crippler',          shape: 'cross',  stripes: ['#3d3324', '#b98d3a', '#3d3324'], need: { parts: [25, 40, 60] },

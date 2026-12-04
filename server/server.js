@@ -27,6 +27,7 @@ const FILES = {
   '/europe.js':  ['public/europe.js', 'application/javascript; charset=utf-8'],
   '/shared.js':  ['shared/shared.js', 'application/javascript; charset=utf-8'],
   '/armor.js':   ['shared/armor.js', 'application/javascript; charset=utf-8'],
+  '/traits.js':  ['shared/traits.js', 'application/javascript; charset=utf-8'],
   '/awards.js':  ['shared/awards.js', 'application/javascript; charset=utf-8'],
   '/conditions.js': ['shared/conditions.js', 'application/javascript; charset=utf-8'],
   '/support.js': ['shared/support.js', 'application/javascript; charset=utf-8'],
