@@ -111,8 +111,9 @@ function createGame(opts = {}) {
   // Reserve pools. The attacker has one per open attack line (its RESERVES split evenly); a defeated line's
   // pool is lost with it. The defender has a single pool.
   let reserves = null;
+  let deployed = { axis: 0, allies: 0 };   // vehicles each side has sent in this battle (the end screen's team stats)
   function resetReserves() {
-    reserves = {};
+    reserves = {}; deployed = { axis: 0, allies: 0 };
     for (const team of ['axis', 'allies']) {
       reserves[team] = RANGE ? { all: RESERVES[team].map(() => 999) }   // the range: unlimited
         : team === ATTACKER && !HOLD
@@ -636,10 +637,11 @@ function createGame(opts = {}) {
   function updatePoints(dt) {
     for (const p of points) {
       // each vehicle counts its capture weight (light tanks 2, see armor.js), not just 1
-      // svd / svs: how much of each side's count its support trucks add beyond 1 each (shown on the HUD as "(+n)")
+      // svd / svs: how much of each side's count its vehicles add beyond 1 each (light tanks and support trucks;
+      // the HUD shows the vehicles, then this as "(+n)")
       let nd = 0, ns = 0, svd = 0, svs = 0;
       for (const t of tanks) if (t.alive && inZone(t, p)) {
-        const extra = t.cls.support ? t.cls.capture - 1 : 0;
+        const extra = Math.max(0, (t.cls.capture || 1) - 1);
         if (t.team === 'axis') { nd += t.cls.capture; svd += extra; } else { ns += t.cls.capture; svs += extra; }
       }
       p.nd = nd; p.ns = ns; p.svd = svd; p.svs = svs;
@@ -743,12 +745,20 @@ function createGame(opts = {}) {
       for (let i = obstacles.length - 1; i >= 0; i--) if (obstacles[i].E) obstacles.splice(i, 1);   // built guns go with the battle
       firstKill = false;
       cond = pickConditions();
+      // Nobody carries a vehicle over from the last battle: it would skip the new battle's reserves and
+      // logistics load (a free Jagdtiger). Bots redeploy through the usual rules; players are taken off the
+      // field (no death counted, no wreck) and choose a vehicle and point on the deploy map.
+      ev({ e: 'rn' });
       for (const t of tanks) {
         t.resetStats();
-        if (t.isBot) { if (t.alive) { t.placeAt(null); t.hp = t.maxHp; t.resetParts(); } else respawnBot(t); }
-        else if (t.alive) { t.placeAt(null); t.hp = t.maxHp; t.resetParts(); }
+        if (t.isBot) { respawnBot(t); continue; }
+        if (!t.alive) continue;
+        if (t.build) cancelBuild(t);
+        t.alive = false; t.hp = 0; t.deathTime = time;
+        t.deathX = t.x; t.deathY = t.y;
+        t.dmgBy.clear(); t.lifeKills = 0;
+        if (t.client) pev(t, { e: 'die', kn: 'New battle — choose your vehicle', kt: null, kc: '', score: 0, kills: 0, deaths: 0, secs: 0 });
       }
-      ev({ e: 'rn' });
     }
   }
 
@@ -773,6 +783,22 @@ function createGame(opts = {}) {
       forceWin(w, 4);
     }
   }
+  // each side's battle, for the end screen: totals over everyone who fought (bots included) and its best crews
+  // [name, nation, rank, score, kills, deaths, is a player, id]
+  function teamSummary() {
+    const out = {};
+    for (const team of ['axis', 'allies']) {
+      const list = tanks.filter(k => !k.dummy && k.team === team), sum = f => list.reduce((n, k) => n + (f(k) || 0), 0);
+      out[team] = {
+        score: sum(k => k.score), kills: sum(k => k.kills), losses: sum(k => k.deaths),
+        caps: sum(k => k.stats.capture), neut: sum(k => k.stats.neutral), parts: sum(k => k.stats.parts), guns: sum(k => k.stats.built),
+        used: deployed[team], left: poolSum(reserveTotal(team)), crews: list.length,
+        top: list.slice().sort((a, b) => b.score - a.score).slice(0, 5)
+          .map(k => [k.name, k.cls ? k.cls.faction : k.nation || '', k.rank, k.score, k.kills, k.deaths, k.client ? 1 : 0, k.id]),
+      };
+    }
+    return out;
+  }
   function forceWin(w, why = 0) {
     winner = w; winWhy = why;
     // each player's battle in ribbons and medals, for the end screen (graded before the phase changes)
@@ -782,11 +808,13 @@ function createGame(opts = {}) {
       t.checkMedals(true, topScore);
       const rb = {};
       for (const id in AWARDS.RIBBONS) if (t.stats[id]) rb[id] = t.stats[id];
-      pev(t, { e: 'bs', rb, md: Object.entries(t.medals) });
+      const st = t.stats;
+      pev(t, { e: 'bs', rb, md: Object.entries(t.medals),
+        st: { score: t.score, kills: t.kills, deaths: t.deaths, rank: t.rank, streak: st.streak || 0, heavy: st.heavy || 0, parts: st.parts || 0, multi: st.multi || 0 } });
     }
     phase = 'end'; phaseEnd = time + ROUND_END;
     nextMap = opts.pickNext ? opts.pickNext() : null;
-    ev({ e: 're', w: winner, why, nx: nextMap ? nextMap.name : '' });
+    ev({ e: 're', w: winner, why, nx: nextMap ? nextMap.name : '', ts: teamSummary() });
   }
 
   // The chosen point is under attack: walk back along the line toward your own side (attackers toward
@@ -854,7 +882,7 @@ function createGame(opts = {}) {
       else if (t.client && classOk(want, t.team, sp)) pev(t, { e: 'm', text: `No ${CATS[CLASSES[want].cat].name.toLowerCase()} left in reserve — deploying a ${CLASSES[id].name}`, d: 3.5 });
     }
     if (!RANGE) {                            // the range: no reserves used, no logistics load
-      r[CLASSES[id].cat]--;
+      r[CLASSES[id].cat]--; deployed[t.team]++;
       const lo = logiHolder(t);
       lo.logiEnd = Math.max(lo.logiEnd || 0, time) + ARMOR.logiOf(id);
     }
