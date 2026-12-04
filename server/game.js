@@ -6,7 +6,7 @@ const {
   WORLD, CENTER, REARS, TEAM_SIZE, enemyOf, viewSize, bldCollide, bldHit, bldLine,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, TEAM_IDS, KINDS,
   RANKS, rankForScore, ATTACKER, DEFENDER, CAP_R, CAP_POINTS, GOALS, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, HOLD, RANGE, TICKETS, TICKET_DRAIN, CATS, RESERVES,
-  RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, HULL_TRAVERSE_MULT, SPEED_PER_KPH, SPEED_MULT, UNITS_PER_M, CASEMATE_ARC, WATER, OPEN_LINES, WOODS,
+  RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, HULL_TRAVERSE_MULT, SPEED_PER_KPH, SPEED_MULT, UNITS_PER_M, CASEMATE_ARC, WATER, OPEN_LINES, WOODS, HEDGES,
   SIDE_NATIONS, LINE_NATIONS, nationsAt, sideName, classOk, startClass,
 } = Z;
 // armour / penetration data lives in its own file, keyed by vehicle id
@@ -988,6 +988,14 @@ function createGame(opts = {}) {
   // =====================================================================
   // Bots
   // =====================================================================
+  // How hard a vehicle is to pick out where it stands, as a divisor on how far away it can be spotted: in a wood
+  // (WOODS.HIDE), tucked in against a hedgerow (HEDGES.HIDE: within reach of its line, the hedge's points being
+  // 30 apart), or in the open (1).
+  function coverOf(e) {
+    if (WOODS.inside(e.x, e.y)) return WOODS.HIDE;
+    if (HEDGES.near(e.x, e.y, e.r + HEDGES.W / 2 + 15)) return HEDGES.HIDE;
+    return 1;
+  }
   function botRange(c) {
     if (!c.guns.length) return 0;
     if (c.guns.some(g => g.kind === 'rocket')) return 520;
@@ -1248,7 +1256,7 @@ function createGame(opts = {}) {
         const d = Math.hypot(e.x - t.x, e.y - t.y) * (bldLine(t.x, t.y, e.x, e.y) ? 1.6 : 1)
           * (ws.ratio >= 1 ? 1 : tracksTarget ? 1.3 : ws.ratio >= 0.7 ? 1.6 : 2.6)
           / (isSpotted(t.team, e) ? SPOT_REACH : 1)
-          * (WOODS.inside(e.x, e.y) && !isSpotted(t.team, e) ? WOODS.HIDE : 1)   // hard to pick out among the trees
+          * (!isSpotted(t.team, e) ? coverOf(e) : 1)   // hard to pick out among the trees or against a hedge
           * (e.lights ? COND.sightOf(cond) : 1);   // headlights in the dark: seen as far as on a clear day
         if (d < bd) { bd = d; best = e; }
       }
@@ -1620,7 +1628,7 @@ function createGame(opts = {}) {
       if (!t.alive || t.team === o.team || t.invuln > 0) continue;
       const brg = Math.atan2(t.y - o.y, t.x - o.x), inArc = Math.abs(angDiff(brg, o.a)) <= E.arc + 0.08;
       const d = Math.hypot(t.x - o.x, t.y - o.y) * (inArc ? 1 : 1.5)   // ones it must swing round for count as further
-        * (WOODS.inside(t.x, t.y) && !isSpotted(o.team, t) ? WOODS.HIDE : 1)
+        * (!isSpotted(o.team, t) ? coverOf(t) : 1)
         / (isSpotted(o.team, t) ? SPOT_REACH : 1)
         * (t.lights ? COND.sightOf(cond) : 1);
       if (d < bd && !bldLine(o.x, o.y, t.x, t.y)) { bd = d; best = t; }
