@@ -732,7 +732,12 @@ const OB = {
   bunker: { r: 80, hp: 3600, body: 70, mass: Infinity, resist: 30, gun: true },
 };
 // anti-tank guns built by support trucks (shared/support.js): heavy to shove, they stop a round or two
-for (const [id, E] of Object.entries(SUPPORT.EMPLACEMENTS)) OB[id] = { r: E.r, hp: E.hp, body: 26, mass: 10, resist: 10, empl: id, E };
+for (const [id, E] of Object.entries(SUPPORT.EMPLACEMENTS)) OB[id] = { r: E.r, hp: E.hp, body: 26, mass: 10, resist: 10, mgTake: E.mgTake ?? SUPPORT.BUILD.mgTake, empl: id, E };
+// field works built by support trucks (tank traps, mines, repair depot): their own physics flags in support.js WORKS
+for (const [id, W] of Object.entries(SUPPORT.WORKS)) {
+  OB[id] = { r: W.r, hp: W.hp, body: W.body || 0, mass: W.mass ?? Infinity, resist: W.resist ?? 10, ramTake: W.ramTake ?? 1, mgTake: W.mgTake ?? SUPPORT.BUILD.mgTake,
+    shellsPass: !!W.shellsPass, ghost: !!W.ghost, explosive: W.explosive || false, work: id, W };
+}
 const OB_TYPES = Object.keys(OB);
 
 const Z = {

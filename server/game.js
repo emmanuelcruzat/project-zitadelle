@@ -89,6 +89,7 @@ function createGame(opts = {}) {
   let nextId = 1;
   let time = 0;
   const tanks = [], obstacles = [], bullets = [];
+  const lobs = [];   // mortar bombs in the air: they fly over everything and burst where they were aimed
   const obCount = { crate: 0, drum: 0, depot: 0, bunker: 0 };
 
   // attack-line state
@@ -256,14 +257,16 @@ function createGame(opts = {}) {
         const ok = rearsOf(this.team), mine = this.cls ? ok.filter(k => nationsAt(this.team, -1 - k).includes(this.cls.faction)) : ok;
         rk = mine.length ? pick(mine) : ok.length ? pick(ok) : REARS.findIndex(r => r.team === this.team);
       }
-      const c = p || REARS[rk], spread = p ? p.r * 0.6 : 320;
+      const hq = this.spawnHq;   // deploying at a forward HQ: round it, clear of it and anything else built there
+      const c = hq || p || REARS[rk], spread = hq ? hq.W.spread : p ? p.r * 0.6 : 320;
       for (let i = 0; i < 30; i++) {
-        const a = rand(0, TAU), d = Math.sqrt(Math.random()) * spread;
+        const a = rand(0, TAU), d = hq ? hq.r + this.r + 10 + Math.random() * spread : Math.sqrt(Math.random()) * spread;
         this.x = clamp(c.x + Math.cos(a) * d, 60, WORLD - 60); this.y = clamp(c.y + Math.sin(a) * d, 60, WORLD - 60);
-        if (!bldHit(this.x, this.y, this.r + 12)) break;
+        if (!bldHit(this.x, this.y, this.r + 12) && !(hq && (WATER.hit(this.x, this.y, this.r + 6)
+          || obstacles.some(o => !o.dead && !o.T.ghost && Math.hypot(o.x - this.x, o.y - this.y) < o.r + this.r + 6)))) break;
       }
       this.vx = this.vy = 0; this.invuln = 3; this.lights = false;
-      this.supply = this.cls.support ? SUPPORT.BUILD.carry : 0; this.build = null;   // support trucks: guns carried
+      this.supply = this.cls.support ? SUPPORT.carryOf(this.clsId) : 0; this.build = null;   // support trucks: supplies carried
       this.hullA = Math.atan2(CENTER - this.y, CENTER - this.x); this.turA = this.hullA; this.gunRel = 0;
     }
     gunReload(i) {
@@ -619,7 +622,7 @@ function createGame(opts = {}) {
         if (at && at.owner === src.team) { src.award('Defending', SCORE.defend); src.ribbon('defend'); }
       }
     } else if (src && src.kind === 'ob') {
-      kn = src.E ? src.E.name : src.type === 'bunker' ? 'Pillbox' : 'Fuel drum';
+      kn = src.E ? src.E.name : src.W ? src.W.name : src.type === 'bunker' ? 'Pillbox' : 'Fuel drum';
     }
     // everyone else who did real damage recently gets an assist
     for (const [a, d] of t.dmgBy) {
@@ -751,11 +754,11 @@ function createGame(opts = {}) {
       phase = 'play'; winner = null; winWhy = 0; nextMap = null;
       battleEnd = time + BATTLE_TIME;
       resetPoints();
-      bullets.length = 0;
+      bullets.length = 0; lobs.length = 0;
       // fresh battle, fresh logistics (before the bots below redeploy)
       for (const c of clients) c.logiEnd = 0;
       for (const t of tanks) t.logiEnd = 0;
-      for (let i = obstacles.length - 1; i >= 0; i--) if (obstacles[i].E) obstacles.splice(i, 1);   // built guns go with the battle
+      for (let i = obstacles.length - 1; i >= 0; i--) if (obstacles[i].E || obstacles[i].W) obstacles.splice(i, 1);   // built guns and works go with the battle
       firstKill = false;
       cond = pickConditions();
       // Nobody carries a vehicle over from the last battle: it would skip the new battle's reserves and
@@ -928,9 +931,13 @@ function createGame(opts = {}) {
 
   function damageOb(o, amt, src) {
     if (o.dead) return;
-    o.hp -= amt;
+    o.hp -= amt; o.lastHit = time;
     if (o.hp <= 0) {
       o.dead = true; if (obCount[o.type] !== undefined) obCount[o.type]--;
+      if (o.W) {   // a field work destroyed
+        if (o.owner && o.owner.build && o.owner.build.o === o) o.owner.build = null;
+        if (src && src.kind === 'tank' && src.team !== o.team && !o.W.hidden) src.award(`${o.W.short} Destroyed`, o.W.score || 0);
+      }
       if (o.E) {   // a built anti-tank gun knocked out
         if (o.owner && o.owner.build && o.owner.build.o === o) o.owner.build = null;
         ev({ e: 'x', x: r1(o.x), y: r1(o.y), s: 34 });
@@ -940,7 +947,7 @@ function createGame(opts = {}) {
         }
       }
       ev({ e: 'd', x: r1(o.x), y: r1(o.y), o: o.ti, r: o.r });
-      if (o.T.explosive) explode(o.x, o.y, 100, 42, null, src, o);
+      if (o.T.explosive) { const [rad, dmg] = o.T.explosive === true ? [100, 42] : o.T.explosive; explode(o.x, o.y, rad, dmg, null, src, o); }
       if (o.type === 'bunker') {
         bunkerRespawn = time + 60;
         ev({ e: 'x', x: r1(o.x), y: r1(o.y), s: 120 });
@@ -1180,13 +1187,21 @@ function createGame(opts = {}) {
     t.input.mg = ai.burstOn && !bldLine(t.x, t.y, m.x, m.y);
   }
 
+  // solid field works (tank traps, depots) in the way of t at x,y; it can't know about enemy mines
+  function worksHit(t, x, y, r) {
+    for (const o of gridAt(x, y)) {
+      if (o.kind !== 'ob' || o.dead || !o.W || o.T.ghost || (o.W.hidden && o.team !== t.team)) continue;
+      if (Math.hypot(o.x - x, o.y - y) < o.r + r) return true;
+    }
+    return false;
+  }
   // Look ahead along the wanted direction and swing round buildings instead of driving into them.
   function steerAround(t, mx, my) {
     const ai = t.ai, a0 = Math.atan2(my, mx), ml = Math.hypot(mx, my);
     const clear = a => {
       for (const d of [t.r + 25, t.r + 80, t.r + 150]) {
         const x = t.x + Math.cos(a) * d, y = t.y + Math.sin(a) * d;
-        if (bldHit(x, y, t.r * 0.95) || WATER.hit(x, y, t.r * 0.95)) return false;
+        if (bldHit(x, y, t.r * 0.95) || WATER.hit(x, y, t.r * 0.95) || worksHit(t, x, y, t.r * 0.95)) return false;
       }
       return true;
     };
@@ -1281,7 +1296,7 @@ function createGame(opts = {}) {
       // only plink at nearby obstacles; bots no longer drive off to farm them
       let bo = null, bs = 0;
       for (const o of obstacles) {
-        if (o.dead || o.team === t.team) continue;
+        if (o.dead || o.team === t.team || (o.W && (o.T.shellsPass || o.W.hidden))) continue;   // no use shelling traps; mines it can't see
         const d = Math.hypot(o.x - t.x, o.y - t.y);
         if (d > (o.E ? sight * 0.8 : 480) || (o.E && bldLine(t.x, t.y, o.x, o.y))) continue;
         const s = (o.E ? 3 : o.T.explosive ? 2 : 1) / (d + 150);
@@ -1524,7 +1539,7 @@ function createGame(opts = {}) {
       outer:
       for (let cy = y0; cy <= y1; cy++) for (let cx = x0; cx <= x1; cx++) {
         for (const o of grid[cy * GN + cx]) {
-          if (o.kind !== 'ob' || o.dead || o._st === stamp) continue;
+          if (o.kind !== 'ob' || o.dead || o._st === stamp || o.T.ghost) continue;
           o._st = stamp;
           const dx = o.x - t.x, dy = o.y - t.y, rr = t.r + o.r;
           if (dx * dx + dy * dy >= rr * rr) continue;
@@ -1536,7 +1551,7 @@ function createGame(opts = {}) {
           o.vx += nx * ov * 3 * so; o.vy += ny * ov * 3 * so;
           if (!(o.team && o.team === t.team)) {   // no ramming damage either way between a side and its own guns
             t.damage(o.T.body * dt, o);
-            damageOb(o, t.bodyDps * dt, t);
+            damageOb(o, t.bodyDps * dt * o.T.ramTake, t);
           }
           if (!t.alive) break outer;
         }
@@ -1544,6 +1559,7 @@ function createGame(opts = {}) {
     }
 
     updateObstacles(dt);
+    updateLobs(dt);
     updateBullets(dt);
     updatePoints(dt);
     updateBattle(dt);
@@ -1555,83 +1571,125 @@ function createGame(opts = {}) {
   }
 
   // =====================================================================
-  // Support trucks and the anti-tank guns they build (shared/support.js)
+  // Support trucks and what they build (shared/support.js): anti-tank guns and field works
   // =====================================================================
   const BUILD = SUPPORT.BUILD;
-  const emplOf = t => SUPPORT.EMPLACEMENTS[SUPPORT.TRUCK_BUILDS[t.clsId]];
-  // guns of t's standing (finished or being built)
-  const gunsOf = (t, E) => obstacles.reduce((n, o) => n + (o.E && !o.dead && o.owner === t && (!E || o.E === E) ? 1 : 0), 0);
-  // how many guns this player has standing that count against the limit for the gun its truck builds, and that limit:
-  // a gun with its own max (the heavy ones) counts only its own kind; the rest count all of the player's guns
-  const gunLimit = t => {
-    const E = emplOf(t);
-    return E && E.max ? [gunsOf(t, E), E.max] : [gunsOf(t), BUILD.maxAlive];
-  };
-  // start building in front of the truck (or, while building, stop); returns a message if it can't
-  function startBuild(t) {
+  // t's structures of kind id standing (finished or being built); no id: its guns without a max of their own
+  const builtOf = (t, id) => obstacles.reduce((n, o) => n + (!o.dead && o.owner === t && (id ? o.type === id : !!o.E && !o.E.max) ? 1 : 0), 0);
+  // [how many of kind id t has standing that count against its limit, that limit]. A gun with its own max (the
+  // heavy ones) counts only its own kind; the other guns share BUILD.maxAlive; each field work has its own max.
+  function buildLimit(t, id) {
+    const E = SUPPORT.EMPLACEMENTS[id];
+    if (E) return E.max ? [builtOf(t, id), E.max] : [builtOf(t), BUILD.maxAlive];
+    const W = SUPPORT.WORKS[id];
+    return W ? [builtOf(t, id), W.max || Infinity] : [0, 0];
+  }
+  // is there room for kind id at x,y for team? (not on houses, water, other obstacles, any vehicle, or off the
+  // map). Enemy mines don't count: being refused there would give them away.
+  function roomFor(id, x, y, team) {
+    const r = OB[id].r;
+    return x > r && y > r && x < WORLD - r && y < WORLD - r && !bldHit(x, y, r + 6) && !WATER.hit(x, y, r + 4)
+      && !obstacles.some(o => !o.dead && !(o.T.ghost && o.team !== team) && Math.hypot(o.x - x, o.y - y) < o.r + r + 6)
+      && !tanks.some(k => k.alive && Math.hypot(k.x - x, k.y - y) < k.r + r);
+  }
+  // Start building kind id (default: the truck's gun) at x,y facing a (default: in front of the truck, facing
+  // the way it faces). While building, a call without a kind stops it. Returns a message if it can't build.
+  function startBuild(t, id, x, y, a) {
     if (!t.cls.support) return null;
-    if (t.build) { cancelBuild(t, 'Building cancelled'); return null; }
+    if (t.build) { if (!id) cancelBuild(t, 'Building cancelled'); return id ? 'Already building: press the build key to stop' : null; }
     if (phase !== 'play') return 'Wait for the battle to start';
-    const E = emplOf(t);
-    if (!E) return null;
-    if (t.supply <= 0) return 'No guns left on the truck: drive back to your rear to reload';
-    const [up, lim] = gunLimit(t);
-    if (up >= lim) return `You already have ${lim} ${E.max ? E.name + 's' : 'guns'} standing`;
+    id = id || SUPPORT.buildsOf(t.clsId)[0];
+    if (!SUPPORT.buildsOf(t.clsId).includes(id)) return null;
+    const S = SUPPORT.structOf(id), cost = SUPPORT.costOf(id), r = OB[id].r;
+    if (t.supply < cost) return t.supply <= 0 ? 'No supplies left: drive back to your rear to reload' : `Not enough supplies: the ${S.name} needs ${cost}`;
+    const [up, lim] = buildLimit(t, id);
+    if (up >= lim) return `${S.short || (S.max ? S.name : 'Anti-tank guns')}: you already have ${lim} standing, the most you can`;
     if (Math.hypot(t.vx, t.vy) > BUILD.still) return 'Stop the truck to build';
-    const c = Math.cos(t.hullA), sn = Math.sin(t.hullA), d = t.hl + BUILD.ahead + E.r;
-    const x = t.x + c * d, y = t.y + sn * d;
-    const room = x > E.r && y > E.r && x < WORLD - E.r && y < WORLD - E.r && !bldHit(x, y, E.r + 6) && !WATER.hit(x, y, E.r + 4)
-      && !obstacles.some(o => !o.dead && Math.hypot(o.x - x, o.y - y) < o.r + E.r + 6)
-      && !tanks.some(k => k.alive && k !== t && Math.hypot(k.x - x, k.y - y) < k.r + E.r);
-    if (!room) return 'No room to set a gun down there';
-    const id = SUPPORT.TRUCK_BUILDS[t.clsId];
-    const o = { id: nextId++, kind: 'ob', type: id, ti: OB_TYPES.indexOf(id), T: OB[id], E, x, y, vx: 0, vy: 0, r: E.r,
-      hp: E.hp, maxHp: E.hp, a: t.hullA, grow: 0, cd: 1.5, gunA: t.hullA, dead: false, team: t.team, owner: t };
+    if (typeof a !== 'number' || !isFinite(a)) a = t.hullA;
+    if (typeof x !== 'number' || typeof y !== 'number' || !isFinite(x) || !isFinite(y)) {
+      const d = t.hl + BUILD.ahead + r;
+      x = t.x + Math.cos(t.hullA) * d; y = t.y + Math.sin(t.hullA) * d;
+    }
+    if (Math.hypot(x - t.x, y - t.y) > BUILD.reach + 1) return 'Too far from the truck';
+    if (!roomFor(id, x, y, t.team)) return 'No room to build there';
+    if (obstacles.some(o => !o.dead && (o.E || o.W) && !(o.W && o.W.hidden && o.team !== t.team) && Math.hypot(o.x - x, o.y - y) < BUILD.spacing))
+      return 'No room: too close to another emplacement';
+    const E = SUPPORT.EMPLACEMENTS[id] || null, W = SUPPORT.WORKS[id] || null;
+    const o = { id: nextId++, kind: 'ob', type: id, ti: OB_TYPES.indexOf(id), T: OB[id], E, W, x, y, vx: 0, vy: 0, r,
+      hp: OB[id].hp, maxHp: OB[id].hp, a, grow: 0, cd: 1.5, gunA: a, dead: false, team: t.team, owner: t };
     obstacles.push(o);
-    t.build = { o, t: 0 };
-    if (t.client) pev(t, { e: 'm', text: `Emplacing a ${E.name}: keep the truck still`, d: 2 });
+    t.build = { o, t: 0, time: SUPPORT.timeOf(id), cost };
+    if (t.client) pev(t, { e: 'm', text: `${E ? 'Emplacing a' : 'Building:'} ${S.name}: keep the truck still`, d: 2 });
+    return null;
+  }
+  // Dismantle structure id (one of t's own, if support.js lets it be) for its cost back; the truck must stay
+  // still while it's taken down, like building. Returns a message if it can't.
+  function startSalvage(t, id) {
+    if (!t.cls.support) return null;
+    if (t.build) return 'Already busy: press the build key to stop';
+    if (phase !== 'play') return 'Wait for the battle to start';
+    const o = obstacles.find(q => q.id === id && !q.dead);
+    if (!o || o.owner !== t || !(o.E || o.W) || o.grow < 1) return 'You can only dismantle what you built';
+    if (!SUPPORT.salvageOf(o.type)) return `The ${SUPPORT.structOf(o.type).name} can't be dismantled`;
+    if (Math.hypot(o.x - t.x, o.y - t.y) > BUILD.reach + o.r) return 'Too far from the truck';
+    if (Math.hypot(t.vx, t.vy) > BUILD.still) return 'Stop the truck to dismantle';
+    t.build = { o, t: 0, time: SUPPORT.salvageTimeOf(o.type), cost: SUPPORT.costOf(o.type), salvage: true };
+    if (t.client) pev(t, { e: 'm', text: `Dismantling the ${SUPPORT.structOf(o.type).name}: keep the truck still`, d: 2 });
     return null;
   }
   function cancelBuild(t, msg) {
     if (!t.build) return;
-    t.build.o.dead = true;
+    if (!t.build.salvage) t.build.o.dead = true;   // a half-built one goes; a half-dismantled one stays
     t.build = null;
     if (msg && t.client) pev(t, { e: 'm', text: msg, d: 1.6 });
   }
   function updateBuild(t, dt) {
     if (!t.cls.support) return;
     // reload at one of your side's rears
-    if (t.supply < BUILD.carry && rearsOf(t.team).some(k => Math.hypot(REARS[k].x - t.x, REARS[k].y - t.y) < 320)) {
-      t.supply = BUILD.carry;
-      if (t.client) pev(t, { e: 'm', text: `Truck reloaded: ${BUILD.carry} guns`, d: 1.6 });
+    const carry = SUPPORT.carryOf(t.clsId);
+    if (t.supply < carry && rearsOf(t.team).some(k => Math.hypot(REARS[k].x - t.x, REARS[k].y - t.y) < 320)) {
+      t.supply = carry;
+      if (t.client) pev(t, { e: 'm', text: `Truck reloaded: ${carry} supplies`, d: 1.6 });
     }
     const b = t.build;
     if (!b) return;
-    if (b.o.dead) { t.build = null; if (t.client) pev(t, { e: 'm', text: 'The gun was knocked out before it was ready', d: 1.8 }); return; }
+    if (b.o.dead) { t.build = null; if (t.client) pev(t, { e: 'm', text: `The ${b.o.E ? 'gun' : 'work'} was destroyed before ${b.salvage ? 'it was dismantled' : 'it was ready'}`, d: 1.8 }); return; }
     if (Math.hypot(t.vx, t.vy) > BUILD.still * 1.5 || phase !== 'play') { cancelBuild(t, 'Building stopped: the truck moved'); return; }
     b.t += dt;
-    b.o.grow = Math.min(1, b.t / BUILD.time);
-    if (b.t >= BUILD.time) {
-      t.build = null; t.supply--;
-      t.award('Gun Emplaced', BUILD.score); t.ribbon('built');
-    }
-  }
-  // a built gun's crew: engage the nearest enemy vehicle it can see inside its arc
-  function gunThink(o, dt) {
-    if (o.grow < 1) {   // still being built (a builder that's gone leaves nothing behind)
-      if (!o.owner || !o.owner.build || o.owner.build.o !== o) o.dead = true;
+    if (b.salvage) {
+      if (b.t < b.time) return;
+      t.build = null; b.o.dead = true;
+      const got = Math.min(b.cost, carry - t.supply);
+      t.supply += got;
+      if (t.client) pev(t, { e: 'm', text: got < b.cost ? `Dismantled: +${got} supplies (the truck is full)` : `Dismantled: +${got} supplies`, d: 1.8 });
       return;
     }
+    b.o.grow = Math.min(1, b.t / b.time);
+    if (b.t >= b.time) {
+      t.build = null; t.supply = Math.max(0, t.supply - b.cost);
+      if (b.o.E) { t.award('Gun Emplaced', BUILD.score); t.ribbon('built'); }
+      else t.award(`${b.o.W.short} Built`, b.o.W.score || 0);
+    }
+  }
+  // a structure still being built goes if its builder is gone (or has moved on to something else)
+  function builderGone(o) { return o.grow < 1 && (!o.owner || !o.owner.build || o.owner.build.o !== o); }
+  // a built gun's crew: engage the nearest enemy vehicle it can see inside its arc
+  function gunThink(o, dt) {
+    if (o.grow < 1) { if (builderGone(o)) o.dead = true; return; }   // a builder that's gone leaves nothing behind
+    if (o.E.kind === 'mortar') { mortarThink(o, dt); return; }
     const E = o.E, sight = 900 * E.fov * COND.sightOf(cond);   // the same rule as vehicles' sight
     let best = null, bd = sight;
     for (const t of tanks) {
       if (!t.alive || t.team === o.team || t.invuln > 0) continue;
       const brg = Math.atan2(t.y - o.y, t.x - o.x), inArc = Math.abs(angDiff(brg, o.a)) <= E.arc + 0.08;
+      // like a bot tank: one behind a house still gets tracked (the crew lays the gun on where it'll come out),
+      // it just counts as further away, so one it can actually hit comes first
       const d = Math.hypot(t.x - o.x, t.y - o.y) * (inArc ? 1 : 1.5)   // ones it must swing round for count as further
+        * (bldLine(o.x, o.y, t.x, t.y) ? 1.6 : 1)
         * (!isSpotted(o.team, t) ? coverOf(t) : 1)
         / (isSpotted(o.team, t) ? SPOT_REACH : 1)
         * (t.lights ? COND.sightOf(cond) : 1);
-      if (d < bd && !bldLine(o.x, o.y, t.x, t.y)) { bd = d; best = t; }
+      if (d < bd) { bd = d; best = t; }
     }
     o.cd -= dt;
     const turn = E.traverse * Math.PI / 180 * TRAVERSE_MULT * dt, spd = 620 * E.gun.spd;
@@ -1643,6 +1701,7 @@ function createGame(opts = {}) {
     ta = o.a + clamp(angDiff(ta, o.a), -E.arc, E.arc);
     o.gunA = angDiff(turnToward(o.gunA, ta, turn), 0);
     if (o.cd > 0 || Math.abs(angDiff(o.gunA, ta)) > 0.04) return;
+    if (bldLine(o.x, o.y, best.x, best.y)) return;   // laid on it, but a house is in the way: wait for it to come out
     o.cd = E.reload;
     const fa = o.gunA + (Math.random() - 0.5) * 2 * E.gun.spread, L = o.r * E.barrel[0] * 0.95;
     const mx = o.x + Math.cos(o.gunA) * L, my = o.y + Math.sin(o.gunA) * L;
@@ -1661,8 +1720,144 @@ function createGame(opts = {}) {
       else if (k.ai.flash && k.ai.flash.o === o) k.ai.flash.at = time;
     }
   }
-  // A bot in a truck: picks a spot a little behind the objective it's working toward, drives there (front toward
-  // the enemy), stops and builds; runs from any enemy it sees; drives home to reload when it's out of guns.
+  // What each kind of field work does every tick (support.js WORKS effect), once it's finished. Adding an
+  // effect: a function here, and a work in support.js that names it.
+  const WORK_EFFECTS = {
+    block() {},   // tank traps: the collision code does it all
+    // a mine: the first enemy vehicle over it sets it off; it wrecks the tracks and hurts the hull
+    mine(o) {
+      const W = o.W;
+      for (const t of tanks) {
+        if (!t.alive || t.team === o.team || t.dummy || t.invuln > 0) continue;
+        if (Math.hypot(t.x - o.x, t.y - o.y) > o.r + t.r * 0.5) continue;
+        o.dead = true;
+        const by = o.owner && tanks.includes(o.owner) && o.owner.team === o.team ? o.owner : o;   // the builder gets the credit
+        ev({ e: 'x', x: r1(o.x), y: r1(o.y), s: 46 });
+        ev({ e: 'd', x: r1(o.x), y: r1(o.y), o: o.ti, r: o.r });
+        if (W.tracks && !ARMOR.COMPONENTS.tracks.disabled) partDamage(t, 'tracks', t.parts.tracks.max + 1, by, { x: t.x, y: t.y }, 1);
+        if (by !== o) by.via = W.name;
+        t.damage(t.maxHp * W.dmg, by, false, true);
+        if (by !== o) { by.via = null; if (by.client) pev(by, { e: 'm', text: `Your mines hit a ${t.cls.name}`, d: 1.8 }); by.award('Mine Hit', W.score * 2); }
+        if (t.client) pev(t, { e: 't', x: r1(t.x), y: r1(t.y - 40), text: 'MINE!', c: '#ff6a4a', s: 18 });
+        return;
+      }
+    },
+    // a repair depot: your side's vehicles in range patch their hull up and get destroyed components back sooner
+    repair(o, dt) {
+      const W = o.W;
+      for (const t of tanks) {
+        if (!t.alive || t.team !== o.team || t.depotAt === time) continue;
+        if (Math.hypot(t.x - o.x, t.y - o.y) > W.radius) continue;
+        t.depotAt = time;   // one depot's worth, however many are in reach
+        t.hp = Math.min(t.maxHp, t.hp + t.maxHp * W.hpRate * dt);
+        for (const k of ARMOR.COMPONENT_IDS) { const p = t.parts[k]; if (p.down > 0) p.down = Math.max(0.001, p.down - dt * (W.fix - 1)); }
+      }
+    },
+  };
+  // an ammunition dump: your side's vehicles in range reload (and change belts and magazines) faster
+  WORK_EFFECTS.reload = (o, dt) => {
+    const W = o.W, extra = dt * (W.speed - 1);
+    for (const t of tanks) {
+      if (!t.alive || t.team !== o.team || t.dumpAt === time) continue;
+      if (Math.hypot(t.x - o.x, t.y - o.y) > W.radius) continue;
+      t.dumpAt = time;   // one dump's worth, however many are in reach
+      for (let i = 0; i < t.cds.length; i++) if (t.cds[i] > 0) t.cds[i] = Math.max(0, t.cds[i] - extra);
+      if (t.mgMag) for (let i = 0; i < t.mgMag.length; i++) if (t.mgMag[i] > 0) t.mgMag[i] = Math.max(0.001, t.mgMag[i] - extra);
+    }
+  };
+  WORK_EFFECTS.hq = () => {};   // a forward HQ: deploying there is in checkHq / placeAt
+  // a finished forward HQ of team's that no enemy is near enough to make unsafe
+  const hqOk = o => !o.dead && o.W && o.W.effect === 'hq' && o.grow >= 1
+    && !tanks.some(e => e.alive && e.team !== o.team && Math.hypot(e.x - o.x, e.y - o.y) < o.W.safe);
+  // the spawn code a deployment at HQ o counts as for reserves and nations: the nearest of its side's live rears
+  function hqProxy(o) {
+    const ks = rearsOf(o.team);
+    if (!ks.length) return null;
+    const k = ks.reduce((a, b) => (Math.hypot(REARS[a].x - o.x, REARS[a].y - o.y) <= Math.hypot(REARS[b].x - o.x, REARS[b].y - o.y) ? a : b));
+    return -1 - k;
+  }
+  // a deploy request naming an HQ (by id): the HQ to set the vehicle down at, or null (with a message) if it can't be
+  function checkHq(t, id, team) {
+    if (id == null) return null;
+    const o = obstacles.find(q => q.id === id && q.W && q.W.effect === 'hq');
+    if (o && o.team === team && hqOk(o) && hqProxy(o) != null) return o;
+    pev(t, { e: 'm', text: o && !o.dead && o.team === team ? 'Enemies are too close to that HQ — deploying elsewhere' : 'That HQ is gone — deploying elsewhere', d: 3 });
+    return null;
+  }
+  function workThink(o, dt) {
+    if (o.grow < 1) { if (builderGone(o)) o.dead = true; return; }
+    const f = WORK_EFFECTS[o.W.effect];
+    if (f) f(o, dt);
+  }
+  // How bot trucks use each kind of structure: w how often they pick it; where along the line from their rear
+  // through the objective: back x the objective's radius (+ extra, a random range) toward home (negative: out
+  // in front, on the enemy's side), and up to side x the radius off to one side.
+  const BOT_PLANS = {
+    gun:      { w: 5,   back: 1,    extra: [40, 160],  side: 0.8 },   // a little behind the objective
+    traps:    { w: 1.2, back: -0.6, extra: [-40, 60],  side: 1 },     // across the enemy's way in
+    mines:    { w: 1.5, back: -0.8, extra: [-60, 40],  side: 1 },
+    workshop: { w: 1,   back: 1.4,  extra: [120, 240], side: 0.5 },   // well back, where damaged vehicles fall back to
+    ammo:     { w: 0.8, back: 1.2,  extra: [100, 200], side: 0.6 },
+    hq:       { w: 0.4, back: 2,    extra: [200, 350], side: 0.4 },   // well behind, out of harm's way
+  };
+  const planOf = id => (SUPPORT.EMPLACEMENTS[id] ? 'gun' : id);
+  // A mortar's crew: every so often, pick the nearest enemy vehicle in range that the side knows about (it sees it,
+  // it's spotted, or a vehicle of the side sees it; buildings don't matter to a lobbed bomb), swing the tube
+  // round and fire at where it is now.
+  function mortarThink(o, dt) {
+    const E = o.E;
+    o.cd -= dt;
+    o.scanT = (o.scanT || 0) - dt;
+    if (o.scanT <= 0) {
+      o.scanT = 0.5;
+      const sight = 900 * E.fov * COND.sightOf(cond);
+      let best = null, bd = Infinity;
+      for (const t of tanks) {
+        if (!t.alive || t.team === o.team || t.invuln > 0) continue;
+        const d = Math.hypot(t.x - o.x, t.y - o.y);
+        if (d < E.minRange || d > E.maxRange || d >= bd) continue;
+        const known = isSpotted(o.team, t) || (d < sight / coverOf(t) && !bldLine(o.x, o.y, t.x, t.y))
+          || tanks.some(k => k.alive && k.team === o.team && Math.hypot(k.x - t.x, k.y - t.y) < 900 * k.fov * COND.sightOf(cond) / coverOf(t) && !bldLine(k.x, k.y, t.x, t.y));
+        if (known) { bd = d; best = t; }
+      }
+      o.tgt = best;
+    }
+    const tg = o.tgt && o.tgt.alive ? o.tgt : null;
+    const turn = E.traverse * Math.PI / 180 * dt;
+    if (!tg) { o.tgt = null; return; }
+    const ta = Math.atan2(tg.y - o.y, tg.x - o.x);
+    o.gunA = angDiff(turnToward(o.gunA, ta, turn), 0); o.a = o.gunA;
+    if (o.cd > 0 || Math.abs(angDiff(o.gunA, ta)) > 0.05) return;
+    const d = Math.hypot(tg.x - o.x, tg.y - o.y);
+    if (d < E.minRange || d > E.maxRange) return;
+    o.cd = E.reload;
+    // where it lands: the target's spot now, scattered by up to scatter x the distance
+    const sc = Math.sqrt(Math.random()) * E.scatter * d, sa = rand(0, TAU);
+    const tx = clamp(tg.x + Math.cos(sa) * sc, 0, WORLD), ty = clamp(tg.y + Math.sin(sa) * sc, 0, WORLD);
+    const f = clamp((d - E.minRange) / (E.maxRange - E.minRange), 0, 1), dur = lerp(E.flight[0], E.flight[1], f);
+    const owner = o.owner && tanks.includes(o.owner) ? o.owner : o;
+    const id = nextId++;
+    lobs.push({ id, tx, ty, t: 0, dur, E, team: o.team, owner, src: o });
+    // the launch (at the tube) and the bomb's flight and landing marker (at the target), so both ends are seen
+    const lob = { id, sx: r1(o.x), sy: r1(o.y), tx: r1(tx), ty: r1(ty), d: r2(dur), s: E.splash, mm: E.calMm };
+    ev(Object.assign({ e: 'mf', x: r1(o.x), y: r1(o.y) }, lob));
+    ev(Object.assign({ e: 'ml', x: r1(tx), y: r1(ty) }, lob));
+    if (tg.ai && Math.random() < 0.5) tg.ai.shotBy = { o, at: time };
+  }
+  function updateLobs(dt) {
+    for (let i = lobs.length - 1; i >= 0; i--) {
+      const L = lobs[i];
+      if ((L.t += dt) < L.dur) continue;
+      lobs.splice(i, 1);
+      if (phase !== 'play') continue;
+      if (L.owner && L.owner.kind === 'tank') L.owner.via = L.E.name;   // so a kill names the mortar
+      explode(L.tx, L.ty, L.E.splash, L.E.dmg, L.team, L.owner);
+      if (L.owner && L.owner.kind === 'tank') L.owner.via = null;
+    }
+  }
+  // A bot in a truck: picks something from its build menu (mostly guns) and a spot for it by the objective it's
+  // working toward (support.js BOT_PLANS), drives there, stops and builds it facing the enemy; runs from any
+  // enemy it sees; drives home to reload when it can't afford anything more.
   function truckThink(t, dt, sight) {
     const ai = t.ai;
     ai.timer -= dt;
@@ -1678,17 +1873,25 @@ function createGame(opts = {}) {
     }
     ai.objT -= dt;
     if (ai.objT <= 0 || !points[ai.obj]) { ai.objT = rand(12, 20); ai.obj = pickObjective(t); ai.site = null; }
+    // what it could build now: on its menu, affordable, under the limit
+    const can = SUPPORT.buildsOf(t.clsId).filter(id => SUPPORT.costOf(id) <= t.supply && (([u, l]) => u < l)(buildLimit(t, id)));
     const rks = rearsOf(t.team), home = rks.length ? REARS[rks.reduce((a, b) => (Math.hypot(REARS[a].x - t.x, REARS[a].y - t.y) < Math.hypot(REARS[b].x - t.x, REARS[b].y - t.y) ? a : b))] : null;
     t.input.ax = t.x + Math.cos(t.hullA) * 200; t.input.ay = t.y + Math.sin(t.hullA) * 200; t.input.fire = false;
     if (t.build) { t.input.th = 0; t.input.rot = 0; return; }   // hold still while the gun goes in
     let gx = null, gy = null, stopThere = false;
     const p = points[ai.obj];
     if (ai.tgt && home) { gx = home.x; gy = home.y; ai.site = null; }      // run for it
-    else if (t.supply <= 0 && home) { gx = home.x; gy = home.y; }          // reload at the rear
-    else if (p && home && gunLimit(t)[0] < gunLimit(t)[1] && phase === 'play') {
-      if (!ai.site) {   // behind the objective, toward home, a little to one side
-        const hx = home.x - p.x, hy = home.y - p.y, hd = Math.hypot(hx, hy) || 1, back = p.r + rand(40, 160), side = rand(-1, 1) * p.r * 0.8;
-        ai.site = { x: p.x + hx / hd * back - hy / hd * side, y: p.y + hy / hd * back + hx / hd * side };
+    else if (home && SUPPORT.buildsOf(t.clsId).every(id => SUPPORT.costOf(id) > t.supply)) { gx = home.x; gy = home.y; }   // reload at the rear
+    else if (p && home && can.length && phase === 'play') {
+      if (!ai.site || !can.includes(ai.site.id)) {
+        // what: weighted by the plans; where: along the line from home through the objective (back > 0: on the home
+        // side of it), a little to one side; facing away from home, toward the enemy
+        const opts = can.filter(id => BOT_PLANS[planOf(id)]), tot = opts.reduce((n, id) => n + BOT_PLANS[planOf(id)].w, 0);
+        let roll = Math.random() * tot, id = opts[0];
+        for (const o of opts) if ((roll -= BOT_PLANS[planOf(o)].w) <= 0) { id = o; break; }
+        const P = BOT_PLANS[planOf(id)];
+        const hx = home.x - p.x, hy = home.y - p.y, hd = Math.hypot(hx, hy) || 1, back = p.r * P.back + rand(...P.extra), side = rand(-1, 1) * p.r * P.side;
+        ai.site = { id, x: p.x + hx / hd * back - hy / hd * side, y: p.y + hy / hd * back + hx / hd * side, a: Math.atan2(-hy, -hx) + rand(-0.25, 0.25) };
       }
       gx = ai.site.x; gy = ai.site.y; stopThere = true;
     }
@@ -1698,8 +1901,12 @@ function createGame(opts = {}) {
       const dx = via.x - t.x, dy = via.y - t.y, d = Math.hypot(dx, dy);
       if (stopThere && Math.hypot(gx - t.x, gy - t.y) < 110) {   // near enough: brake, and build where it stops
         if (Math.hypot(t.vx, t.vy) <= BUILD.still) {
-          const err = startBuild(t);
-          ai.site = null;                                                  // next gun: somewhere else
+          // stopped on (or by) the spot: set it down just clear of the truck, on the same side
+          // stopped beyond reach of it: pull it in, on the same bearing
+          const S = ai.site, clear = t.r + OB[S.id].r + 12, sd = Math.hypot(S.x - t.x, S.y - t.y), sa = sd > 1 ? Math.atan2(S.y - t.y, S.x - t.x) : t.hullA;
+          const d = clamp(sd, clear, BUILD.reach - 4), px = t.x + Math.cos(sa) * d, py = t.y + Math.sin(sa) * d;
+          const err = startBuild(t, S.id, px, py, S.a);
+          ai.site = null;                                                  // next one: somewhere else
           if (err && /room/.test(err)) ai.objT = Math.min(ai.objT, rand(1, 3));
         }
       } else if (d > 20) { mx = dx / d; my = dy / d; }
@@ -1720,15 +1927,19 @@ function createGame(opts = {}) {
   function updateObstacles(dt) {
     for (const o of obstacles) {
       if (o.dead) continue;
-      if (!o.E) o.grow = Math.min(1, o.grow + dt * 3);   // built guns grow as they are built
+      if (!o.E && !o.W) o.grow = Math.min(1, o.grow + dt * 3);   // built guns and works grow as they are built
       if (o.T.mass < Infinity) {
         const f = Math.exp(-dt * 3);
         o.vx *= f; o.vy *= f;
         o.x = clamp(o.x + o.vx * dt, o.r, WORLD - o.r); o.y = clamp(o.y + o.vy * dt, o.r, WORLD - o.r);
         bldCollide(o, o.r);
-        if (!o.E) o.a += (Math.abs(o.vx) + Math.abs(o.vy)) * 0.0015 * dt * (o.id % 2 ? 1 : -1);
+        if (!o.E && !o.W) o.a += (Math.abs(o.vx) + Math.abs(o.vy)) * 0.0015 * dt * (o.id % 2 ? 1 : -1);
       }
+      // built structures mend slowly once they've been left alone for a while (support.js repairRate, repairDelay)
+      if ((o.E || o.W) && o.grow >= 1 && o.hp < o.maxHp && time - (o.lastHit ?? -99) > BUILD.repairDelay)
+        o.hp = Math.min(o.maxHp, o.hp + o.maxHp * SUPPORT.repairRateOf(o.type) * dt);
       if (o.E) { gunThink(o, dt); continue; }
+      if (o.W) { workThink(o, dt); continue; }
       if (o.T.gun) {
         let best = null, bd = 600;
         for (const t of tanks) {
@@ -1898,13 +2109,13 @@ function createGame(opts = {}) {
           dead = true;          // penetrated (stopped inside) or bounced off without skipping: round is spent
           break;
         }
-        if (e.dead || b.team === 'x' || (e.team && e.team === b.team)) continue;
+        if (e.dead || b.team === 'x' || (e.team && e.team === b.team) || e.T.shellsPass) continue;
         const dx = e.x - b.x, dy = e.y - b.y, rr = e.r + b.r;
         if (dx * dx + dy * dy > rr * rr) continue;
         b.hits.push(e.id);
         const zone = 0;
         {
-          damageOb(e, b.dmg, b.owner);
+          damageOb(e, b.kind === 'mg' ? b.dmg * (e.T.mgTake ?? 1) : b.dmg, b.owner);   // built positions shrug off MG fire
           b.hp -= e.T.resist;
           if (e.T.mass < Infinity) { e.vx += b.vx * 0.05 / e.T.mass; e.vy += b.vy * 0.05 / e.T.mass; }
         }
@@ -1958,7 +2169,10 @@ function createGame(opts = {}) {
         client.lookX = client.lookY = undefined;
         client.tank = new Tank(team, cleanName(m.name), client);
         tanks.push(client.tank);
-        deploy(client.tank, m.c, checkSpawn(client.tank, m.sp, team));
+        { const hq = checkHq(client.tank, Number.isInteger(m.hq) ? m.hq : null, team);
+          client.tank.spawnHq = hq;
+          deploy(client.tank, m.c, hq ? hqProxy(hq) : checkSpawn(client.tank, m.sp, team));
+          client.tank.spawnHq = null; }
         balanceBots();
         if (locked) pev(client.tank, { e: 'm', text: 'You can only switch sides between battles', d: 4 });
         // joining a battle in progress: the client plays its side's intro (during the break it waits for the next battle)
@@ -1974,10 +2188,13 @@ function createGame(opts = {}) {
           }
           const switched = team !== t.team;
           if (switched) client.lockTeam = team;
-          const sp = checkSpawn(t, m.sp, team);
+          const hq = switched ? null : checkHq(t, Number.isInteger(m.hq) ? m.hq : null, team);
+          const sp = hq ? hqProxy(hq) : checkSpawn(t, m.sp, team);
           client.lookX = client.lookY = undefined;
           if (switched) { t.team = team; t.resetStats(); }
+          t.spawnHq = hq;
           deploy(t, m.c, sp);
+          t.spawnHq = null;
           if (switched) balanceBots();
         }
         break;
@@ -2034,7 +2251,15 @@ function createGame(opts = {}) {
         break;
       // repair kit (R)
       case 'build': {
-        const err = t && t.alive ? startBuild(t) : null;
+        // k: what to build (none: the truck's gun, or stop building), x/y: where, a: which way it faces
+        const n = v => (typeof v === 'number' && isFinite(v) ? v : undefined);
+        const err = t && t.alive ? startBuild(t, typeof m.k === 'string' ? m.k : undefined, n(m.x), n(m.y), n(m.a)) : null;
+        if (err && t.client) pev(t, { e: 'm', text: err, d: 1.8 });
+        break;
+      }
+      // dismantle one of your structures (id) for its supplies
+      case 'salvage': {
+        const err = t && t.alive && Number.isInteger(m.id) ? startSalvage(t, m.id) : null;
         if (err && t.client) pev(t, { e: 'm', text: err, d: 1.8 });
         break;
       }
@@ -2106,13 +2331,18 @@ function createGame(opts = {}) {
     // last field: 1 if this client fired it (so it can draw its own rounds differently)
     for (const b of bullets) if (near(b.x, b.y)) B.push([b.id, r1(b.x), r1(b.y), r1(b.r), TEAM_IDS.indexOf(b.team), KINDS.indexOf(b.kind), r3(b.a), t && b.owner === t ? 1 : 0]);
     const O = [];
-    for (const o of obstacles) if (!o.dead && near(o.x, o.y, o.r)) O.push([o.id, o.ti, r1(o.x), r1(o.y), r3(o.a), r2(o.hp / o.maxHp), r3(o.gunA), r2(o.grow), o.team ? TEAM_IDS.indexOf(o.team) : -1, o.E && o.owner ? o.owner.name : 0, o.E && o.owner ? o.owner.id : 0]);   // built guns: who built it
+    const seer = t ? t.team : client.lockTeam;   // enemy mines are never sent
+    for (const o of obstacles) if (!o.dead && near(o.x, o.y, o.r) && !(o.W && o.W.hidden && o.team !== seer)) O.push([o.id, o.ti, r1(o.x), r1(o.y), r3(o.a), r2(o.hp / o.maxHp), r3(o.gunA), r2(o.grow), o.team ? TEAM_IDS.indexOf(o.team) : -1, o.E && o.owner ? o.owner.name : 0, (o.E || o.W) && o.owner ? o.owner.id : 0]);   // built guns: who built it
     const E = [];
     for (const e of events) if (e.x === undefined || near(e.x, e.y, 400)) E.push(e);
     for (const e of client.pending) E.push(e);
     client.pending.length = 0;
 
     const snap = { t: 's', tm: r3(time), T, B, O, E };
+    // your side's forward HQs, wherever they are (the deploy map lists them): [id, x, y, spawn code it counts as,
+    // 1 if you can deploy there now, builder's name]
+    snap.hq = obstacles.filter(o => o.W && o.W.effect === 'hq' && !o.dead && o.grow >= 1 && o.team === seer)
+      .map(o => [o.id, r1(o.x), r1(o.y), hqProxy(o), hqOk(o) && hqProxy(o) != null ? 1 : 0, o.owner ? o.owner.name : '']);
     // conquest state is tiny, so it goes out every snapshot
     snap.cp = points.map(p => [r2(p.prog), p.owner === 'axis' ? 1 : p.owner === 'allies' ? 2 : 0, p.contested ? 1 : 0, p.active ? 1 : 0, p.nd, p.ns, p.canAtt ? 1 : 0, p.canDef ? 1 : 0, p.svd || 0, p.svs || 0]);
     snap.ln = LINES.map(L => (lineClosed[L] ? 2 : lineDead[L] ? 1 : 0));   // 2 = closed this battle, 1 = defeated
@@ -2137,8 +2367,10 @@ function createGame(opts = {}) {
         rl: !t.alive || !t.cls.guns.length ? 0 : t.cls.guns[0].clip ? (t.magLoad[0] ? r2(clamp(t.cds[0] / t.gunReload(0), 0, 1)) : 0) : r2(clamp(t.cds[0] / t.gunReload(0), 0, 1)),
         am: t.cls.guns.length && t.cls.guns[0].clip ? t.ammo[0] : undefined,
         rl2: t.alive && t.cls.grp2 >= 0 ? r2(clamp(t.cds[t.cls.grp2] / t.gunReload(t.cls.grp2), 0, 1)) : undefined,   // second gun's reload
-        // support trucks: guns still carried, building progress (0..1), and guns of yours standing
-        sv: t.cls.support ? [t.supply, t.build ? r2(t.build.t / SUPPORT.BUILD.time) : 0, ...gunLimit(t)] : undefined,
+        // support trucks: supplies left, building progress (0..1), supplies a full truck carries, then for each thing on
+        // its build menu (support.js buildsOf order) how many of yours are standing and the most you may have
+        sv: t.cls.support ? [t.supply, t.build ? r2(t.build.t / t.build.time) : 0, SUPPORT.carryOf(t.clsId),
+          ...SUPPORT.buildsOf(t.clsId).flatMap(id => buildLimit(t, id))] : undefined,
         // main gun ammo: AP left, APCR left, which is loaded (0 AP, 1 APCR)
         ap: t.ammoAP > 0 ? 1 : 0, ar: t.ammoAPCR > 0 ? 1 : 0, as: t.ammoSel === 'apcr' ? 1 : 0, aq: t.ammoNext === 'apcr' ? 1 : 0,
         mb: t.cls.mgs ? t.mgBear.reduce((m, b, i) => m | (b ? 1 << i : 0), 0) : 0,

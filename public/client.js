@@ -178,7 +178,7 @@ const KEYBINDS = [
   ['forward', 'Drive forward', 'w'], ['back', 'Reverse', 's'], ['left', 'Steer left', 'a'], ['right', 'Steer right', 'd'],
   ['xray', 'Armour x-ray', 'f'], ['mark', 'Spotting wheel', 'q'], ['board', 'Scoreboard', 'tab'],
   ['ap', 'Load AP', '1'], ['apcr', 'Load APCR', '2'], ['switch', 'Switch sides', 't'], ['mute', 'Sound on/off', 'm'],
-  ['lights', 'Headlights', 'l'], ['build', 'Build (support trucks)', 'b'],
+  ['lights', 'Headlights', 'l'], ['build', 'Build menu (support trucks)', 'b'],
 ];
 // particle budget per effects detail: at most cap alive, and keep this share of new ones
 const FX_DETAIL = { high: { cap: 1500, keep: 1 }, medium: { cap: 900, keep: 0.6 }, low: { cap: 400, keep: 0.3 } };
@@ -355,7 +355,7 @@ addEventListener('keydown', e => {
   if (k === 'r' && !e.repeat && you && you.alive && window.ZARMOR && ZARMOR.REPAIR_KIT.enabled) send({ t: 'kit' });
   if (isKey(k, 'ap') && !e.repeat) setAmmo('ap');
   if (isKey(k, 'apcr') && !e.repeat) setAmmo('apcr');
-  if (isKey(k, 'build') && !e.repeat && you && you.alive && state === 'play' && you.sv) send({ t: 'build' });
+  if (isKey(k, 'build') && !e.repeat) toggleBuild();
   if (isKey(k, 'lights') && !e.repeat && you && you.alive && state === 'play' && CONDS.HEADLIGHTS && CONDS.HEADLIGHTS.enabled) {
     const me = myTank(), on = !(me && me.lights);
     send({ t: 'lights', on: on ? 1 : 0 });
@@ -382,6 +382,7 @@ addEventListener('blur', () => { keys.clear(); mouse.down = mouse.rdown = false;
 canvas.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
 canvas.addEventListener('mousedown', e => {
   if (showBoard) return;
+  if (state === 'play' && buildMouseDown(e)) { Sound.init(); return; }
   if (e.button === 0) mouse.down = true;
   if (e.button === 2) {
     mouse.rdown = true;
@@ -389,11 +390,12 @@ canvas.addEventListener('mousedown', e => {
   }
   Sound.init();
 });
-addEventListener('mouseup', e => { if (e.button === 0) mouse.down = false; if (e.button === 2) mouse.rdown = false; });
+addEventListener('mouseup', e => { if (e.button === 0) { mouse.down = false; if (buildUI && buildUI.drag) placeBuild(); } if (e.button === 2) mouse.rdown = false; });
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('wheel', e => {
   e.preventDefault();
   if (state !== 'play' || showBoard) return;
+  if (buildUI && buildUI.sel >= 0) { buildUI.a += Math.sign(e.deltaY) * BUILD_TURN; return; }   // turn what you're about to build
   const f = Math.pow(1.15, -Math.sign(e.deltaY));
   if (view2.sight) view2.sightZoom = clamp(view2.sightZoom * f, SIGHT_MIN, SIGHT_MAX);
   else view2.zoom = clamp(view2.zoom * f, 1, ZOOM_MAX);
@@ -1088,6 +1090,51 @@ const Sound = (() => {
       nz(o, 'lowpass', 220 * j(), 70, 3, 1.0, 0.05, 3.4 * L * j(), false, 0.05);     // rolling rumble
       nz(o, 'lowpass', 320, 120, 1.5, 0.45, 0.06, 2.2 * L, false, 0.45 + Math.random() * 0.35); // echo off the steppe
     },
+    // a mortar firing: the bomb dropped down the tube, a hollow "thoonk" rather than a gun's crack
+    mortar(o) {
+      nz(o, 'lowpass', 900, 220, 0.15, 1.2, 0.002, 0.28, true);
+      osc(o, 'sine', 150, 70, 0.12, 0.9, 0.002, 0.22);
+      nz(o, 'bandpass', 1700, 900, 0.05, 0.35, 0.001, 0.08);
+    },
+    // a mortar bomb coming down (S: seconds until it lands). Not a clean tone: air rushing past the fins, with a
+    // breathy whistle in it. The pitch sags slowly and then drops faster near the end (the Doppler shift as it comes
+    // in), it wavers a little as the fins wobble, it swells hard over the last moments, and it stops dead on impact.
+    whistle(o, S) {
+      const d = Math.max(0.5, S), t = o.t, end = t + d, N = 64;
+      const f0 = 1350 + Math.random() * 450, f1 = f0 * (0.36 + Math.random() * 0.08);
+      const pitch = new Float32Array(N), gainC = new Float32Array(N);
+      for (let i = 0; i < N; i++) {
+        const u = i / (N - 1);
+        pitch[i] = f0 * Math.pow(f1 / f0, Math.pow(u, 1.8));   // slow at first, falling faster as it arrives
+        gainC[i] = 0.004 + Math.pow(u, 2.6);                     // faint, then swelling into the impact
+      }
+      const bus = ac.createGain(); bus.gain.setValueAtTime(0, t); bus.gain.setValueCurveAtTime(gainC, t, d);
+      bus.gain.setValueAtTime(0, end + 0.01);   // cut off as it hits (the burst covers it)
+      bus.connect(o.out);
+      // the fins wobbling: a slow uneven waver on the pitch
+      const lfo = ac.createOscillator(); lfo.frequency.value = 5 + Math.random() * 3;
+      const lfoG = ac.createGain(); lfoG.gain.value = f0 * 0.012; lfo.connect(lfoG);
+      // the whistle: a soft, slightly hollow tone (a sine, with a little of a triangle an octave down)
+      const tone = ac.createOscillator(); tone.type = 'sine';
+      tone.frequency.setValueCurveAtTime(pitch, t, d); lfoG.connect(tone.frequency);
+      const toneG = ac.createGain(); toneG.gain.value = 0.11; tone.connect(toneG); toneG.connect(bus);
+      const low = ac.createOscillator(); low.type = 'triangle';
+      low.frequency.setValueCurveAtTime(pitch.map(p => p / 2), t, d);
+      const lowG = ac.createGain(); lowG.gain.value = 0.035; low.connect(lowG); lowG.connect(bus);
+      // the breath in it: noise through a narrow band riding on the same pitch
+      const n1 = ac.createBufferSource(); n1.buffer = noise; n1.loop = true;
+      const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 14;
+      bp.frequency.setValueCurveAtTime(pitch, t, d); lfoG.connect(bp.frequency);
+      const n1G = ac.createGain(); n1G.gain.value = 0.9; n1.connect(bp); bp.connect(n1G); n1G.connect(bus);
+      // and the rush of air, broader and lower, coming up under it at the end
+      const n2 = ac.createBufferSource(); n2.buffer = noise; n2.loop = true;
+      const lp = ac.createBiquadFilter(); lp.type = 'bandpass'; lp.Q.value = 0.8;
+      lp.frequency.setValueAtTime(1800, t); lp.frequency.exponentialRampToValueAtTime(600, end);
+      const n2G = ac.createGain(); n2G.gain.setValueAtTime(0.0001, t);
+      n2G.gain.exponentialRampToValueAtTime(0.02, t + d * 0.6); n2G.gain.exponentialRampToValueAtTime(0.18, end);
+      n2.connect(lp); lp.connect(n2G); n2G.connect(bus);
+      for (const src of [lfo, tone, low, n1, n2]) { src.start(t, src.buffer ? Math.random() * 1.5 : 0); src.stop(end + 0.05); }
+    },
     hit(o) {                                                                   // penetration: crunch of steel
       nz(o, 'bandpass', 1900, 450, 0.15, 1.0, 0.001, 0.18, true);
       osc(o, 'sine', 220, 70, 0.15, 0.8, 0.002, 0.18);
@@ -1101,7 +1148,7 @@ const Sound = (() => {
     },
     clank(o, S) { playArmour(o, false, 1, S); },                               // stopped by the armour: a heavy steel knock
   };
-  const COST = { ricochet: 0.8, bounce: 1.5, cannon: 1, boom: 4, rocket: 1.5, mg: 0.3, hit: 0.6, clank: 0.6, reload: 0.5 };
+  const COST = { mortar: 0.6, whistle: 0.4, ricochet: 0.8, bounce: 1.5, cannon: 1, boom: 4, rocket: 1.5, mg: 0.3, hit: 0.6, clank: 0.6, reload: 0.5 };
 
   // vol: loudness at the source; dn: 0 (on top of you) .. 1 (edge of hearing)
   api.play = (kind, vol = 1, dn = 0, S = 1, own = false, x1) => {
@@ -1198,7 +1245,7 @@ function warmGunSounds(dt) {
   }
 }
 // how far each sound carries (world units); guns carry 1.5x as far as they used to
-const HEAR = { ricochet: 2200, bounce: 400, cannon: 5700, boom: 3800, rocket: 3000, mg: 3000, hit: 1500, clank: 1500, reload: 400 };
+const HEAR = { mortar: 2600, whistle: 650, ricochet: 2200, bounce: 400, cannon: 5700, boom: 3800, rocket: 3000, mg: 3000, hit: 1500, clank: 1500, reload: 400 };
 // everyone else's guns (main guns, MGs, rockets) play at this fraction of their volume, so your own stand out
 const GUN_SOUNDS = { cannon: 1, mg: 1, rocket: 1 };   // at SET.otherGuns of their volume (settings; default 0.65)
 // the battle is heard once you've joined it, and from the choose-a-side menu over it; not from the theatre map
@@ -1236,6 +1283,7 @@ let you = null, sp = null;
 // (owner 1 = axis, 2 = allies; prog +1 = axis). Until the first snapshot: attackers hold the line starts, defenders the goals.
 const ownCode = t => (t === 'axis' ? 1 : 2), ownProg = t => (t === 'axis' ? 1 : -1);
 let tickets = null;   // capture and hold: [axis, allies]
+let hqs = [];
 let cps = CAP_POINTS.map(p => (Z.HOLD ? [0, 0, 0, 0, 0, 0, 0, 0] : p.line && p.k === 0 ? [ownProg(ATTACKER), ownCode(ATTACKER), 0, 0, 0, 0, 0, 0] : !p.line ? [ownProg(DEFENDER), ownCode(DEFENDER), 0, 0, 0, 0, 0, 0] : [0, 0, 0, 0, 0, 0, 0, 0]));
 let lineDead = [0, 0], rsv = [RESERVES.axis.slice(), RESERVES.allies.slice()], phase = 0, battleLeft = 0, suddenDeath = false;
 let clockBonus = null;   // { s: seconds added, t: when } for the "+1:30" by the clock
@@ -1357,6 +1405,7 @@ function onMessage(m) {
   if (m.on !== undefined) online = m.on;
   sp = m.sp === undefined ? null : m.sp;
   if (m.cp) cps = m.cp;
+  hqs = m.hq || [];   // your side's forward HQs: [id, x, y, spawn code it counts as, can deploy, builder]
   if (m.ln) lineDead = m.ln;
   if (m.wx) cond = { t: m.wx[0], w: m.wx[1] };   // this battle's time of day and weather
   if (m.rs) {
@@ -2576,6 +2625,13 @@ function handleEvent(e) {
       cam.shake = Math.min(18, cam.shake + 2.5 * near * near);
       break;
     }
+    case 'mf':   // a mortar fired: a puff at the tube; then the bomb's flight (both ends send it)
+      addP(e.x, e.y, 0, 0, 0.08, 12, '#fff1b8', 'flash');
+      for (let k = 0; k < 3; k++) addP(e.x, e.y, rand(-25, 25), rand(-25, 25), rand(0.6, 1.1), rand(5, 8), '#bdb7a6', 'smoke');
+      soundAt('mortar', e.x, e.y, 0.8);
+      addLob(e);
+      break;
+    case 'ml': addLob(e); break;
     case 'bf': addP(e.x, e.y, 0, 0, 0.1, 22, '#fff1b8', 'flash'); soundAt('cannon', e.x, e.y, 0.9, 1.2); break;
     case 'sp': addP(e.x, e.y, rand(-60, 60), rand(-60, 60), 0.2, 3, '#ffd27a', 'spark'); break;
     case 'k':
@@ -3359,17 +3415,93 @@ function drawWrecks() {
   ctx.globalAlpha = 1;
 }
 
+// ---- mortar bombs in the air (server: lobs). Each comes from the 'mf' and 'ml' events (whichever arrives);
+// drawn climbing and falling between the tube and where it lands, with its shadow on the ground, and a small
+// marker on the landing spot (a ring filling up) until it bursts (the burst itself is the server's explosion event) ----
+const lobsV = new Map();   // id -> { sx, sy, tx, ty, t0, dur, s, wh }
+function addLob(e) {
+  if (lobsV.has(e.id)) return;
+  lobsV.set(e.id, { sx: e.sx, sy: e.sy, tx: e.tx, ty: e.ty, t0: now, dur: e.d, s: e.s || 70, wh: false });
+}
+function lobAt(L, p) {   // ground position, and height (drawn as an offset up the screen)
+  const dist = Math.hypot(L.tx - L.sx, L.ty - L.sy);
+  return { x: lerp(L.sx, L.tx, p), y: lerp(L.sy, L.ty, p), h: Math.sin(Math.PI * p) * Math.min(420, 120 + dist * 0.35) };
+}
+// the landing markers, on the ground (under vehicles)
+function drawLobMarks() {
+  for (const [id, L] of lobsV) {
+    const p = (now - L.t0) / L.dur;
+    if (p >= 1.15) { lobsV.delete(id); continue; }
+    if (p >= 1 || !inView(L.tx, L.ty, 60)) continue;
+    // the whistle, for anyone near where it comes down
+    if (!L.wh && L.dur * (1 - p) < 2.4) { L.wh = true; soundAt('whistle', L.tx, L.ty, 0.7, L.dur * (1 - p)); }
+    // a ring, and a disc inside it that grows from nothing to fill it as the bomb comes down
+    const R = 14;
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,110,70,0.55)';
+    ctx.beginPath(); ctx.arc(L.tx, L.ty, R * clamp(p, 0, 1), 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(L.tx, L.ty, R, 0, TAU); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,110,70,0.9)'; ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+// the bombs themselves, over everything (they fly above the trees)
+function drawLobs() {
+  for (const L of lobsV.values()) {
+    const p = (now - L.t0) / L.dur;
+    if (p < 0 || p >= 1) continue;
+    const a = lobAt(L, p), b = lobAt(L, Math.min(1, p + 0.02));
+    if (!inView(a.x, a.y - a.h, 40) && !inView(a.x, a.y, 40)) continue;
+    const k = 1 + a.h / 300;   // nearer the camera at the top of its arc
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';   // the shadow
+    ctx.beginPath(); ctx.ellipse(a.x, a.y, 4, 2.5, 0, 0, TAU); ctx.fill();
+    ctx.translate(a.x, a.y - a.h); ctx.rotate(Math.atan2((b.y - b.h) - (a.y - a.h), b.x - a.x)); ctx.scale(k, k);
+    ctx.fillStyle = '#2b2c28'; ctx.strokeStyle = '#111'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.ellipse(0, 0, 5, 2.6, 0, 0, TAU); ctx.fill(); ctx.stroke();
+    ctx.fillRect(-8, -1.6, 3, 3.2);   // the tail fins
+    ctx.restore();
+  }
+}
+// a mortar: sandbags all round, the baseplate, the bipod and the tube, pointing where it last fired
+function drawMortar(o, E, c, r, fr, building) {
+  c.fillStyle = '#a89a72'; c.strokeStyle = '#6d6247'; c.lineWidth = 1.5;
+  for (let i = 0; i < 12; i++) {
+    c.save(); c.rotate(i / 12 * TAU); c.translate(r * 1.3, 0);
+    c.beginPath(); c.ellipse(0, 0, r * 0.18, r * 0.32, 0, 0, TAU); c.fill(); c.stroke(); c.restore();
+  }
+  c.save(); c.rotate(o.gunA);
+  c.fillStyle = '#3a3b35'; c.strokeStyle = '#161612'; c.lineWidth = 1.5;
+  c.beginPath(); c.arc(-r * 0.35, 0, r * 0.45, 0, TAU); c.fill(); c.stroke();   // baseplate
+  c.strokeStyle = '#2b2c28'; c.lineWidth = Math.max(1.5, r * 0.1); c.lineCap = 'round';
+  c.beginPath(); c.moveTo(r * 0.45, 0); c.lineTo(r * 0.75, -r * 0.45); c.moveTo(r * 0.45, 0); c.lineTo(r * 0.75, r * 0.45); c.stroke();   // bipod
+  c.lineCap = 'butt';
+  const T = TEAMS[E.faction] || TEAMS.x;
+  c.fillStyle = T.barrel || '#4a4b44'; c.strokeStyle = '#161612'; c.lineWidth = 1.5;
+  c.fillRect(-r * 0.35, -r * 0.15, r * 1.15, r * 0.3); c.strokeRect(-r * 0.35, -r * 0.15, r * 1.15, r * 0.3);   // the tube
+  c.fillStyle = '#111'; c.beginPath(); c.arc(r * 0.8, 0, r * 0.11, 0, TAU); c.fill();   // its mouth
+  c.restore();
+  if (o.ghost && !o.thumb) {   // placing it: the ring too close to it to hit
+    c.strokeStyle = 'rgba(255,120,90,0.4)'; c.lineWidth = 2; c.setLineDash([8, 10]);
+    c.beginPath(); c.arc(0, 0, E.minRange, 0, TAU); c.stroke(); c.setLineDash([]);
+  }
+}
 // an anti-tank gun built by a support truck: sandbags round its front, split trails and wheels (fixed the way it
 // was set down), the shield and barrel on top (traversing). Being built: faint, with a progress ring. Your own
 // side's guns show the edges of their arc of fire.
 function drawEmplacement(o) {
   const c = ctx, E = OB[o.type].E, T = TEAMS[E.faction] || TEAMS.x, r = o.r, building = o.grow < 1;
-  const fr = o.team && you && o.team === you.team;
+  const fr = o.team && you && o.team === you.team, A0 = c.globalAlpha;   // A0: the build preview draws it see-through
   c.save(); c.translate(o.x, o.y);
-  if (building) c.globalAlpha = 0.35 + 0.35 * o.grow;
+  if (building) c.globalAlpha = A0 * (0.35 + 0.35 * o.grow);
   c.lineJoin = 'round';
+  if (E.kind === 'mortar') {
+    drawMortar(o, E, c, r, fr, building);
+  } else {
   c.save(); c.rotate(o.a);
-  if (fr && !building) {   // arc of fire
+  if (fr && !building && !o.thumb) {   // arc of fire
     c.strokeStyle = 'rgba(230,225,200,0.22)'; c.lineWidth = 2; c.setLineDash([8, 10]);
     c.beginPath();
     for (const sd of [-1, 1]) { c.moveTo(Math.cos(E.arc * sd) * r * 1.8, Math.sin(E.arc * sd) * r * 1.8); c.lineTo(Math.cos(E.arc * sd) * r * 7, Math.sin(E.arc * sd) * r * 7); }
@@ -3401,13 +3533,14 @@ function drawEmplacement(o) {
   c.fill(); c.stroke();
   c.fillStyle = T.top; c.beginPath(); c.arc(0, 0, r * 0.26, 0, TAU); c.fill(); c.stroke();
   c.restore();
-  c.globalAlpha = 1;
+  }   // (not a mortar)
+  c.globalAlpha = A0;
   if (building) {   // build progress
     c.strokeStyle = 'rgba(0,0,0,0.5)'; c.lineWidth = 5; c.beginPath(); c.arc(0, 0, r * 2, 0, TAU); c.stroke();
     c.strokeStyle = '#e6c86a'; c.lineWidth = 3; c.beginPath(); c.arc(0, 0, r * 2, -Math.PI / 2, -Math.PI / 2 + TAU * o.grow); c.stroke();
   }
   c.restore();
-  if (!building && o.hp < 0.999) hpBar(o.x, o.y + r * 1.9, r * 2.4, o.hp, !you || fr ? '#86c25a' : '#d6553f');
+  if (!building && !o.ghost && o.hp < 0.999) hpBar(o.x, o.y + r * 1.9, r * 2.4, o.hp, !you || fr ? '#86c25a' : '#d6553f');
 }
 function hpBar(x, y, w, f, color) {
   ctx.fillStyle = 'rgba(0,0,0,0.6)';
@@ -3418,6 +3551,7 @@ function hpBar(x, y, w, f, color) {
 
 function drawObstacle(o) {
   if (OB[o.type] && OB[o.type].E) { drawEmplacement(o); return; }
+  if (OB[o.type] && OB[o.type].W) { drawWork(o); return; }
   const c = ctx;
   const s = o.grow < 1 ? 0.4 + 0.6 * o.grow : 1;
   const fl = (o.flash || 0) * 0.5, r = o.r;
@@ -3686,7 +3820,7 @@ function drawGunLabel(o) {
   ctx.font = `400 ${ss}px Oswald, Impact, sans-serif`;
   ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.strokeText(E.name, o.x, y0);
   ctx.fillStyle = 'rgba(232,226,200,0.85)'; ctx.fillText(E.name, o.x, y0);
-  const txt = `Anti-Tank Gun (${o.owner})`;
+  const txt = `${E.kind === 'mortar' ? 'Mortar' : 'Anti-Tank Gun'} (${o.owner})`;
   ctx.font = `600 ${fs}px Oswald, Impact, sans-serif`;
   ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.strokeText(txt, o.x, y);
   ctx.fillStyle = mine ? '#ffffff' : '#e6f2d8'; ctx.fillText(txt, o.x, y);
@@ -3798,6 +3932,7 @@ function renderWorld() {
   drawBuildings();
   drawParticles('bottom');
   for (const o of vObs) if (inView(o.x, o.y, o.r * 1.5)) drawObstacle(o);
+  drawLobMarks();
   if (!condDark()) for (const b of vBullets) if (inView(b.x, b.y, 30)) drawBullet(b);   // else over the weather
   for (const t of vTanks) if (inView(t.x, t.y, t.r * 4)) drawTankWorld(t);
   drawBushes();
@@ -3805,6 +3940,7 @@ function renderWorld() {
   drawTrees();
   drawCanopy();
   drawParticles('top');
+  drawLobs();
 }
 // drawn over the time of day and weather so it always reads the same, when those darken the field: rounds and
 // their tracers, muzzle flashes, fire and sparks (they give off light), and zone rings; and always the x-ray, nametags and health bars, floating text
@@ -3825,6 +3961,7 @@ function renderWorldUI() {
   }
   ctx.globalAlpha = 1;
   for (const o of vObs) if (o.owner && inView(o.x, o.y, o.r * 4)) drawGunLabel(o);
+  drawBuildGhost();
 
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
   for (const tx of SET.floatText ? texts : []) {
@@ -4126,22 +4263,352 @@ function drawPointIcon(i, x, y, R) {
   }
 }
 
-// support truck: guns on board, the build key, guns standing, and the build progress
-function drawSupportHud() {
-  if (!you || !you.alive || !you.sv || state !== 'play') return;
-  const SUP = window.ZSUPPORT, cls = clsByIdx(you.c);
-  const E = SUP && cls ? SUP.EMPLACEMENTS[SUP.TRUCK_BUILDS[cls.id]] : null;
-  if (!E) return;
-  const [left, prog, up, lim = SUP.BUILD.maxAlive] = you.sv, y = H - 112, key = (SET.keys.build || 'b').toUpperCase();
-  hudText(`${E.name.toUpperCase()}  ×${left}`, W / 2, y, 14, left ? '#e8e0c0' : '#ff9a7a', 'center', 600);
-  const line = prog > 0 ? 'BUILDING · KEEP STILL' : !left ? 'EMPTY · RELOAD AT YOUR REAR' : up >= lim ? `${up}/${lim} GUNS STANDING`
-    : `[${key}] STOP AND BUILD · ${up}/${lim} STANDING`;
-  hudText(line, W / 2, y + 17, 10, '#b9b195', 'center', 400);
-  if (prog > 0) {
-    const w = 180, x0 = W / 2 - w / 2, y0 = y + 26;
-    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(x0 - 2, y0 - 2, w + 4, 9);
-    ctx.fillStyle = '#e6c86a'; ctx.fillRect(x0, y0, w * prog, 5);
+// =====================================================================
+// Build menu (support trucks). The build key opens it; pick a structure with its number key or a click, then
+// set it down within reach of the truck: the wheel turns it, or hold the left button and drag the way it
+// should face; let go to build. Right click goes back to the menu; the build key or Esc closes it. While the
+// truck is building, the build key stops it. What's on the menu is support.js buildsOf.
+// =====================================================================
+let buildUI = null;      // { sel: menu index (-1: none yet), a: facing, drag: { wx, wy, sx, sy } while the button is held }
+let buildCards = [];     // the menu's cards on screen, for clicks: { i, x, y, w, h }
+const BUILD_TURN = Math.PI / 12;   // one wheel notch
+const buildOk = () => !!(you && you.alive && you.sv && state === 'play' && !phase && window.ZSUPPORT);
+// your truck's menu: [{ id, S (its data), cost, up (standing), lim }], or null
+function buildMenu() {
+  const SUP = window.ZSUPPORT, cls = you && clsByIdx(you.c);
+  if (!SUP || !cls || !you.sv) return null;
+  return SUP.buildsOf(cls.id).map((id, i) => ({ id, S: SUP.structOf(id), cost: SUP.costOf(id), up: you.sv[3 + i * 2] | 0, lim: you.sv[4 + i * 2] ?? 0 }));
+}
+// why item can't be built now ('' if it can)
+const buildBlock = it => (you.sv[0] < it.cost ? 'NOT ENOUGH SUPPLIES' : it.up >= it.lim ? `${it.lim} STANDING · LIMIT` : '');
+function toggleBuild() {
+  if (!buildOk()) return;
+  if (you.sv[1] > 0) { send({ t: 'build' }); buildUI = null; return; }   // building: stop
+  buildUI = buildUI ? null : { sel: -1, a: 0, drag: null };
+}
+function pickBuild(i) {
+  const m = buildMenu(), it = m && m[i];
+  if (!it || !buildUI) return;
+  const why = buildBlock(it);
+  if (why) { bigMessage(why.charAt(0) + why.slice(1).toLowerCase(), 1.2); return; }
+  const me = myTank();
+  buildUI.sel = i; buildUI.a = me ? me.hullA : 0; buildUI.drag = null;
+  Sound.tone([740], 0.03, 0.035);
+}
+const mouseWorld = () => ({ wx: cam.x + (mouse.x - W / 2) / cam.scale, wy: cam.y + (mouse.y - H / 2) / cam.scale });
+// where the chosen structure would go (the mouse, or where the drag started, pulled in to the truck's reach),
+// which way it faces, and whether the server should take it (the same room test, against what you can see)
+function buildSpot() {
+  const me = myTank(), m = buildUI && buildUI.sel >= 0 && buildMenu(), it = m && m[buildUI.sel];
+  if (!me || !it) return null;
+  const R = ZSUPPORT.BUILD.reach, r = OB[it.id].r;
+  let { wx: x, wy: y } = buildUI.drag || mouseWorld();
+  const dx = x - me.x, dy = y - me.y, d = Math.hypot(dx, dy);
+  if (d > R) { x = me.x + dx / d * R; y = me.y + dy / d * R; }
+  const dr = buildUI.drag;
+  if (dr && Math.hypot(mouse.x - dr.sx, mouse.y - dr.sy) > 14) { const w = mouseWorld(); buildUI.a = Math.atan2(w.wy - y, w.wx - x); }
+  const ok = !buildBlock(it) && x > r && y > r && x < WORLD - r && y < WORLD - r && !Z.bldHit(x, y, r + 6) && !WATER.hit(x, y, r + 4)
+    && !vObs.some(o => Math.hypot(o.x - x, o.y - y) < o.r + r + 6)
+    && !vObs.some(o => (OB[o.type].E || OB[o.type].W) && Math.hypot(o.x - x, o.y - y) < ZSUPPORT.BUILD.spacing)   // too close to another emplacement
+    && !vTanks.some(t => Math.hypot(t.x - x, t.y - y) < t.r + r);
+  return { it, x, y, a: buildUI.a, ok, me };
+}
+// with the menu up and nothing picked: the structure of yours under the mouse that the truck could dismantle
+function salvageTarget() {
+  const me = myTank();
+  if (!buildUI || buildUI.sel >= 0 || !me) return null;
+  const { wx, wy } = mouseWorld();
+  return vObs.find(o => o.ownerId === you.id && o.grow >= 1 && ZSUPPORT.salvageOf(o.type)
+    && Math.hypot(o.x - wx, o.y - wy) < o.r + 8 && Math.hypot(o.x - me.x, o.y - me.y) <= ZSUPPORT.BUILD.reach + o.r) || null;
+}
+function placeBuild() {
+  const p = buildSpot();
+  if (buildUI) buildUI.drag = null;
+  if (!p) return;
+  if (!p.ok) { Sound.tone([196], 0.06, 0.04); return; }
+  send({ t: 'build', k: p.it.id, x: Math.round(p.x), y: Math.round(p.y), a: Math.round(p.a * 1000) / 1000 });
+  buildUI = null;
+}
+addEventListener('keydown', e => {   // capture: ahead of the AP/APCR keys and the Esc menu while the menu is up
+  if (!buildUI || state !== 'play' || e.target.tagName === 'INPUT' || escOpen()) return;
+  const k = e.key.toLowerCase();
+  if (k === 'escape') { e.preventDefault(); e.stopImmediatePropagation(); buildUI = null; return; }
+  if (/^[1-9]$/.test(k)) { e.stopImmediatePropagation(); if (!e.repeat) pickBuild(+k - 1); }
+}, true);
+// mouse: true if the build menu took the event
+function buildMouseDown(e) {
+  if (!buildUI) return false;
+  if (e.button === 2) { if (buildUI.sel >= 0) buildUI.sel = -1; else buildUI = null; return true; }
+  if (e.button !== 0) return false;
+  const card = buildCards.find(c => mouse.x >= c.x && mouse.x <= c.x + c.w && mouse.y >= c.y && mouse.y <= c.y + c.h);
+  if (card) { pickBuild(card.i); return true; }
+  const sv = salvageTarget();
+  if (sv) { send({ t: 'salvage', id: sv.id }); buildUI = null; return true; }
+  const p = buildSpot();
+  if (p) buildUI.drag = { wx: p.x, wy: p.y, sx: mouse.x, sy: mouse.y };
+  return true;   // never the horn while the menu is up
+}
+// the ghost of what you're about to build, the truck's reach, and which way it will face (world coordinates)
+function drawBuildGhost() {
+  if (!buildUI || !buildOk()) return;
+  const me = myTank();
+  if (!me) return;
+  const R = ZSUPPORT.BUILD.reach;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(230,200,106,0.35)'; ctx.lineWidth = 2 / Math.max(0.4, cam.scale); ctx.setLineDash([10, 10]);
+  ctx.beginPath(); ctx.arc(me.x, me.y, R, 0, TAU); ctx.stroke(); ctx.setLineDash([]);
+  ctx.restore();
+  // the no-build zone round each emplacement standing near here, whenever the menu is open: a filled red disc
+  // (stronger when the preview is in it)
+  const p = buildSpot(), SPC = ZSUPPORT.BUILD.spacing;
+  ctx.save();
+  for (const o of vObs) {
+    if (!(OB[o.type].E || OB[o.type].W) || Math.hypot(o.x - me.x, o.y - me.y) > R + SPC * 2) continue;
+    ctx.fillStyle = p && Math.hypot(o.x - p.x, o.y - p.y) < SPC ? 'rgba(230,60,40,0.32)' : 'rgba(230,60,40,0.18)';
+    ctx.beginPath(); ctx.arc(o.x, o.y, SPC, 0, TAU); ctx.fill();
   }
+  ctx.restore();
+  const sv = salvageTarget();
+  if (sv) {   // dismantle: an amber ring and what it gives back
+    ctx.save();
+    ctx.strokeStyle = '#ffb347'; ctx.lineWidth = 3; ctx.setLineDash([6, 5]);
+    ctx.beginPath(); ctx.arc(sv.x, sv.y, sv.r + 10, 0, TAU); ctx.stroke(); ctx.setLineDash([]);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+    ctx.font = '600 14px Oswald, Impact, sans-serif'; ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+    const txt = `DISMANTLE · +${ZSUPPORT.costOf(sv.type)} SUPPLIES`;
+    ctx.strokeText(txt, sv.x, sv.y - sv.r - 24); ctx.fillStyle = '#ffd08a'; ctx.fillText(txt, sv.x, sv.y - sv.r - 24);
+    ctx.restore();
+  }
+  if (!p) return;
+  const r = OB[p.it.id].r, col = p.ok ? '#9fe08a' : '#ff6a4a';
+  ctx.save();
+  ctx.globalAlpha = 0.6;
+  drawObstacle({ id: -1, type: p.it.id, x: p.x, y: p.y, a: p.a, gunA: p.a, grow: 1, hp: 1, r, team: you.team, owner: null, ownerId: 0, ghost: true });
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = col; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.arc(p.x, p.y, r + 8, 0, TAU); ctx.stroke();
+  // facing arrow
+  const L = r + 34, ax = p.x + Math.cos(p.a) * L, ay = p.y + Math.sin(p.a) * L;
+  ctx.beginPath(); ctx.moveTo(p.x + Math.cos(p.a) * (r + 8), p.y + Math.sin(p.a) * (r + 8)); ctx.lineTo(ax, ay); ctx.stroke();
+  ctx.fillStyle = col; ctx.beginPath();
+  ctx.moveTo(ax + Math.cos(p.a) * 10, ay + Math.sin(p.a) * 10);
+  ctx.lineTo(ax + Math.cos(p.a + 2.4) * 9, ay + Math.sin(p.a + 2.4) * 9);
+  ctx.lineTo(ax + Math.cos(p.a - 2.4) * 9, ay + Math.sin(p.a - 2.4) * 9);
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+// the supply symbol: a little pyramid of three boxes (two side by side, one on top), solid white with a dark
+// edge so it reads on anything; grey when dim. (x, y) its centre, s its size
+function drawSupplyIcon(c, x, y, s, dim) {
+  const b = s * 0.44, g = Math.max(1, s * 0.06);   // box size, gap between boxes
+  const boxes = [[-b - g / 2, 0], [g / 2, 0], [-b / 2, -b - g]];   // top-left corners, bottom row then the top one
+  c.save(); c.translate(x, y + s * 0.02);
+  c.lineJoin = 'round';
+  c.fillStyle = dim ? '#8d8a80' : '#ffffff'; c.strokeStyle = 'rgba(0,0,0,0.7)'; c.lineWidth = Math.max(1.5, s * 0.1);
+  for (const [bx, by] of boxes) { c.beginPath(); c.rect(bx, by, b, b); c.stroke(); }
+  for (const [bx, by] of boxes) {
+    c.fillRect(bx, by, b, b);
+    c.fillStyle = 'rgba(0,0,0,0.35)'; c.fillRect(bx + b * 0.2, by + b * 0.42, b * 0.6, Math.max(1, b * 0.16));   // the handle slot
+    c.fillStyle = dim ? '#8d8a80' : '#ffffff';
+  }
+  c.restore();
+}
+// a picture of structure id, filling a box of size s at (x, y) (its top left): drawn as in the world, from above,
+// facing up the screen
+function drawStructThumb(id, x, y, s, dim) {
+  const r = OB[id].r, k = (s * 0.36) / r;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(x, y, s, s); ctx.clip();
+  ctx.fillStyle = 'rgba(120,112,74,0.35)'; ctx.fillRect(x, y, s, s);   // a patch of ground
+  ctx.translate(x + s / 2, y + s / 2 + s * 0.04); ctx.scale(k, k);
+  if (dim) ctx.globalAlpha = 0.45;
+  drawObstacle({ id: -1, type: id, x: 0, y: 0, a: -Math.PI / 2, gunA: -Math.PI / 2, grow: 1, hp: 1, r, team: you ? you.team : null, owner: null, ownerId: 0, ghost: true, thumb: true });
+  ctx.restore();
+}
+// wrap text to width w (in the current font), at most max lines
+function wrapText(s, w, max = 2) {
+  const out = []; let line = '';
+  for (const word of s.split(' ')) {
+    const t = line ? line + ' ' + word : word;
+    if (ctx.measureText(t).width > w && line) { out.push(line); line = word; } else line = t;
+  }
+  if (line) out.push(line);
+  return out.slice(0, max);
+}
+// Support truck. Closed: a small badge on the left edge (supplies, the build key, any work in progress).
+// Open: a panel down the left edge, one row per structure with its picture, cost and what it does; clear of the
+// battle status at the top, the capture bar and readouts at the bottom centre, and the chat at the bottom left.
+function drawSupportHud() {
+  buildCards = [];
+  if (!buildOk()) { buildUI = null; return; }
+  const menu = buildMenu();
+  if (!menu || !menu.length) return;
+  const [left, prog, carry] = you.sv, key = keyLabel(SET.keys.build || 'b').toUpperCase();
+  if (prog > 0) buildUI = null;
+  const px = 16, pw = 268;
+  const empty = menu.every(it => it.cost > left);
+  if (!buildUI) {
+    // the badge
+    const bh = prog > 0 ? 58 : 44, by = Math.round(H * 0.42 - bh / 2);
+    ctx.fillStyle = 'rgba(16,16,12,0.78)'; rrect(ctx, px, by, 176, bh, 6); ctx.fill();
+    ctx.strokeStyle = 'rgba(230,224,192,0.2)'; ctx.lineWidth = 1; rrect(ctx, px, by, 176, bh, 6); ctx.stroke();
+    drawSupplyIcon(ctx, px + 20, by + 22, 20, !left);
+    hudText(`${left}/${carry}`, px + 36, by + 16, 16, left ? '#f0e8c8' : '#ff9a7a', 'left', 600);
+    hudText(prog > 0 ? `WORKING · [${key}] STOP` : empty ? 'RELOAD AT YOUR REAR' : `[${key}] BUILD`, px + 36, by + 32, 10, empty && !prog ? '#d08a6a' : '#b9b195', 'left', 500);
+    if (prog > 0) {
+      ctx.fillStyle = 'rgba(0,0,0,0.55)'; rrect(ctx, px + 10, by + 44, 156, 7, 3); ctx.fill();
+      ctx.fillStyle = '#e6c86a'; rrect(ctx, px + 10, by + 44, Math.max(4, 156 * prog), 7, 3); ctx.fill();
+    }
+    return;
+  }
+  // the panel
+  const rowH = 66, head = 40, sel = buildUI.sel >= 0 ? menu[buildUI.sel] : null;
+  const ph = head + menu.length * rowH + 62, py = Math.round(clamp(H * 0.45 - ph / 2, 110, H - ph - 200));
+  ctx.fillStyle = 'rgba(14,14,10,0.86)'; rrect(ctx, px, py, pw, ph, 8); ctx.fill();
+  ctx.strokeStyle = 'rgba(230,224,192,0.22)'; ctx.lineWidth = 1; rrect(ctx, px, py, pw, ph, 8); ctx.stroke();
+  hudText('BUILD', px + 14, py + 20, 15, '#f0e8c8', 'left', 600);
+  drawSupplyIcon(ctx, px + pw - 66, py + 20, 18, !left);
+  hudText(`${left}/${carry}`, px + pw - 52, py + 20, 15, left ? '#f0e8c8' : '#ff9a7a', 'left', 600);
+  let hover = null;
+  menu.forEach((it, i) => {
+    const x = px + 6, y = py + head + i * rowH, w = pw - 12, h = rowH - 6, why = buildBlock(it), on = buildUI.sel === i;
+    const hv = mouse.x >= x && mouse.x <= x + w && mouse.y >= y && mouse.y <= y + h;
+    if (hv) hover = it;
+    buildCards.push({ i, x, y, w, h });
+    if (on || hv) {
+      ctx.fillStyle = on ? 'rgba(120,100,40,0.38)' : 'rgba(255,255,255,0.06)'; rrect(ctx, x, y, w, h, 6); ctx.fill();
+      if (on) { ctx.strokeStyle = '#e6c86a'; ctx.lineWidth = 1.5; rrect(ctx, x, y, w, h, 6); ctx.stroke(); }
+    }
+    const ts = h - 8;
+    drawStructThumb(it.id, x + 4, y + 4, ts, !!why);
+    hudText(String(i + 1), x + 8, y + 12, 11, why ? '#7d7864' : '#e6c86a', 'center', 700);
+    const tx = x + ts + 14, dim = why ? '#7d7864' : null;
+    hudText((it.S.short || it.S.name).toUpperCase(), tx, y + 13, 13, dim || '#f0e8c8', 'left', 600);
+    // cost (supply crate) and build time, then for guns the penetration
+    drawSupplyIcon(ctx, tx + 7, y + 33, 14, !!why || left < it.cost);
+    hudText(String(it.cost), tx + 18, y + 33, 13, left < it.cost ? '#ff9a7a' : dim || '#f0d08a', 'left', 600);
+    hudText(`${ZSUPPORT.timeOf(it.id)}s`, tx + 38, y + 33, 11, dim || '#b9b195', 'left', 400);
+    if (it.S.penMm) hudText(`PEN ${it.S.penMm} mm`, tx + 66, y + 33, 11, dim || '#e8c27a', 'left', 500);
+    else if (it.S.kind === 'mortar') hudText('HE · INDIRECT', tx + 66, y + 33, 11, dim || '#e8c27a', 'left', 500);
+    hudText(why || `${it.up}/${it.lim} built`, tx, y + 50, 10, why ? '#d08a6a' : '#8d8668', 'left', 400);
+  });
+  // footer: what the hovered (or chosen) one does, then how to place it
+  const fy = py + head + menu.length * rowH + 2, show = hover || sel;
+  ctx.font = '400 11px Oswald, Impact, sans-serif';
+  const lines = show ? wrapText(buildDesc(show), pw - 28) : [`Pick one (1–${menu.length}), or click one of yours to dismantle`];
+  lines.forEach((l, k) => hudText(l, px + 14, fy + 10 + k * 15, 11, show ? '#e8e0c0' : '#a99f78', 'left', 400));
+  hudText(sel ? 'CLICK PLACE · WHEEL/DRAG TURN · RMB BACK' : `[${key}] / ESC CLOSE`, px + 14, fy + 46, 10, '#8d8668', 'left', 500);
+}
+// one line on what a structure does
+function buildDesc(it) {
+  const S = it.S;
+  if (S.desc) return S.desc;
+  if (S.kind === 'mortar') return `${S.name}: lobs bombs over buildings onto any enemy your side can see, ${S.minRange}–${S.maxRange} away. Slow: a moving target can dodge`;
+  return `${S.name}: ${S.reload} s reload, ${Math.round(S.arc * 360 / Math.PI)}° arc of fire. Dismantle for its supplies back`;
+}
+
+// ---- field works (support.js WORKS), drawn by their draw key. Your own side's mines are the only ones you ever get ----
+const WORK_DRAW = {
+  // Czech hedgehogs: three crossed steel beams each, in a little cluster
+  hedgehog(c, o, r) {
+    for (const [dx, dy, s, rot] of [[-0.42, -0.36, 0.5, 0.2], [0.45, -0.22, 0.48, 1.1], [0.0, 0.42, 0.52, 0.6]]) {
+      c.save(); c.translate(dx * r, dy * r); c.rotate(rot);
+      const L = r * s;
+      c.lineCap = 'round';
+      c.strokeStyle = 'rgba(0,0,0,0.28)'; c.lineWidth = r * 0.2;   // shadow
+      c.beginPath(); for (let k = 0; k < 3; k++) { const a = k * Math.PI / 3; c.moveTo(Math.cos(a) * L + 3, Math.sin(a) * L + 3); c.lineTo(-Math.cos(a) * L + 3, -Math.sin(a) * L + 3); } c.stroke();
+      c.strokeStyle = '#3c3a36'; c.lineWidth = r * 0.16;
+      c.beginPath(); for (let k = 0; k < 3; k++) { const a = k * Math.PI / 3; c.moveTo(Math.cos(a) * L, Math.sin(a) * L); c.lineTo(-Math.cos(a) * L, -Math.sin(a) * L); } c.stroke();
+      c.strokeStyle = '#6d6a62'; c.lineWidth = r * 0.06;
+      c.beginPath(); for (let k = 0; k < 3; k++) { const a = k * Math.PI / 3; c.moveTo(Math.cos(a) * L * 0.9, Math.sin(a) * L * 0.9); c.lineTo(-Math.cos(a) * L * 0.9, -Math.sin(a) * L * 0.9); } c.stroke();
+      c.restore();
+    }
+  },
+  // a marked patch of buried mines: a dashed edge, a warning sign, and the mines' lids
+  mines(c, o, r) {
+    c.strokeStyle = 'rgba(220,70,50,0.55)'; c.lineWidth = 2; c.setLineDash([5, 6]);
+    c.beginPath(); c.arc(0, 0, r, 0, TAU); c.stroke(); c.setLineDash([]);
+    for (const [dx, dy] of [[-0.45, -0.3], [0.1, -0.5], [0.5, 0.05], [-0.15, 0.25], [-0.5, 0.45], [0.3, 0.55]]) {
+      c.fillStyle = '#4e4b38'; c.strokeStyle = '#2a2920'; c.lineWidth = 1.5;
+      c.beginPath(); c.arc(dx * r, dy * r, r * 0.15, 0, TAU); c.fill(); c.stroke();
+      c.fillStyle = '#7a7558'; c.beginPath(); c.arc(dx * r, dy * r, r * 0.06, 0, TAU); c.fill();
+    }
+    c.fillStyle = '#e8d27a'; c.strokeStyle = '#3a2a10'; c.lineWidth = 1.5;   // the sign, at the back edge
+    c.beginPath(); c.moveTo(-r * 1.05, -r * 0.18); c.lineTo(-r * 0.75, 0); c.lineTo(-r * 1.05, r * 0.18); c.closePath(); c.fill(); c.stroke();
+  },
+  // a repair depot: a tarpaulin over the stores, crates and drums round it; your side sees how far it reaches
+  depot(c, o, r, W) {
+    if (o.team && you && o.team === you.team && o.grow >= 1 && !o.ghost) {
+      c.strokeStyle = 'rgba(159,224,138,0.28)'; c.lineWidth = 2; c.setLineDash([6, 10]);
+      c.beginPath(); c.arc(0, 0, W.radius, 0, TAU); c.stroke(); c.setLineDash([]);
+    }
+    if (o.ghost && !o.thumb) {
+      c.strokeStyle = 'rgba(159,224,138,0.5)'; c.lineWidth = 2; c.setLineDash([6, 10]);
+      c.beginPath(); c.arc(0, 0, W.radius, 0, TAU); c.stroke(); c.setLineDash([]);
+    }
+    c.fillStyle = '#5c5f3c'; c.strokeStyle = '#2f3120'; c.lineWidth = 2.5;
+    rrect(c, -r * 0.8, -r * 0.6, r * 1.3, r * 1.2, 4); c.fill(); c.stroke();
+    c.strokeStyle = 'rgba(0,0,0,0.3)'; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(-r * 0.15, -r * 0.6); c.lineTo(-r * 0.15, r * 0.6); c.stroke();   // the ridge pole
+    c.fillStyle = '#b38a4c'; c.strokeStyle = '#6e4f24'; c.lineWidth = 1.5;
+    for (const [dx, dy] of [[0.72, -0.32], [0.72, 0.18]]) { c.beginPath(); c.rect(dx * r - r * 0.17, dy * r - r * 0.17, r * 0.34, r * 0.34); c.fill(); c.stroke(); }
+    c.fillStyle = '#6b7040'; c.strokeStyle = '#33361c';
+    for (const [dx, dy] of [[-0.95, 0.62], [-0.62, 0.8]]) { c.beginPath(); c.arc(dx * r, dy * r, r * 0.16, 0, TAU); c.fill(); c.stroke(); }
+    c.fillStyle = '#f0f0e8'; c.fillRect(-r * 0.3, -r * 0.08, r * 0.3, r * 0.16); c.fillRect(-r * 0.23, -r * 0.15, r * 0.16, r * 0.3);   // white cross: repairs
+  },
+  // an ammunition dump: shell crates stacked inside a ring of sandbags; your side sees how far it reaches
+  ammo(c, o, r, W) {
+    if (!o.thumb && (o.ghost || (o.team && you && o.team === you.team && o.grow >= 1))) {
+      c.strokeStyle = `rgba(230,200,106,${o.ghost ? 0.5 : 0.28})`; c.lineWidth = 2; c.setLineDash([6, 10]);
+      c.beginPath(); c.arc(0, 0, W.radius, 0, TAU); c.stroke(); c.setLineDash([]);
+    }
+    c.fillStyle = '#a89a72'; c.strokeStyle = '#6d6247'; c.lineWidth = 1.5;
+    for (let i = 0; i < 12; i++) {
+      c.save(); c.rotate(i / 12 * TAU); c.translate(r * 0.95, 0);
+      c.beginPath(); c.ellipse(0, 0, r * 0.14, r * 0.26, 0, 0, TAU); c.fill(); c.stroke(); c.restore();
+    }
+    for (const [dx, dy, w, h] of [[-0.45, -0.38, 0.5, 0.3], [0.1, -0.38, 0.5, 0.3], [-0.45, 0.02, 0.5, 0.3], [0.1, 0.02, 0.5, 0.3], [-0.2, 0.42, 0.5, 0.26]]) {
+      c.fillStyle = '#5d6238'; c.strokeStyle = '#2e3119'; c.lineWidth = 1.5;
+      c.fillRect(dx * r, dy * r, w * r, h * r); c.strokeRect(dx * r, dy * r, w * r, h * r);
+      c.fillStyle = '#c8a24a'; c.fillRect(dx * r + w * r * 0.15, dy * r + h * r * 0.35, w * r * 0.7, h * r * 0.3);   // the stencilled band
+    }
+  },
+  // a forward HQ: a command tent with a radio mast and the side's pennant, in a ring of sandbags
+  hq(c, o, r) {
+    const T = TEAMS[o.team] || TEAMS.x;
+    c.fillStyle = '#a89a72'; c.strokeStyle = '#6d6247'; c.lineWidth = 1.5;
+    for (let i = 0; i < 16; i++) {
+      if (i === 0 || i === 15) continue;   // the way in, at the front
+      c.save(); c.rotate(i / 16 * TAU); c.translate(r * 1.0, 0);
+      c.beginPath(); c.ellipse(0, 0, r * 0.11, r * 0.2, 0, 0, TAU); c.fill(); c.stroke(); c.restore();
+    }
+    c.fillStyle = '#6b6a44'; c.strokeStyle = '#33321e'; c.lineWidth = 2.5;
+    rrect(c, -r * 0.6, -r * 0.5, r * 1.1, r * 1.0, 3); c.fill(); c.stroke();
+    c.strokeStyle = 'rgba(0,0,0,0.3)'; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(-r * 0.6, 0); c.lineTo(r * 0.5, 0); c.stroke();   // the ridge
+    c.strokeStyle = '#2a2a24'; c.lineWidth = 2;   // radio mast and its pennant
+    c.beginPath(); c.moveTo(-r * 0.55, -r * 0.62); c.lineTo(-r * 0.55, -r * 0.62); c.stroke();
+    c.fillStyle = '#2a2a24'; c.beginPath(); c.arc(-r * 0.75, -r * 0.62, r * 0.07, 0, TAU); c.fill();
+    c.fillStyle = T.body || '#888'; c.strokeStyle = T.dark || '#333'; c.lineWidth = 1.5;
+    c.beginPath(); c.moveTo(-r * 0.75, -r * 0.62); c.lineTo(-r * 0.3, -r * 0.82); c.lineTo(-r * 0.75, -r * 0.95); c.closePath(); c.fill(); c.stroke();
+  },
+};
+function drawWork(o) {
+  const c = ctx, W = OB[o.type].W, r = o.r, building = o.grow < 1, A0 = c.globalAlpha;
+  const f = WORK_DRAW[W.draw];
+  c.save(); c.translate(o.x, o.y);
+  if (building) c.globalAlpha = A0 * (0.35 + 0.35 * o.grow);
+  c.save(); c.rotate(o.a); c.lineJoin = 'round';
+  if (f) f(c, o, r, W);
+  else { c.fillStyle = '#777'; c.beginPath(); c.arc(0, 0, r, 0, TAU); c.fill(); }
+  c.restore();
+  c.globalAlpha = A0;
+  if (building) {   // build progress
+    c.strokeStyle = 'rgba(0,0,0,0.5)'; c.lineWidth = 5; c.beginPath(); c.arc(0, 0, r * 1.6, 0, TAU); c.stroke();
+    c.strokeStyle = '#e6c86a'; c.lineWidth = 3; c.beginPath(); c.arc(0, 0, r * 1.6, -Math.PI / 2, -Math.PI / 2 + TAU * o.grow); c.stroke();
+  }
+  c.restore();
+  if (!building && !o.ghost && o.hp < 0.999 && !W.hidden) hpBar(o.x, o.y + r * 1.5, r * 2, o.hp, !you || (o.team && o.team === you.team) ? '#86c25a' : '#d6553f');
 }
 function drawHUD() {
   const cx = W / 2;
@@ -4594,10 +5061,11 @@ function deploy(team) {
   if (!connected || dmap.sel == null) return;
   playerTeam = team;
   saveSel();
-  dmap.last = { code: dmap.sel, team };   // remembered so the next redeploy starts zoomed in here
-  if (you) send({ t: 'respawn', team, sp: dmap.sel, c: selCls[team] });
+  dmap.last = { code: dmap.sel, hq: dmap.hq, team };   // remembered so the next redeploy starts zoomed in here
+  const hq = dmap.hq || undefined;   // a forward HQ: the server sets you down by it
+  if (you) send({ t: 'respawn', team, sp: dmap.sel, hq, c: selCls[team] });
   else {
-    send({ t: 'join', name: playerName, team, sp: dmap.sel, c: selCls[team] });
+    send({ t: 'join', name: playerName, team, sp: dmap.sel, hq, c: selCls[team] });
     // first spawn into a battle already under way: play your side's intro (during the break it waits for the next battle)
     if (!phase) Music.play('intro', team);
   }
@@ -4688,11 +5156,19 @@ function spawnOptions() {
     else if (!poolArr(playerTeam, i).some(n => n > 0)) why = 'out of reserves';
     out.push({ code: i, x: p.x, y: p.y, r: p.r, id: p.id, name: p.name, owner, ok: !why, why });
   });
+  // forward HQs built by your side's trucks: they draw on the reserves (and nations) of the rear they count as
+  for (const [id, x, y, code, ok, by] of hqs) {
+    const empty = code == null || !poolArr(playerTeam, code).some(n => n > 0);
+    const why = !ok ? 'enemies nearby' : empty ? 'out of reserves' : '';
+    out.push({ code, hq: id, x, y, r: 70, id: 'HQ', name: by ? `Forward HQ · ${by}` : 'Forward HQ', owner: playerTeam, ok: !why, why });
+  }
   return out;
 }
+// the same spawn option: rears and points by code, HQs by their id
+const sameSpawn = (o, code, hq) => o.code === code && (o.hq || null) === (hq || null);
 function openDeployMap() {
   state = 'dead';
-  dmap.open = true; dmap.stage = 'map'; dmap.sel = null; dmap.hover = null;
+  dmap.open = true; dmap.stage = 'map'; dmap.sel = null; dmap.hq = null; dmap.hover = null;
   document.body.classList.remove('playing');
   ui.menu.classList.add('hidden');
   ui.panel.classList.add('hidden');
@@ -4701,20 +5177,20 @@ function openDeployMap() {
   buildPicker(ui.deathPicker, playerTeam);
   // go straight back to where you last deployed, if that spot is still yours and safe
   if (dmap.last && dmap.last.team === playerTeam) {
-    const o = spawnOptions().find(q => q.code === dmap.last.code);
+    const o = spawnOptions().find(q => sameSpawn(q, dmap.last.code, dmap.last.hq));
     if (o && o.ok) chooseSpawn(o);
   }
 }
 function closeDeployMap() {
-  dmap.open = false; dmap.sel = null; dmap.hover = null;
+  dmap.open = false; dmap.sel = null; dmap.hq = null; dmap.hover = null;
   ui.death.classList.add('hidden'); ui.panel.classList.add('hidden'); ui.mapbar.classList.add('hidden');
   canvas.style.cursor = '';
 }
 function chooseSpawn(o) {
-  dmap.sel = o.code; dmap.selX = o.x; dmap.selY = o.y; dmap.stage = 'zoom'; dmap.hover = null; dmap.lookT = 0;
+  dmap.sel = o.code; dmap.hq = o.hq || null; dmap.selX = o.x; dmap.selY = o.y; dmap.stage = 'zoom'; dmap.hover = null; dmap.lookT = 0;
   canvas.style.cursor = '';
   ui.mapbar.classList.add('hidden');
-  ui.dpname.textContent = o.rear ? o.id : `${o.id} · ${o.name}`;
+  ui.dpname.textContent = o.rear || o.hq ? (o.hq ? o.name : o.id) : `${o.id} · ${o.name}`;
   if (ui.deathPicker && ui.deathPicker.dataset.nations !== nationsAt(playerTeam, o.code).join()) buildPicker(ui.deathPicker, playerTeam, o.code);
 }
 function showDeployPanel() {
@@ -4722,7 +5198,7 @@ function showDeployPanel() {
   ui.panel.classList.remove('hidden');
 }
 function backToMap() {
-  dmap.stage = 'map'; dmap.sel = null;
+  dmap.stage = 'map'; dmap.sel = null; dmap.hq = null;
   ui.panel.classList.add('hidden');
   ui.mapbar.classList.remove('hidden');
 }
@@ -4741,13 +5217,13 @@ function updateDeployMap(dt) {
       const d = Math.hypot(W / 2 + (o.x - cam.x) * cam.scale - mouse.x, H / 2 + (o.y - cam.y) * cam.scale - mouse.y);
       if (d < Math.max(22, o.r * cam.scale) && d < bd) { best = o; bd = d; }
     }
-    if (best && best.ok && (!dmap.hover || dmap.hover.code !== best.code)) Sound.click([0], 3600, 0.12);
+    if (best && best.ok && (!dmap.hover || !sameSpawn(dmap.hover, best.code, best.hq))) Sound.click([0], 3600, 0.12);
     dmap.hover = best;
     canvas.style.cursor = best && best.ok ? 'pointer' : '';
   } else {
     // keep the server streaming the area around the chosen point (obstacles, fire)
     if ((dmap.lookT -= dt) <= 0) { dmap.lookT = 0.5; send({ t: 'look', x: Math.round(dmap.selX), y: Math.round(dmap.selY) }); }
-    const o = dmap.opts.find(q => q.code === dmap.sel);
+    const o = dmap.opts.find(q => sameSpawn(q, dmap.sel, dmap.hq));
     dmap.canDeploy = !!(o && o.ok); dmap.why = o ? o.why : 'unavailable';
     // the point is fine but the chosen vehicle is still held back by your logistics load
     dmap.logiWait = logiWait(selCls[playerTeam]);
@@ -4826,7 +5302,7 @@ function drawDeployMap(a) {
   // spawn points: valid ones pulse, the hovered one lifts and names itself
   const pulse = 0.5 + 0.5 * Math.sin(now * 4);
   for (const o of dmap.opts) {
-    const hov = dmap.hover === o || dmap.sel === o.code, x = X(o.x), y = Y(o.y);
+    const hov = dmap.hover === o || (dmap.stage !== 'map' && sameSpawn(o, dmap.sel, dmap.hq)), x = X(o.x), y = Y(o.y);
     const R = Math.max(14, o.r * sc) * (hov && o.ok ? 1.12 : 1);
     const col = o.rear ? TEAMS[playerTeam].mini : o.owner ? ptColor(o.owner) : '#6d6a55';
     ctx.globalAlpha = a * (o.ok ? 0.95 : 0.4);
@@ -6043,7 +6519,7 @@ function renderTechDetail() {
   const reload = 0.5 * g.reload * Z.RELOAD_MULT[g.kind], dmg = Math.round(13 * g.dmg * Z.DMG_MULT[g.kind]);
   // bars against the best in the whole tree, so they mean the same on every nation (armed vehicles only)
   const all = Object.values(TECH.TREES).flat().map(q => q.id).filter(id => CLASSES[id] && CLASSES[id].guns.length);
-  const SUP = window.ZSUPPORT, built = c.support && SUP ? SUP.EMPLACEMENTS[SUP.TRUCK_BUILDS[c.id]] : null;
+  const SUP = window.ZSUPPORT, builds = c.support && SUP ? SUP.buildsOf(c.id) : [], built = builds.length ? builds : null;
   const best = f => Math.max(...all.map(f));
   const bar = (label, val, txt, max) => `<div class="rstat"><span>${label}</span><b>${txt}</b><i><u style="width:${Math.min(100, val / max * 100)}%"></u></i></div>`;
   const parent = T.byId[n.from];
@@ -6062,7 +6538,8 @@ function renderTechDetail() {
     ${bar('Front', arm[0], `${arm[0]} mm`, best(id => (A ? A.armorOf(id) || [0] : [0])[0]))}
     ${bar('Side', arm[1], `${arm[1]} mm`, best(id => (A ? A.armorOf(id) || [0, 0] : [0, 0])[1]))}
     ${built ? `<div class="rdsec">Builds</div>
-    <div class="rdfrom"><b>${escapeHtml(built.name)}</b> anti-tank guns: ${built.penMm} mm penetration, ${built.reload} s reload, ${Math.round(built.arc * 360 / Math.PI)}° arc of fire. ${SUP.BUILD.carry} per trip; ${SUP.BUILD.time} s to emplace.</div>` : `<div class="rdsec">Firepower</div>
+    ${built.filter(id => SUP.EMPLACEMENTS[id]).map(id => { const E = SUP.EMPLACEMENTS[id]; return `<div class="rdfrom"><b>${escapeHtml(E.name)}</b>: ${E.kind === 'mortar' ? `mortar, fires over buildings out to ${E.maxRange}` : `${E.penMm} mm penetration`}, ${E.reload} s reload${E.kind === 'mortar' ? '' : `, ${Math.round(E.arc * 360 / Math.PI)}° arc of fire`}. ${SUP.costOf(id)} supplies, ${SUP.timeOf(id)} s to emplace.</div>`; }).join('')}
+    <div class="rdfrom">${SUP.worksOn().length ? `Also ${SUP.worksOn().map(id => `<b>${escapeHtml(SUP.WORKS[id].name.toLowerCase())}</b> (${SUP.costOf(id)})`).join(', ')}. ` : ''}Carries ${SUP.carryOf(c.id)} supplies per trip.</div>` : `<div class="rdsec">Firepower</div>
     ${bar('Penetration', pen, `${pen} mm${apcr ? ` · ${apcr} APCR` : ''}`, best(id => (A ? A.penOf(id) : 0)))}
     ${bar('Damage', dmg, `${dmg} · ${g.mm || '?'} mm`, best(id => 13 * CLASSES[id].guns[0].dmg * Z.DMG_MULT[CLASSES[id].guns[0].kind]))}
     ${bar('Reload', 1 / reload, `${reload.toFixed(1)} s`, best(id => 1 / (0.5 * CLASSES[id].guns[0].reload * Z.RELOAD_MULT[CLASSES[id].guns[0].kind])))}
@@ -6282,9 +6759,13 @@ function selectFront(id) {
   renderBrief();
   focusBattle(FRONTS.find(q => q.id === id));
 }
+// The theatre map of Europe (choosing a front) can be switched off: then the game opens straight on choosing a
+// side, and everything that would go back to the theatre map goes there instead. Set true to bring it back.
+const THEATRE_MAP = false;
 function showHome() {
   if (ON_RANGE_PAGE) { location.href = '/'; return; }   // the range's way back is the battle's theatre map
   state = 'menu';
+  if (!THEATRE_MAP) { homeEl.classList.add('hidden'); ui.menu.classList.remove('hidden'); return; }
   ui.menu.classList.add('hidden');
   homeEl.classList.remove('hidden');
   renderBrief(); fitHomeMap();
@@ -6308,6 +6789,15 @@ if (ON_RANGE_PAGE) {
   document.getElementById('menumap').textContent = MAP.name;
   document.getElementById('menusub').textContent = 'Test range';
   document.getElementById('tohome').innerHTML = '&larr; Back to the war';
+  homeEl.classList.add('hidden');
+  ui.menu.classList.remove('hidden');
+}
+// no theatre map: straight to picking a side, with no way "back" to it
+if (!THEATRE_MAP && !ON_RANGE_PAGE) {
+  const live = FRONTS.find(q => q.live);
+  document.getElementById('menumap').textContent = MAP.name;
+  document.getElementById('menusub').textContent = live && live.name !== MAP.name ? live.name : '';
+  document.getElementById('tohome').style.display = 'none';
   homeEl.classList.add('hidden');
   ui.menu.classList.remove('hidden');
 }

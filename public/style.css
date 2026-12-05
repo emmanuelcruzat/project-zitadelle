@@ -62,15 +62,14 @@ input#name:focus { border-color: #9b8f5c; }
 .btn.secondary { background: #2b2a20; border-color: #5d5639; font-size: 18px; padding: 8px 22px; }
 .btn.secondary:hover { background: #3a382a; }
 
-/* choose a side (#menu): a column docked to the left edge over a dark fade (no panel), the battle carrying on in
+/* choose a side (#menu): a column docked to the left edge on a flat see-through grey (no fade), the battle carrying on in
    view to the right: the map and its front, your name, the two sides, deploy, and small buttons under it. Nothing else
    of the HUD shows while it's open (client.js render). */
-#menu.overlay { flex-direction: row; justify-content: flex-start; align-items: stretch; padding: 0;
-  background: linear-gradient(90deg, rgba(10,9,5,.9) 0, rgba(10,9,5,.75) 340px, rgba(10,9,5,.25) 600px, transparent 780px); }
+#menu.overlay { flex-direction: row; justify-content: flex-start; align-items: stretch; padding: 0; background: none; }
 body:has(#menu:not(.hidden)) .chat { display: none; }
 #menu .panel { width: min(420px, 100vw); min-height: 100%; padding: 32px 30px 32px clamp(24px, 3vw, 48px); text-align: left;
   display: flex; flex-direction: column; justify-content: center; gap: 22px;
-  background: none; border: 0; box-shadow: none; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+  background: rgba(38,38,36,0.6); border: 0; box-shadow: none; text-shadow: 0 1px 3px rgba(0,0,0,.8); }   /* a flat see-through grey down the side, no fade */
 #menu .mdock { display: flex; flex-direction: column; }
 #menu .mdock > div { padding: 20px 0; }
 #menu .mdock > div:first-child { padding-top: 0; }
