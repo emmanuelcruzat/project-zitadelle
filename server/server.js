@@ -197,7 +197,9 @@ const server = http.createServer((req, res) => {
   });
 });
 
-const wss = new WebSocketServer({ server, maxPayload: 4 * 1024 });
+// snapshots are repetitive JSON, so they're compressed (browsers all support it); level 3 is cheap on the CPU, and
+// small messages (pongs, inputs) aren't worth it
+const wss = new WebSocketServer({ server, maxPayload: 4 * 1024, perMessageDeflate: { zlibDeflateOptions: { level: 3 }, threshold: 256 } });
 const clientOf = new WeakMap(); // ws -> client record
 
 wss.on('connection', (ws, req) => {

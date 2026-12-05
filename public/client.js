@@ -171,6 +171,7 @@ const SETTINGS = [
   { group: 'Controls', id: 'xrayZoom', label: 'X-ray zoom', type: 'range', def: 3.2, min: 1, max: 4, step: 0.1, fmt: v => (v <= 1.001 ? 'Off' : '×' + v.toFixed(1)), desc: 'How close the camera leans in on your tank while the x-ray is up.' },
   { group: 'Controls', id: 'boardMode', label: 'Scoreboard', type: 'select', def: 'hold', key: 'board', options: [['hold', 'Hold'], ['toggle', 'Toggle']], desc: 'Hold it up, or press once to open and again to close.' },
   { group: 'Performance', id: 'effectsDetail', label: 'Effects detail', type: 'select', def: 'high', options: [['high', 'High'], ['medium', 'Medium'], ['low', 'Low']], desc: 'Dust, smoke, sparks and debris. Lower helps slower machines in big fights.' },
+  { group: 'Performance', id: 'fpsCap', label: 'Frame rate limit', type: 'select', def: '0', options: [['0', 'Off'], ['30', '30'], ['60', '60']], desc: 'Most frames drawn per second. Lower keeps a laptop cooler and quieter and saves battery; Off matches your screen.' },
   { group: 'Performance', id: 'resCap', label: 'Resolution', type: 'select', def: '2', options: [['2', 'Full'], ['1.5', 'Reduced'], ['1', 'Low']], desc: 'How sharply the battlefield is drawn on high-DPI screens. Lower is faster.', apply: () => resize() },
 ];
 // rebindable keys: [action, label, default key (KeyboardEvent.key, lower-case)]. Arrow keys always drive too.
@@ -1896,16 +1897,16 @@ function drawConditions(fade) {
       const t = p.life / p.max, rr = (p.type === 'spark' ? 18 : p.size * (p.type === 'flash' ? 5 : 3)) * sc;
       const x = X(p.x), y = Y(p.y);
       if (x < -rr || y < -rr || x > W + rr || y > H + rr) continue;
-      ctx.globalAlpha = glow * t * (p.type === 'flash' ? 0.55 : p.type === 'fire' ? 0.22 : 0.3);
+      ctx.globalAlpha = fade * glow * t * (p.type === 'flash' ? 0.55 : p.type === 'fire' ? 0.22 : 0.3);
       ctx.drawImage(glowSprite('fire'), x - rr, y - rr, rr * 2, rr * 2);
     }
     for (const b of vBullets) {                 // tracers
       const x = X(b.x), y = Y(b.y), rr = 14 * sc;
       if (x < -rr || y < -rr || x > W + rr || y > H + rr) continue;
-      ctx.globalAlpha = 0.45 * glow;
+      ctx.globalAlpha = fade * 0.45 * glow;
       ctx.drawImage(glowSprite('tracer'), x - rr, y - rr, rr * 2, rr * 2);
     }
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = fade;   // back to the overlay's own fade (the rain is drawn with it)
     ctx.globalCompositeOperation = 'source-over';
   }
   drawPrecip(Wt.precip);
@@ -1915,9 +1916,9 @@ function drawConditions(fade) {
 const GLOWS = { fire: ['rgba(255,200,120,1)', 'rgba(255,140,60,0)'], tracer: ['rgba(255,210,150,1)', 'rgba(255,160,80,0)'] };
 const glowSprites = {};
 function glowSprite(id) {
-  if (glowSprites[id]) return glowSprites[id];
-  const cv = document.createElement('canvas'), R = 64, c = cv.getContext('2d');
-  cv.width = cv.height = R * 2;
+  const had = glowSprites[id];
+  if (had && !lostCtx(had.getContext('2d'))) return had;
+  const R = 64, cv = cacheCanvas(R * 2, R * 2), c = cv.getContext('2d');
   const g = c.createRadialGradient(R, R, 0, R, R, R);
   g.addColorStop(0, GLOWS[id][0]); g.addColorStop(1, GLOWS[id][1]);
   c.fillStyle = g; c.fillRect(0, 0, R * 2, R * 2);
@@ -3432,7 +3433,8 @@ const SCENERY = {
     ],
   },
 };
-const tileCache = new Map();   // key -> { cv (null: nothing there), used (frame) }
+const tileCache = new Map();   // key -> { cv (null: nothing there), c (its context), used (frame) }
+const tilePool = [];           // evicted tiles' canvases, reused rather than left for the garbage collector
 let tileFrame = 0, tilesMade = 0;
 function sceneryTile(id, L, tx, ty) {
   const key = id + ':' + L + ':' + tx + ':' + ty;
@@ -3440,17 +3442,18 @@ function sceneryTile(id, L, tx, ty) {
   if (!e) {
     const layer = SCENERY[id], TW = TILE_PX / L, x0 = tx * TW, y0 = ty * TW, m = TILE_PAD / L + TILE_CULL;
     if (layer.boxes && !layer.bx) layer.bx = layer.boxes();
-    let cv = null;
+    let cv = null, c = null;
     if (!layer.bx || layer.bx.some(([x, y, r]) => x + r > x0 - m && x - r < x0 + TW + m && y + r > y0 - m && y - r < y0 + TW + m)) {
-      cv = document.createElement('canvas'); cv.width = cv.height = TILE_PX + 2 * TILE_PAD;
-      const c = cv.getContext('2d');
+      cv = tilePool.pop();
+      if (cv) { c = cv.getContext('2d'); if (c.reset) c.reset(); else cv.width = cv.width; }   // cleared, default state
+      else { cv = cacheCanvas(TILE_PX + 2 * TILE_PAD, TILE_PX + 2 * TILE_PAD); c = cv.getContext('2d'); }
       c.setTransform(L, 0, 0, L, TILE_PAD - x0 * L, TILE_PAD - y0 * L);
       const keep = view;
       view = { x0: x0 - m, y0: y0 - m, x1: x0 + TW + m, y1: y0 + TW + m };
       layer.draw(c);
       view = keep;
     }
-    tileCache.set(key, e = { cv, used: 0 });
+    tileCache.set(key, e = { cv, c, used: 0 });
     tilesMade++;
   }
   e.used = tileFrame;
@@ -3470,6 +3473,8 @@ function drawScenery(id) {
   const tx0 = Math.max(0, Math.floor(view.x0 / TW)), tx1 = Math.min(N - 1, Math.floor(view.x1 / TW));
   const ty0 = Math.max(0, Math.floor(view.y0 / TW)), ty1 = Math.min(N - 1, Math.floor(view.y1 / TW));
   ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
+  // the tiles are opaque pictures of the scenery: drawn as they are, whatever the last drawing left set
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.shadowBlur = 0; ctx.shadowColor = 'rgba(0,0,0,0)';
   for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) {
     // device-pixel edges, rounded, so neighbouring tiles meet exactly: no seams, no overlap
     const dx = Math.round(m.e + tx * TW * s), dy = Math.round(m.f + ty * TW * s);
@@ -3477,7 +3482,11 @@ function drawScenery(id) {
     const key = id + ':' + L + ':' + tx + ':' + ty;
     let src = null;
     if (!tileCache.has(key) && tilesMade >= TILES_PER_FRAME) src = coarserTile(id, L, tx, ty);
-    if (!src) { const e = sceneryTile(id, L, tx, ty); src = [e.cv, TILE_PAD, TILE_PAD, TILE_PX]; }
+    if (!src) {
+      let e = sceneryTile(id, L, tx, ty);
+      if (lostCtx(e.c)) { dropCaches(); e = sceneryTile(id, L, tx, ty); }
+      src = [e.cv, TILE_PAD, TILE_PAD, TILE_PX];
+    }
     if (src[0]) ctx.drawImage(src[0], src[1], src[2], src[3], src[3], dx, dy, dw, dh);
   }
   ctx.restore();
@@ -3490,8 +3499,30 @@ function trimScenery() {
   const keep = Math.max(96, Math.ceil(W * H * DPR * DPR / (TILE_PX * TILE_PX) * 6));
   if (live <= keep) return;
   const old = [...tileCache.entries()].filter(([, e]) => e.cv && e.used < tileFrame - 1).sort((a, b) => a[1].used - b[1].used);
-  for (let i = 0; i < old.length && live > keep; i++, live--) tileCache.delete(old[i][0]);
+  for (let i = 0; i < old.length && live > keep; i++, live--) {
+    tileCache.delete(old[i][0]);
+    if (tilePool.length < 24) tilePool.push(old[i][1].cv);
+  }
 }
+// Canvases drawn once and kept (scenery tiles, the minimap's background, glows). The browser can wipe a canvas's
+// pixels when the GPU resets or runs short of memory (a "lost context"); the screen is redrawn every frame so it
+// recovers by itself, but a kept canvas would stay blank. So on any sign of that, every cache is dropped and
+// drawn again.
+function cacheCanvas(w, h) {
+  const cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  cv.addEventListener('contextlost', dropCaches);
+  cv.addEventListener('contextrestored', dropCaches);
+  return cv;
+}
+const lostCtx = c => !!(c && c.isContextLost && c.isContextLost());
+function dropCaches() {
+  tileCache.clear(); tilePool.length = 0;
+  miniBase = null;
+  for (const id in glowSprites) delete glowSprites[id];
+}
+canvas.addEventListener('contextlost', dropCaches);
+canvas.addEventListener('contextrestored', dropCaches);
 
 function drawWrecks() {
   for (let i = wrecks.length - 1; i >= 0; i--) {
@@ -5059,17 +5090,32 @@ function drawRiverMap(c, k, ox, oy) {
   c.fillStyle = '#8f7a5a';
   for (const b of RIVER.bridges) { c.beginPath(); c.arc(ox + b.x * k, oy + b.y * k, Math.max(2, 80 * k), 0, TAU); c.fill(); }
 }
+// the minimap's fixed part (frame, ground, woods, river, buildings), drawn once per size onto a clear canvas with
+// the same see-through alpha, so laying it over the screen looks exactly like drawing each layer there
+let miniBase = null;
+function minimapBase(s, MA) {
+  const key = s + ':' + DPR;
+  if (miniBase && miniBase.key === key && !lostCtx(miniBase.c)) return miniBase.cv;
+  const n = Math.ceil((s + 6) * DPR), cv = cacheCanvas(n, n), c = cv.getContext('2d'), k = s / WORLD;
+  c.setTransform(DPR, 0, 0, DPR, 3 * DPR, 3 * DPR);   // the map's corner at (3, 3): room for the frame
+  c.globalAlpha = MA;
+  c.fillStyle = 'rgba(40,36,22,0.7)'; c.fillRect(-3, -3, s + 6, s + 6);
+  c.fillStyle = PALETTE.minimap; c.fillRect(0, 0, s, s);
+  drawForestMap(c, k, 0, 0);
+  drawRiverMap(c, k, 0, 0);
+  c.fillStyle = 'rgba(70,58,38,0.6)';
+  for (const b of BUILDINGS) c.fillRect(b.x * k - 1, b.y * k - 1, 2, 2);
+  miniBase = { key, cv, c };
+  return cv;
+}
 function drawMinimap() {
   const s = minimapSize(), x = W - s - 12, y = H - s - 12, k = s / WORLD;
   ctx.save();
   const MA = 0.72;   // see the battlefield through it
+  // the background carries its own see-through alpha: drawn as it is, whatever the HUD before it left set
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.shadowBlur = 0; ctx.shadowColor = 'rgba(0,0,0,0)';
+  ctx.drawImage(minimapBase(s, MA), x - 3, y - 3, Math.ceil((s + 6) * DPR) / DPR, Math.ceil((s + 6) * DPR) / DPR);
   ctx.globalAlpha = MA;
-  ctx.fillStyle = 'rgba(40,36,22,0.7)'; ctx.fillRect(x - 3, y - 3, s + 6, s + 6);
-  ctx.fillStyle = PALETTE.minimap; ctx.fillRect(x, y, s, s);
-  drawForestMap(ctx, k, x, y);
-  drawRiverMap(ctx, k, x, y);
-  ctx.fillStyle = 'rgba(70,58,38,0.6)';
-  for (const b of BUILDINGS) ctx.fillRect(x + b.x * k - 1, y + b.y * k - 1, 2, 2);
   for (const r of REARS) {
     ctx.fillStyle = r.line && isLineDead(r.line) ? 'rgba(60,40,30,0.35)' : r.team === 'axis' ? 'rgba(80,95,108,0.6)' : 'rgba(160,50,35,0.5)';
     ctx.beginPath(); ctx.arc(x + r.x * k, y + r.y * k, 380 * k, 0, TAU); ctx.fill();
@@ -7012,8 +7058,16 @@ function updateHorns() {
 
 resize();
 connect();
-let last = performance.now();
+let last = performance.now(), lastDraw = 0;
 function frame(ms) {
+  // frame rate limit: skip this screen refresh if the last frame was drawn too recently (1 ms slack, as refresh
+  // times jitter); the next one keeps to the limit's grid, so 60 on a 144 Hz screen averages 60
+  const cap = Number(SET.fpsCap) || 0;
+  if (cap) {
+    const iv = 1000 / cap;
+    if (ms - lastDraw < iv - 1) { requestAnimationFrame(frame); return; }
+    lastDraw = Math.max(lastDraw + iv, ms - iv);
+  }
   const raw = (ms - last) / 1000, dt = Math.min(0.05, raw);
   if (raw > 0) fpsAvg += (1 / raw - fpsAvg) * 0.05;
   last = ms;
