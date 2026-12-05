@@ -1896,22 +1896,32 @@ function drawConditions(fade) {
       const t = p.life / p.max, rr = (p.type === 'spark' ? 18 : p.size * (p.type === 'flash' ? 5 : 3)) * sc;
       const x = X(p.x), y = Y(p.y);
       if (x < -rr || y < -rr || x > W + rr || y > H + rr) continue;
-      const a = glow * t * (p.type === 'flash' ? 0.55 : p.type === 'fire' ? 0.22 : 0.3);
-      const g = ctx.createRadialGradient(x, y, 0, x, y, rr);
-      g.addColorStop(0, `rgba(255,200,120,${a})`); g.addColorStop(1, 'rgba(255,140,60,0)');
-      ctx.fillStyle = g; ctx.fillRect(x - rr, y - rr, rr * 2, rr * 2);
+      ctx.globalAlpha = glow * t * (p.type === 'flash' ? 0.55 : p.type === 'fire' ? 0.22 : 0.3);
+      ctx.drawImage(glowSprite('fire'), x - rr, y - rr, rr * 2, rr * 2);
     }
     for (const b of vBullets) {                 // tracers
       const x = X(b.x), y = Y(b.y), rr = 14 * sc;
       if (x < -rr || y < -rr || x > W + rr || y > H + rr) continue;
-      const g = ctx.createRadialGradient(x, y, 0, x, y, rr);
-      g.addColorStop(0, `rgba(255,210,150,${0.45 * glow})`); g.addColorStop(1, 'rgba(255,160,80,0)');
-      ctx.fillStyle = g; ctx.fillRect(x - rr, y - rr, rr * 2, rr * 2);
+      ctx.globalAlpha = 0.45 * glow;
+      ctx.drawImage(glowSprite('tracer'), x - rr, y - rr, rr * 2, rr * 2);
     }
+    ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
   }
   drawPrecip(Wt.precip);
   ctx.restore();
+}
+// soft round glows, drawn once and stretched (and faded with globalAlpha) wherever one is needed
+const GLOWS = { fire: ['rgba(255,200,120,1)', 'rgba(255,140,60,0)'], tracer: ['rgba(255,210,150,1)', 'rgba(255,160,80,0)'] };
+const glowSprites = {};
+function glowSprite(id) {
+  if (glowSprites[id]) return glowSprites[id];
+  const cv = document.createElement('canvas'), R = 64, c = cv.getContext('2d');
+  cv.width = cv.height = R * 2;
+  const g = c.createRadialGradient(R, R, 0, R, R, R);
+  g.addColorStop(0, GLOWS[id][0]); g.addColorStop(1, GLOWS[id][1]);
+  c.fillStyle = g; c.fillRect(0, 0, R * 2, R * 2);
+  return (glowSprites[id] = cv);
 }
 // headlight beams of every vehicle in view with its lights on: [{ x, y, a }] in screen pixels (lamp, heading)
 function headBeams() {
@@ -3078,8 +3088,8 @@ function drawRiver(c) {
     c.restore();
   }
 }
-function drawGround() {
-  const c = ctx;
+// everything on the ground that never changes during a battle (drawn into the scenery tiles below)
+function drawGroundStatic(c) {
   c.fillStyle = PALETTE.ground;
   c.fillRect(0, 0, WORLD, WORLD);
   for (const f of decor.fields) {
@@ -3136,6 +3146,11 @@ function drawGround() {
     c.strokeRect(-g.w / 2, -g.h / 2, g.w, g.h); c.setLineDash([]);
     c.restore();
   }
+  c.strokeStyle = 'rgba(40,35,20,0.5)'; c.lineWidth = 8;
+  c.strokeRect(0, 0, WORLD, WORLD);
+}
+// the rear assembly areas: drawn live, as a line's can be lost
+function drawRears(c) {
   for (const r of REARS) {
     if (!inView(r.x, r.y, 500)) continue;
     const lost = r.line && isLineDead(r.line);
@@ -3149,8 +3164,6 @@ function drawGround() {
     c.font = '600 26px Oswald, Impact, sans-serif';
     c.fillText(lost ? `LINE ${r.line} — LOST` : r.line ? `LINE ${r.line} ASSEMBLY AREA` : Z.RANGE ? 'FIRING LINE' : Z.HOLD ? 'HEADQUARTERS' : 'ASSEMBLY AREA', r.x, r.y + 26);
   }
-  c.strokeStyle = 'rgba(40,35,20,0.5)'; c.lineWidth = 8;
-  c.strokeRect(0, 0, WORLD, WORLD);
 }
 
 // capture-point colours: steel grey-blue for Germany, red for the Soviet Union
@@ -3295,11 +3308,11 @@ function drawBuilding(c, b) {
   c.strokeStyle = 'rgba(30,22,10,0.55)'; c.lineWidth = 2; c.strokeRect(-hw, -hh, b.w, b.h);
   c.restore();
 }
-function drawBuildings() {
-  for (const b of BUILDINGS) if (inView(b.x, b.y, b.br + 20)) drawBuilding(ctx, b);
+function drawBuildings(c) {
+  for (const b of BUILDINGS) if (inView(b.x, b.y, b.br + 20)) drawBuilding(c, b);
 }
 // the woods' canopy goes over vehicles, so what's under the trees is hidden, except a clearing round your own tank
-function drawCanopy() {
+function drawCanopy(ctx) {
   if (!FORESTS.length) return;
   for (const f of FORESTS) {
     if (!inView(f.x, f.y, f.r * 1.3)) continue;
@@ -3317,7 +3330,7 @@ function drawForestMap(c, k, ox, oy) {
   c.fillStyle = PALETTE.mapForest;
   for (const f of FORESTS) { c.beginPath(); f.pts.forEach(([x, y], i) => (i ? c.lineTo(ox + x * k, oy + y * k) : c.moveTo(ox + x * k, oy + y * k))); c.closePath(); c.fill(); }
 }
-function drawTrees() {
+function drawTrees(ctx) {
   for (const t of decor.trees) {
     if (!inView(t.x, t.y, t.r + 20)) continue;
     ctx.fillStyle = 'rgba(40,35,15,0.25)';
@@ -3371,7 +3384,7 @@ function drawHedgeFloor(c) {
   c.stroke();
   c.restore();
 }
-function drawHedges() {
+function drawHedges(ctx) {
   const vis = hedgesInView();
   if (!vis.length) return;
   const layer = (fill, pick, dx, dy, rk) => {
@@ -3385,7 +3398,7 @@ function drawHedges() {
   layer(PALETTE.hedgeTree, t => t.k === nc, 0, 0);                                    // the odd tree, on top
   layer('rgba(255,255,200,0.09)', () => true, -0.25, -0.3, 0.55);                    // sunlit tops
 }
-function drawBushes() {
+function drawBushes(ctx) {
   for (const b of decor.bushes) {
     if (!inView(b.x, b.y, 60)) continue;
     ctx.fillStyle = PALETTE.bushes;
@@ -3397,6 +3410,87 @@ function drawBushes() {
     for (const [dx, dy, r] of b.blobs) { ctx.moveTo(b.x + dx + r * 0.3, b.y + dy - r * 0.25); ctx.arc(b.x + dx - r * 0.2, b.y + dy - r * 0.25, r * 0.5, 0, TAU); }
     ctx.fill();
   }
+}
+
+// ---- static scenery, cached in tiles ----
+// The ground (drawGroundStatic), the buildings, and everything that stands over the vehicles (bushes, hedges, trees,
+// the woods' canopy) never change during a battle (another map reloads the page), so each layer is drawn once into
+// tiles of TILE_PX pixels and a frame only copies the tiles in view. A tile's resolution follows the zoom in powers
+// of two, so zooming in stays sharp. A layer with `boxes` is sparse: tiles with nothing of it in them stay empty.
+const TILE_PX = 512, TILE_PAD = 8, TILE_CULL = 64;   // pad: real content round each tile, so smoothing never samples an empty edge; cull: extra reach, for shadows
+const TILES_PER_FRAME = 6;                            // new tiles drawn in one frame before falling back to a coarser cached one
+const SCENERY = {
+  ground: { draw: c => drawGroundStatic(c) },
+  buildings: { draw: c => drawBuildings(c), boxes: () => BUILDINGS.map(b => [b.x, b.y, b.br + 20]) },
+  overhead: {
+    draw: c => { drawBushes(c); drawHedges(c); drawTrees(c); drawCanopy(c); },
+    boxes: () => [
+      ...decor.bushes.map(b => [b.x, b.y, 60]),
+      ...decor.hedges.map(h => [(h.bb[0] + h.bb[2]) / 2, (h.bb[1] + h.bb[3]) / 2, Math.max(h.bb[2] - h.bb[0], h.bb[3] - h.bb[1]) / 2 + 20]),
+      ...decor.trees.map(t => [t.x, t.y, t.r + 20]),
+      ...FORESTS.map(f => [f.x, f.y, f.r * 1.3 + 60]),
+    ],
+  },
+};
+const tileCache = new Map();   // key -> { cv (null: nothing there), used (frame) }
+let tileFrame = 0, tilesMade = 0;
+function sceneryTile(id, L, tx, ty) {
+  const key = id + ':' + L + ':' + tx + ':' + ty;
+  let e = tileCache.get(key);
+  if (!e) {
+    const layer = SCENERY[id], TW = TILE_PX / L, x0 = tx * TW, y0 = ty * TW, m = TILE_PAD / L + TILE_CULL;
+    if (layer.boxes && !layer.bx) layer.bx = layer.boxes();
+    let cv = null;
+    if (!layer.bx || layer.bx.some(([x, y, r]) => x + r > x0 - m && x - r < x0 + TW + m && y + r > y0 - m && y - r < y0 + TW + m)) {
+      cv = document.createElement('canvas'); cv.width = cv.height = TILE_PX + 2 * TILE_PAD;
+      const c = cv.getContext('2d');
+      c.setTransform(L, 0, 0, L, TILE_PAD - x0 * L, TILE_PAD - y0 * L);
+      const keep = view;
+      view = { x0: x0 - m, y0: y0 - m, x1: x0 + TW + m, y1: y0 + TW + m };
+      layer.draw(c);
+      view = keep;
+    }
+    tileCache.set(key, e = { cv, used: 0 });
+    tilesMade++;
+  }
+  e.used = tileFrame;
+  return e;
+}
+// a cached tile from a coarser level that covers this one, as [canvas, sx, sy, sw]; or null
+function coarserTile(id, L, tx, ty) {
+  for (let k = 2; L / k >= 1 / 64; k *= 2) {
+    const e = tileCache.get(id + ':' + L / k + ':' + Math.floor(tx / k) + ':' + Math.floor(ty / k));
+    if (e) { e.used = tileFrame; return e.cv ? [e.cv, TILE_PAD + (tx % k) * TILE_PX / k, TILE_PAD + (ty % k) * TILE_PX / k, TILE_PX / k] : [null]; }
+  }
+  return null;
+}
+function drawScenery(id) {
+  const m = ctx.getTransform(), s = m.a;   // device pixels per world unit (no rotation in the world transform)
+  const L = clamp(2 ** Math.ceil(Math.log2(s) - 0.1), 1 / 32, 8), TW = TILE_PX / L, N = Math.ceil(WORLD / TW);
+  const tx0 = Math.max(0, Math.floor(view.x0 / TW)), tx1 = Math.min(N - 1, Math.floor(view.x1 / TW));
+  const ty0 = Math.max(0, Math.floor(view.y0 / TW)), ty1 = Math.min(N - 1, Math.floor(view.y1 / TW));
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
+  for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) {
+    // device-pixel edges, rounded, so neighbouring tiles meet exactly: no seams, no overlap
+    const dx = Math.round(m.e + tx * TW * s), dy = Math.round(m.f + ty * TW * s);
+    const dw = Math.round(m.e + (tx + 1) * TW * s) - dx, dh = Math.round(m.f + (ty + 1) * TW * s) - dy;
+    const key = id + ':' + L + ':' + tx + ':' + ty;
+    let src = null;
+    if (!tileCache.has(key) && tilesMade >= TILES_PER_FRAME) src = coarserTile(id, L, tx, ty);
+    if (!src) { const e = sceneryTile(id, L, tx, ty); src = [e.cv, TILE_PAD, TILE_PAD, TILE_PX]; }
+    if (src[0]) ctx.drawImage(src[0], src[1], src[2], src[3], src[3], dx, dy, dw, dh);
+  }
+  ctx.restore();
+}
+// once a frame: forget the tiles least recently used past what the screen needs
+function trimScenery() {
+  tileFrame++; tilesMade = 0;
+  let live = 0;
+  for (const e of tileCache.values()) if (e.cv) live++;
+  const keep = Math.max(96, Math.ceil(W * H * DPR * DPR / (TILE_PX * TILE_PX) * 6));
+  if (live <= keep) return;
+  const old = [...tileCache.entries()].filter(([, e]) => e.cv && e.used < tileFrame - 1).sort((a, b) => a[1].used - b[1].used);
+  for (let i = 0; i < old.length && live > keep; i++, live--) tileCache.delete(old[i][0]);
 }
 
 function drawWrecks() {
@@ -3925,20 +4019,19 @@ function render() {
   drawBoard();
 }
 function renderWorld() {
-  drawGround();
+  trimScenery();
+  drawScenery('ground');
+  drawRears(ctx);
   drawPoints();
   drawMarks();
   drawWrecks();
-  drawBuildings();
+  drawScenery('buildings');
   drawParticles('bottom');
   for (const o of vObs) if (inView(o.x, o.y, o.r * 1.5)) drawObstacle(o);
   drawLobMarks();
   if (!condDark()) for (const b of vBullets) if (inView(b.x, b.y, 30)) drawBullet(b);   // else over the weather
   for (const t of vTanks) if (inView(t.x, t.y, t.r * 4)) drawTankWorld(t);
-  drawBushes();
-  drawHedges();
-  drawTrees();
-  drawCanopy();
+  drawScenery('overhead');   // bushes, hedges, trees and the woods' canopy
   drawParticles('top');
   drawLobs();
 }
