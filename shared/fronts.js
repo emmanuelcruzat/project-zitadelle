@@ -17,7 +17,7 @@ const FRONTS = [
     // spring in Saxony: green meadows, young crops, the odd ploughed or fallow field, dark mixed woods
     palette: {
       ground: '#8b9b58', fields: ['#9fb062', '#879a50', '#b2b673', '#a3a965', '#a48d5d'], fieldRows: 'rgba(40,55,20,0.1)',
-      road: '#a29773', roadEdge: 'rgba(85,80,50,0.3)', grid: 'rgba(40,55,20,0.07)',
+      road: '#a29773', grid: 'rgba(40,55,20,0.07)',
       forestFloor: 'rgba(52,72,32,0.8)', forestTrees: ['#38522a', '#3f5c2e', '#334a24', '#46632f', '#2f4420'],
       trees: ['#4a6631', '#527037', '#435e2c'], bushes: '#516b36', gardens: ['#7d9848', '#89a253', '#6f8c45'], lawn: 'rgba(110,140,65,0.85)',
       craterA: 'rgba(95,80,50,0.4)', craterB: 'rgba(60,50,30,0.4)',
@@ -29,7 +29,7 @@ const FRONTS = [
     // Normandy in summer: lush pasture and orchards, golden wheat, thick hedgerow greens
     palette: {
       ground: '#7f9a4e', fields: ['#93ad58', '#7a944a', '#c4b46a', '#a8b863', '#8aa352'], fieldRows: 'rgba(35,55,15,0.1)',
-      road: '#a99b74', roadEdge: 'rgba(85,80,50,0.3)', grid: 'rgba(35,55,15,0.07)',
+      road: '#a99b74', grid: 'rgba(35,55,15,0.07)',
       forestFloor: 'rgba(45,70,28,0.82)', forestTrees: ['#33502a', '#3a5a2c', '#2e4724', '#41622f', '#2a401f'],
       trees: ['#456a2e', '#4e7334', '#3f6129'], bushes: '#4a6a31', gardens: ['#77a046', '#84a650', '#6b9142'], lawn: 'rgba(105,145,60,0.85)',
       craterA: 'rgba(95,80,50,0.4)', craterB: 'rgba(60,50,30,0.4)',

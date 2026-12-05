@@ -1,6 +1,7 @@
 /* ZITADELLE — rivers: where the water is, keeping vehicles out of it, and finding a bridge across.
    Pure geometry on the river that mapgen.js lays out ({ pts: centreline, hw: half width, bridges: [{ x, y, i, hw }] },
-   where a bridge's i is the centreline segment it sits on and hw its half width along the river).
+   where a bridge's i is the centreline segment it sits on, hw its deck's half width, and sk its skew: a skewed
+   bridge crosses at an angle, its deck shifting sk along the river for every unit across).
    Shells fly over water; only vehicles care. Works on any map; a map without a river gets a no-op version. */
 (function (root) {
 'use strict';
@@ -24,12 +25,18 @@ function makeWater(river) {
     }
     return best;
   }
+  // a point in a bridge's frame: off = how far it is from the deck's centre line (along the river, so a skewed
+  // deck's edges are at off = +-lim), across = how far across the river; lim = the half width along the river
+  function deckFrame(b, x, y) {
+    const [ax, ay] = pts[b.i], [bx, by] = pts[b.i + 1], l = Math.hypot(bx - ax, by - ay) || 1, tx = (bx - ax) / l, ty = (by - ay) / l;
+    const sk = b.sk || 0, along = (x - b.x) * tx + (y - b.y) * ty, across = (x - b.x) * -ty + (y - b.y) * tx;
+    return { tx, ty, sk, across, off: along - across * sk, k: Math.sqrt(1 + sk * sk) };
+  }
   // the bridge whose deck covers (x, y), if any (with a margin r for the vehicle's width)
   function bridgeAt(x, y, r = 0) {
     for (const b of bridges) {
-      const [ax, ay] = pts[b.i], [bx, by] = pts[b.i + 1], l = Math.hypot(bx - ax, by - ay) || 1, tx = (bx - ax) / l, ty = (by - ay) / l;
-      const along = (x - b.x) * tx + (y - b.y) * ty, across = (x - b.x) * -ty + (y - b.y) * tx;
-      if (Math.abs(along) < b.hw - r && Math.abs(across) < hw + 60) return b;
+      const f = deckFrame(b, x, y);
+      if (Math.abs(f.off) < (b.hw - r) * f.k && Math.abs(f.across) < hw + 60) return b;
     }
     return null;
   }
@@ -41,9 +48,8 @@ function makeWater(river) {
     if (n.d >= hw + r) return;
     const b = bridgeAt(o.x, o.y);
     if (b) {   // on a bridge: keep the tracks on the deck
-      const [ax, ay] = pts[b.i], [bx, by] = pts[b.i + 1], l = Math.hypot(bx - ax, by - ay) || 1, tx = (bx - ax) / l, ty = (by - ay) / l;
-      const along = (o.x - b.x) * tx + (o.y - b.y) * ty, lim = Math.max(4, b.hw - r);
-      if (Math.abs(along) > lim) { const k = Math.sign(along) * lim - along; o.x += tx * k; o.y += ty * k; }
+      const f = deckFrame(b, o.x, o.y), lim = Math.max(4, b.hw - r) * f.k;
+      if (Math.abs(f.off) > lim) { const k = Math.sign(f.off) * lim - f.off; o.x += f.tx * k; o.y += f.ty * k; }
       return;
     }
     const nx = -n.ty * n.side, ny = n.tx * n.side, k = hw + r - n.d;
@@ -69,8 +75,10 @@ function makeWater(river) {
     if (!crossing(px, py, qx, qy) || !bridges.length) return null;
     let best = null, bd = Infinity;
     for (const b of bridges) { const d = Math.hypot(b.x - px, b.y - py) + Math.hypot(qx - b.x, qy - b.y); if (d < bd) { bd = d; best = b; } }
-    const [ax, ay] = pts[best.i], [bx, by] = pts[best.i + 1], l = Math.hypot(bx - ax, by - ay) || 1;
-    const nx = -(by - ay) / l, ny = (bx - ax) / l, s = (px - best.x) * nx + (py - best.y) * ny >= 0 ? 1 : -1, off = hw + 160;
+    const [ax, ay] = pts[best.i], [bx, by] = pts[best.i + 1], l = Math.hypot(bx - ax, by - ay) || 1, sk = best.sk || 0;
+    // along the deck: across the river, shifted along it by the skew
+    const nx = -(by - ay) / l + (bx - ax) / l * sk, ny = (bx - ax) / l + (by - ay) / l * sk;
+    const s = (px - best.x) * -(by - ay) / l + (py - best.y) * (bx - ax) / l >= 0 ? 1 : -1, off = hw + 160;
     const near = { x: best.x + nx * s * off, y: best.y + ny * s * off }, far = { x: best.x - nx * s * off, y: best.y - ny * s * off };
     const onDeck = bridgeAt(px, py) || Math.hypot(px - best.x, py - best.y) < hw + 40;
     return onDeck || Math.hypot(px - near.x, py - near.y) < 140 ? far : near;

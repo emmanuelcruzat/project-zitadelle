@@ -8,10 +8,14 @@
      nations?: { axis: [...], allies: [...] }   which nations fight for each side (see SIDE_NATIONS in shared.js)
      lineT                    where each line's points sit, as fractions of the way from its start to its goal
      bow                      how far lines bow out sideways (world units, at mid-line)
-     goals: [{ id, name, x, y, r, capScale, church?, landmark?, after? }]   the defender's objectives (O1, O2, ...);
+     goals: [{ id, name, x, y, r, capScale, church?, landmark?, site?, after? }]   the defender's objectives (O1, O2, ...);
+                              site: 'airfield' (or { kind: 'airfield', a, ...SITES.airfield to change }) builds that
+                              instead of a village (see SITES below)
                               after: another goal's id puts this one behind it: the attacker takes that one first,
                               then this (and has to hold both to win)
      links?: [[goalId, goalId], ...]   roads joining objectives side by side (no order of capture between them)
+     connect?: [[goalId, goalId], ...] objectives that open each other: a road between them, and holding either lets
+                              the attacker go for the other; both always count toward the win, whichever lines are open
      lines: [{ id, from: {x, y}, goal, bow: ±1, bowAmp?, names: [...], nations? }]   attack lines, first point =
                               attacker's start; bow is which side it bends to, bowAmp how far (default: the map's
                               bow); nations: which of the attacker's nations fight on this line (default: all)
@@ -19,7 +23,11 @@
      defRears: [{ x, y }]     the defender's rear assembly areas
      seed                     for the buildings
      farmsteads               how many small farms to scatter along the lines
-     river?: { pts: [[x, y], ...], width }   a river's course (smoothed), bridged wherever a route or main street crosses
+     villages?: { taper }     how much smaller the villages get down a line, away from its objective (default 0.55:
+                              the point at the attacker's end has a bit over half the houses of the one by the objective)
+     river?: { pts: [[x, y], ...], width, bridge? }   a river's course (smoothed), bridged wherever a route or main street crosses
+                              (bridge: a deck's half width, default BRIDGE_HW; every other bridge is a steel truss)
+     hedges?, fields?, lanes?  hedgerow rules, farmland size and the lane network for this map (see shared/countryside.js)
      forests?: { count, size: [min, max], gap? }   woods scattered over the countryside (radius range; gap: space
                               between neighbouring woods, default 250, small or negative runs them together), clear of the town,
                               the river, points, rears and villages
@@ -36,6 +44,15 @@
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const TAU = Math.PI * 2;
+const BRIDGE_HW = 65;   // a bridge deck's half width: two lanes, room for the biggest tank with a little to spare
+
+// What an objective can be instead of a village (a goal's site). Sizes in world units, [length, width].
+//   airfield: a small forward airfield. A grass runway through the point, a hardstanding apron alongside it and,
+//   behind the apron, hangars and a hut. Open ground: the only cover is the buildings. The runway and apron are
+//   PADS (flat ground, drawn under everything and kept clear of fields, hedges and scrub).
+const SITES = {
+  airfield: { runway: [1400, 130], apron: [520, 170], hangars: 2, hangar: [200, 140], hut: [95, 64], gap: 70 },
+};
 
 // distance from p to segment ab
 function segDist(px, py, ax, ay, bx, by) {
@@ -132,6 +149,8 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
       const g = def.goals.find(q => q.id === p.id), behind = def.goals.find(q => q.after === p.id);
       p.prev = CAP_POINTS.map((q, j) => (q.line && q.k === NPT - 1 && lineOf(q.line).goal === p.id ? j : -1)).filter(j => j >= 0);
       if (g.after && goalIdx(g.after) >= 0) p.prev.push(goalIdx(g.after));
+      // connected objectives, after its lines (so falling back to deploy walks down a line first)
+      for (const pair of def.connect || []) if (pair.includes(p.id)) { const o = goalIdx(pair[0] === p.id ? pair[1] : pair[0]); if (o >= 0 && !p.prev.includes(o)) p.prev.push(o); }
       p.next = behind ? goalIdx(behind.id) : -1;
     }
   });
@@ -157,8 +176,8 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     }))
     // a goal behind another: the road between them
     .concat(def.goals.filter(g => g.after && goalIdx(g.after) >= 0).map(g => { const a = CAP_POINTS[goalIdx(g.after)]; return [[a.x, a.y], [g.x, g.y]]; }))
-    // roads joining objectives side by side
-    .concat((def.links || []).filter(([a, b]) => goalIdx(a) >= 0 && goalIdx(b) >= 0)
+    // roads joining objectives side by side (linked or connected)
+    .concat((def.links || []).concat(def.connect || []).filter(([a, b]) => goalIdx(a) >= 0 && goalIdx(b) >= 0)
       .map(([a, b]) => [CAP_POINTS[goalIdx(a)], CAP_POINTS[goalIdx(b)]].map(p => [p.x, p.y])));
 
   // ---------- river ----------
@@ -175,7 +194,7 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     if (!RIVER) return out;
     for (let j = 0; j + 1 < poly.length; j++) for (let i = 0; i + 1 < RIVER.pts.length; i++) {
       const c = segCross(...poly[j], ...poly[j + 1], ...RIVER.pts[i], ...RIVER.pts[i + 1]);
-      if (c) out.push({ x: c.x, y: c.y, i });
+      if (c) { const dx = poly[j + 1][0] - poly[j][0], dy = poly[j + 1][1] - poly[j][1], l = Math.hypot(dx, dy) || 1; out.push({ x: c.x, y: c.y, i, dx: dx / l, dy: dy / l }); }
     }
     return out;
   }
@@ -254,7 +273,7 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     const want = [];
     for (const poly of ROUTES) for (const c of riverCrossings(poly)) want.push(c);
     for (const s of STREETS) if (s.main) for (const c of riverCrossings(s.pts)) want.push(c);
-    for (const c of want) if (!RIVER.bridges.some(b => Math.hypot(b.x - c.x, b.y - c.y) < 450)) RIVER.bridges.push({ x: c.x, y: c.y, i: c.i, hw: 95 });
+    for (const c of want) if (!RIVER.bridges.some(b => Math.hypot(b.x - c.x, b.y - c.y) < 450)) RIVER.bridges.push({ x: c.x, y: c.y, i: c.i, hw: def.river.bridge || BRIDGE_HW, dx: c.dx, dy: c.dy });
     // no stretch of open water longer than ~2600 without a crossing (counting along the river)
     const along = [0];
     for (let i = 1; i < RIVER.pts.length; i++) along.push(along[i - 1] + Math.hypot(RIVER.pts[i][0] - RIVER.pts[i - 1][0], RIVER.pts[i][1] - RIVER.pts[i - 1][1]));
@@ -267,16 +286,24 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
       for (let k = 1; k <= n; k++) {
         const s = marks[j] + gap * k / (n + 1), i = Math.max(0, along.findIndex(v => v >= s) - 1), [x, y] = RIVER.pts[i];
         if (x < 300 || y < 300 || x > WORLD - 300 || y > WORLD - 300) continue;
-        RIVER.bridges.push({ x, y, i, hw: 95 });
+        RIVER.bridges.push({ x, y, i, hw: def.river.bridge || BRIDGE_HW });
       }
     }
-    RIVER.bridges.forEach(b => { const [ax, ay] = RIVER.pts[b.i], [bx, by] = RIVER.pts[b.i + 1]; b.a = Math.atan2(by - ay, bx - ax); });
+    // a bridge runs the way its road does (skewed across the river, sk: along-river shift per unit across, at most
+    // 45 degrees off square); one with no road (to break up a long stretch) goes straight across
+    RIVER.bridges.forEach((b, k) => {
+      const [ax, ay] = RIVER.pts[b.i], [bx, by] = RIVER.pts[b.i + 1];
+      b.a = Math.atan2(by - ay, bx - ax); b.truss = k % 2 === 0;
+      const tx = Math.cos(b.a), ty = Math.sin(b.a), rt = b.dx != null ? b.dx * tx + b.dy * ty : 0, rn = b.dx != null ? -b.dx * ty + b.dy * tx : 1;
+      b.sk = clamp(rt / (Math.abs(rn) > 0.05 ? rn : 0.05), -1, 1);
+      delete b.dx; delete b.dy;
+    });
   }
 
   // ---------- buildings ----------
   // Each building is an oriented rectangle {x, y, w, h, a, kind, s, br} that blocks vehicles and shells.
   // Villages (HAMLETS) sit on the points out in the country; the town is built along its streets.
-  const BUILDINGS = [], HAMLETS = [], PARKS = [];
+  const BUILDINGS = [], HAMLETS = [], PARKS = [], PADS = [];
   const bgrid = grid(300);
   const add = b => {
     b.br = Math.hypot(b.w, b.h) / 2; BUILDINGS.push(b);
@@ -287,12 +314,24 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
   // keep at least a tank's width of driveable gap between any two village buildings
   const fits = b => BUILDINGS.every(o => Math.hypot(o.x - b.x, o.y - b.y) > o.br + b.br + 70);
 
-  function hamlet(cx, cy, big, name, goal) {
-    const ang = rnd(0, Math.PI), n = big ? 9 + (rnd(0, 4) | 0) : 4 + (rnd(0, 4) | 0);
-    const len = big ? 760 : 460;
+  // does building b stand on any of a village's streets (through its centre cx, cy at angles sas, 1.2 len long, with room
+  // for a road on them)?
+  const onStreet = (b, sas, len, cx, cy) => sas.some(sa => {
+    const c = Math.cos(sa), sn = Math.sin(sa), d = [], u = [];
+    for (const [x, y] of corners(b)) { d.push((x - cx) * -sn + (y - cy) * c); u.push((x - cx) * c + (y - cy) * sn); }
+    if (Math.min(...u) > len * 0.6 + 30 || Math.max(...u) < -len * 0.6 - 30) return false;
+    return Math.min(...d) < 32 && Math.max(...d) > -32;
+  });
+  // dir: which way the village's main street runs (else any way); size: 1 = a full village, less for a smaller one
+  // (fewer houses on a shorter street, and no cross street below 0.7)
+  function hamlet(cx, cy, big, name, goal, dir, size = 1) {
+    let ang = rnd(0, Math.PI);
+    if (dir != null) ang = dir;
+    const n0 = big ? 9 + (rnd(0, 4) | 0) : 4 + (rnd(0, 4) | 0), n = big ? Math.max(4, Math.round(n0 * size)) : n0;
+    const len = big ? Math.round(760 * (0.55 + 0.45 * size)) : 460;
     const h = { x: cx, y: cy, a: ang, len, name, big, b0: BUILDINGS.length };
     const streets = [ang];
-    if (big || rnd(0, 1) < 0.3) streets.push(ang + Math.PI / 2 + rnd(-0.3, 0.3));
+    if ((big && size >= 0.7) || rnd(0, 1) < 0.3) streets.push(ang + Math.PI / 2 + rnd(-0.3, 0.3));
     h.streets = streets;
     if (goal && goal.church) add({ x: cx + Math.cos(ang + 0.8) * 150, y: cy + Math.sin(ang + 0.8) * 150, w: 155, h: 96, a: ang, kind: 'church', s: 0.5 });
     let tries = 0, placed = 0;
@@ -306,7 +345,29 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
       const b = { x: cx + ca * along - sn * off, y: cy + sn * along + ca * off, w, h: d, a: sa + rnd(-0.08, 0.08), kind, s: rnd(0, 1) };
       b.br = Math.hypot(w, d) / 2;
       if (b.x < 200 || b.y < 200 || b.x > WORLD - 200 || b.y > WORLD - 200 || !fits(b) || inCity(b.x, b.y, 60) || !dry(b.x, b.y, b.br)) continue;
+      if (onStreet(b, streets, len, cx, cy)) continue;   // (houses on one street keep off the other)
       add(b); placed++;
+    }
+    h.b1 = BUILDINGS.length; HAMLETS.push(h);
+  }
+
+  // an objective built as a site instead of a village (SITES); it still counts as a village for the scenery around
+  // it (lanes, keeping farms and woods away), but grows no streets or orchards
+  function site(p, g) {
+    const o = typeof g.site === 'string' ? { kind: g.site } : g.site, S = Object.assign({}, SITES[o.kind], o);
+    const a = o.a != null ? o.a : rnd(0, Math.PI), ca = Math.cos(a), sn = Math.sin(a);
+    const at = (u, v) => ({ x: p.x + ca * u - sn * v, y: p.y + sn * u + ca * v });   // u along the runway, v across
+    const h = { x: p.x, y: p.y, a, len: S.runway[0], name: p.name, big: true, site: o.kind, streets: [], b0: BUILDINGS.length };
+    if (o.kind === 'airfield') {
+      PADS.push(Object.assign(at(0, 0), { w: S.runway[0], h: S.runway[1], a, kind: 'runway' }));
+      const av = S.runway[1] / 2 + S.gap + S.apron[1] / 2;                    // the apron, beside the runway's middle
+      PADS.push(Object.assign(at(0, av), { w: S.apron[0], h: S.apron[1], a, kind: 'apron' }));
+      const bv = av + S.apron[1] / 2 + S.hangar[1] / 2 + 12;                  // the hangars behind it, doors to the apron
+      for (let i = 0; i < S.hangars; i++) {
+        const u = (i - (S.hangars - 1) / 2) * (S.hangar[0] + S.gap * 1.3);
+        add(Object.assign(at(u, bv), { w: S.hangar[0], h: S.hangar[1], a, kind: 'hangar', s: rnd(0, 1) }));
+      }
+      add(Object.assign(at(S.apron[0] / 2 + S.hut[0] / 2 + S.gap, av), { w: S.hut[0], h: S.hut[1], a, kind: 'hut', s: rnd(0, 1) }));
     }
     h.b1 = BUILDINGS.length; HAMLETS.push(h);
   }
@@ -422,7 +483,22 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
   }
 
   // villages on the points out in the country, then the town, then farmsteads along the lines
-  CAP_POINTS.forEach(p => { if (!inCity(p.x, p.y, 150)) hamlet(p.x, p.y, true, p.name, def.goals.find(g => g.id === p.id)); });
+  CAP_POINTS.forEach(p => {
+    if (inCity(p.x, p.y, 150)) return;
+    const g = def.goals.find(q => q.id === p.id);
+    if (g && g.site) { site(p, g); return; }
+    // a village on a line has its main street along the line (from the point before it to the one after), so the
+    // main road runs down the street rather than through the houses
+    let dir = null;
+    if (p.line) {
+      const a = p.prev.length ? CAP_POINTS[p.prev[0]] : REARS.find(r => r.line === p.line), b = CAP_POINTS[p.next];
+      if (a && b) dir = Math.atan2(b.y - a.y, b.x - a.x);
+    }
+    // villages shrink the farther they are down the line from its objective (the attacker's end is the smallest)
+    const taper = def.villages && def.villages.taper != null ? def.villages.taper : 0.55;
+    const size = p.line ? 1 - taper * (NPT - 1 - p.k) / NPT : 1;
+    hamlet(p.x, p.y, true, p.name, g, dir, size);
+  });
   if (city) buildTown();
   const segs = HOLD ? ROUTES.map(([a, b]) => [{ x: a[0], y: a[1] }, { x: b[0], y: b[1] }]) : [];
   for (const l of def.lines) {
@@ -438,6 +514,40 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     if (REARS.some(r => Math.hypot(r.x - x, r.y - y) < 1000)) continue;
     hamlet(x, y, false, null, null);
     farms++;
+  }
+
+  // ---------- camps: the rear areas' tents and stores ----------
+  // Round the edge of each rear area, clear of the middle (where vehicles come in) and of the roads leading out of
+  // it: real structures, solid to vehicles and shells like any building. kind: tent / command (a bigger tent with
+  // the nation's emblem) / crates / drums / sandbags; rear: which rear (the client paints them in its nation's
+  // colours). Their own seed, so the rest of the map stays where it was.
+  {
+    let cs = 977;
+    const crnd = (a, b) => { cs = (cs * 16807) % 2147483647; return a + (cs / 2147483647) * (b - a); };
+    const KIT = { command: [124, 78], tent: [84, 56], crates: [78, 52], drums: [92, 42], sandbags: [190, 18] };
+    const LAYOUT = ['command', 'tent', 'crates', 'tent', 'drums', 'sandbags', 'tent', 'crates'];
+    const defR = REARS.filter(r => r.team === DEFENDER);
+    REARS.forEach((r, ri) => {
+      if (HOLD || def.mode === 'range') return;
+      // which ways the roads leave it: a line's rear to its first point; the defender's rears to the objectives
+      // they're nearest to
+      const outs = (r.line ? CAP_POINTS.filter(p => p.line === r.line && p.k === 0)
+        : CAP_POINTS.filter(p => !p.line && defR.reduce((a, b) => (Math.hypot(b.x - p.x, b.y - p.y) < Math.hypot(a.x - p.x, a.y - p.y) ? b : a)) === r))
+        .map(p => Math.atan2(p.y - r.y, p.x - r.x));
+      if (!outs.length) {   // (a defender's rear no objective is nearest to: its road comes from the nearest one)
+        const g = CAP_POINTS.filter(p => !p.line).reduce((a, b) => (Math.hypot(b.x - r.x, b.y - r.y) < Math.hypot(a.x - r.x, a.y - r.y) ? b : a));
+        outs.push(Math.atan2(g.y - r.y, g.x - r.x));
+      }
+      const a0 = crnd(0, TAU);
+      LAYOUT.forEach((kind, i) => {
+        const a = a0 + i * TAU / LAYOUT.length + crnd(-0.12, 0.12), d = kind === 'sandbags' ? 340 : crnd(270, 315);
+        if (outs.some(o => Math.abs(Math.atan2(Math.sin(a - o), Math.cos(a - o))) < 0.42)) return;   // on the road out
+        const [w, h] = KIT[kind], b = { x: r.x + Math.cos(a) * d, y: r.y + Math.sin(a) * d, w, h, a: a + Math.PI / 2 + crnd(-0.15, 0.15), kind, s: crnd(0, 1), camp: true, rear: ri };
+        b.br = Math.hypot(w, h) / 2;
+        if (b.x < 120 || b.y < 120 || b.x > WORLD - 120 || b.y > WORLD - 120 || !dry(b.x, b.y, b.br) || inCity(b.x, b.y, 0)) return;
+        add(b);
+      });
+    });
   }
 
   // ---------- forests: irregular woods out in the country, kept off the town, river, points, rears and villages ----------
@@ -462,9 +572,9 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     }
   }
 
-  return { ATTACKER, DEFENDER, LINES, NPT, CAP_POINTS, GOALS, REARS, BUILDINGS, HAMLETS, STREETS, PARKS, RIVER, ROUTES, FORESTS };
+  return { ATTACKER, DEFENDER, LINES, NPT, CAP_POINTS, GOALS, REARS, BUILDINGS, HAMLETS, STREETS, PARKS, RIVER, ROUTES, FORESTS, PADS };
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { buildMap };
-else root.ZMAPGEN = { buildMap };
+if (typeof module !== 'undefined' && module.exports) module.exports = { buildMap, SITES };
+else root.ZMAPGEN = { buildMap, SITES };
 })(typeof self !== 'undefined' ? self : this);
