@@ -44,7 +44,7 @@ const sideOf = x => (SIDES[x] ? x : FACTIONS[x] ? FACTIONS[x].coalition.toLowerC
 // open line leads to, all at once; the defender wins when every open line is defeated (or the clock runs out).
 const IS_NODE = typeof module !== 'undefined' && module.exports;
 const MAP_DEFS = IS_NODE ? require('./maps') : (root.ZMAPS || {});
-const DEFAULT_MAP = 'elbe';         // what a plain npm start runs (ZITADELLE_MAP picks another)
+const DEFAULT_MAP = 'elbe';         // a plain npm start opens its front, on one of the front's maps at random (server.js)
 const MAP_ID = (() => {
   const want = IS_NODE ? process.env.ZITADELLE_MAP : root.ZITADELLE_MAP;
   return MAP_DEFS[want] ? want : MAP_DEFS[DEFAULT_MAP] ? DEFAULT_MAP : Object.keys(MAP_DEFS)[0];
@@ -105,6 +105,9 @@ function nationsAt(team, sp) {
   }
   return SIDE_NATIONS[team] || [];
 }
+// who a rear belongs to right now: its own side, or, for a rear tied to an objective (mapgen defRears goal), the
+// attacker once it holds that objective. goalOwner: that objective's owner ('axis' / 'allies' / null).
+const rearTeam = (r, goalOwner) => (r.goal != null && r.goal >= 0 && goalOwner === ATTACKER ? ATTACKER : r.team);
 // a side's name in this map: its nation if it fields one ('Germany'), else the coalition ('Allies')
 const sideName = side => (SIDE_NATIONS[side] && SIDE_NATIONS[side].length === 1 ? FACTIONS[SIDE_NATIONS[side][0]].name : SIDES[side] || side);
 // the nation that stands for a side when one has to (emblems, music, the end-screen language)
@@ -747,10 +750,10 @@ const Z = {
   TEAM_IDS, KINDS, enemyOf, viewSize,
   BUILDINGS, HAMLETS, bldCollide, bldHit, bldLine, bldRay,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, UNITS_PER_M,
-  MAP, MAP_ID, MAP_BUILT, GOALS, NPT, STREETS, PARKS, PADS, RIVER, WATER, OPEN_LINES, FORESTS, WOODS, MAP_SIG, COUNTRY, HEDGES,
+  MAP, MAP_ID, DEFAULT_MAP, MAP_BUILT, GOALS, NPT, STREETS, PARKS, PADS, RIVER, WATER, OPEN_LINES, FORESTS, WOODS, MAP_SIG, COUNTRY, HEDGES,
   ATTACKER, DEFENDER, CAP_R, CAP_POINTS, O_IDX, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, HOLD, RANGE, TICKETS, TICKET_DRAIN, CATS, CAT_ORDER, RESERVES,
   RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, HULL_TRAVERSE_MULT, SPEED_PER_KPH, SPEED_MULT, CASEMATE_ARC, STEER_INFO, mgSummary, ROLES, RANKS, RANK_SCORE, rankForScore, FACTIONS,
-  SIDES, sideOf, SIDE_NATIONS, LINE_NATIONS, nationsAt, sideName, leadNation, classOk, startClass,
+  SIDES, sideOf, SIDE_NATIONS, LINE_NATIONS, nationsAt, rearTeam, sideName, leadNation, classOk, startClass,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = Z;
 else root.Z = Z;

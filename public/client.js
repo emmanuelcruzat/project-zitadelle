@@ -7,7 +7,7 @@ const {
   MAP, MAP_ID, GOALS, NPT, STREETS, PARKS, PADS, RIVER, WATER, FORESTS, WOODS, MAP_SIG, COUNTRY,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, TEAM_IDS, KINDS, VIEW_W,
   CAP_POINTS, CAP_R, ATTACKER, DEFENDER, RANKS, RANK_SCORE,
-  SIDES, SIDE_NATIONS, nationsAt, sideName, leadNation, classOk, startClass,
+  SIDES, SIDE_NATIONS, nationsAt, rearTeam, sideName, leadNation, classOk, startClass,
 } = Z;
 
 const INTERP_DELAY = 0.1;   // seconds behind the newest snapshot we render
@@ -1327,6 +1327,17 @@ function logiColor(f) {
 const lineOf = i => CAP_POINTS[i].line;
 const isLineDead = L => !!lineDead[LINES.indexOf(L)];          // defeated, or closed this battle
 const isLineClosed = L => lineDead[LINES.indexOf(L)] === 2;   // not part of this battle
+// A closed line isn't shown anywhere (ground, minimap, deploy map, HUD): its points, its rear area and, if every way
+// into it is closed, the objective it leads to. Another objective counts as a way in (Bocage: O1 and O2 open each
+// other), as on the server.
+const pointClosed = i => {
+  const p = CAP_POINTS[i];
+  if (p.line) return isLineClosed(p.line);
+  return p.prev.length > 0 && !p.prev.some(j => !CAP_POINTS[j].line || !isLineClosed(CAP_POINTS[j].line));
+};
+const rearClosed = r => !!r.line && isLineClosed(r.line);
+// who holds a rear now (an objective's rear goes with the objective: shared.js rearTeam)
+const rearSide = r => rearTeam(r, r.goal >= 0 ? OWNER[(cps[r.goal] || [])[1]] || null : null);
 const OWNER = [null, 'axis', 'allies'];
 let ping = 0;
 
@@ -2706,8 +2717,6 @@ function addMarks(t) {
 // The land's colours: the Eastern Front's dry steppe by default, the map's front's palette over it
 // (shared/fronts.js), then the map's own palette over that.
 const PALETTE = Object.assign({
-  // airfields (PADS): the mown grass runway, its marker boards, and the hardstanding apron
-  runway: '#b3b97f', runwayMow: 'rgba(255,255,230,0.07)', runwayMark: 'rgba(245,242,225,0.85)', apron: '#a59d86', apronEdge: 'rgba(60,55,40,0.35)',
   ground: '#b8ae79', fields: ['#c3b679', '#aeab6d', '#bfae6a', '#b3a76b', '#c9bc84'], fieldRows: 'rgba(80,65,30,0.08)',
   road: '#a99a6b', roadW: 54, roadFade: 190, paved: '#8b877b', pavedW: 60, grid: 'rgba(70,58,25,0.07)',
   roadWear: 0.45,   // how patchy a dirt track gets along its length: its opacity wanders between 1 and 1 - roadWear
@@ -2734,7 +2743,7 @@ const rpickC = arr => arr[Math.floor(Math.random() * arr.length)];
   // a fenced kitchen garden behind most houses, orchard trees around the villages
   const hamletOf = b => HAMLETS.find(h => BUILDINGS.indexOf(b) >= h.b0 && BUILDINGS.indexOf(b) < h.b1);
   for (const b of BUILDINGS) {
-    if (b.camp || b.kind === 'church' || b.kind === 'hangar' || b.kind === 'hut' || b.urban || rnd(0, 1) < 0.25) continue;   // (no gardens on an airfield)
+    if (b.camp || b.kind === 'church' || b.kind === 'hangar' || b.kind === 'hut' || b.kind === 'radar' || b.urban || rnd(0, 1) < 0.25) continue;   // (no gardens on an airfield)
     const h = hamletOf(b);
     // "behind" = away from the street the house faces
     const nx = -Math.sin(b.a), ny = Math.cos(b.a);
@@ -3070,24 +3079,15 @@ function drawTown(c) {
   }
   c.lineCap = 'butt'; c.lineJoin = 'miter';
 }
-// airfields: each pad (shared/mapgen.js SITES) as flat ground. A runway is mown grass with lighter stripes along
-// it, white marker boards down both edges and bars across each end; an apron is gravelled hardstanding.
+// airfields: each pad (shared/mapgen.js SITES) as flat ground: runways, the apron and its taxiway all plain packed dirt
+// in the dirt roads' colour.
 function drawPads(c) {
   for (const p of PADS) {
     if (!inView(p.x, p.y, Math.max(p.w, p.h) / 2 + 20)) continue;
     const hw = p.w / 2, hh = p.h / 2;
     c.save(); c.translate(p.x, p.y); c.rotate(p.a);
-    if (p.kind === 'runway') {
-      c.fillStyle = PALETTE.runway; c.fillRect(-hw, -hh, p.w, p.h);
-      c.fillStyle = PALETTE.runwayMow;
-      for (let k = 0, n = 6; k < n; k += 2) c.fillRect(-hw, -hh + p.h * k / n, p.w, p.h / n);
-      c.fillStyle = PALETTE.runwayMark;
-      for (let u = -hw + 30; u < hw - 20; u += 110) { c.fillRect(u, -hh + 4, 26, 7); c.fillRect(u, hh - 11, 26, 7); }
-      for (const e of [-1, 1]) for (let v = -hh + 16; v < hh - 16; v += 22) c.fillRect(e * (hw - 22) - 6, v, 12, 12);
-    } else {
-      c.fillStyle = PALETTE.apron; c.fillRect(-hw, -hh, p.w, p.h);
-      c.strokeStyle = PALETTE.apronEdge; c.lineWidth = 3; c.strokeRect(-hw, -hh, p.w, p.h);
-    }
+    // all of it plain packed dirt in the dirt roads' colour (whatever the front's palette makes it)
+    c.fillStyle = PALETTE.road; c.fillRect(-hw, -hh, p.w, p.h);
     c.restore();
   }
 }
@@ -3349,13 +3349,13 @@ function drawCampStructure(c, b) {
 }
 function drawRears(c) {
   for (const r of REARS) {
-    if (!inView(r.x, r.y, 500)) continue;
+    if (!inView(r.x, r.y, 500) || rearClosed(r)) continue;
     const lost = r.line && isLineDead(r.line);
     c.strokeStyle = lost ? 'rgba(150,40,30,0.4)' : 'rgba(40,35,25,0.35)'; c.lineWidth = 3; c.setLineDash([14, 10]);
     c.beginPath(); c.arc(r.x, r.y, 380, 0, TAU); c.stroke(); c.setLineDash([]);
     c.fillStyle = 'rgba(30,30,25,0.14)'; c.font = '600 54px Oswald, Impact, sans-serif';
     c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.fillText(TEAMS[r.team].label, r.x, r.y - 20);
+    c.fillText(TEAMS[rearSide(r)].label, r.x, r.y - 20);
     const glns = r.line && lineNations(r.line);
     if (glns) { c.save(); c.globalAlpha = 0.55; drawNationRow(c, glns, r.x, r.y - 110, 64, 80); c.restore(); }
     c.font = '600 26px Oswald, Impact, sans-serif';
@@ -3371,10 +3371,11 @@ const ptColor = owner => PT_COL[owner || 'none'];
 // objectives joined to each other (the map's links and connections): pairs of CAP_POINTS indexes
 const GOAL_LINKS = (MAP.links || []).concat(MAP.connect || []).map(pair => pair.map(id => CAP_POINTS.findIndex(p => !p.line && p.id === id)))
   .filter(([a, b]) => a >= 0 && b >= 0);
-function drawRoute(c, k, ox, oy, w) {
-  c.lineWidth = w; c.setLineDash([w * 3, w * 2]);
+function drawRoute(c, k, ox, oy, w, solid) {   // (solid: a plain line instead of dashes)
+  c.lineWidth = w; c.setLineDash(solid ? [] : [w * 3, w * 2]);
   c.strokeStyle = 'rgba(70,58,38,0.45)';
   for (const [a, b] of GOAL_LINKS) {
+    if (pointClosed(a) || pointClosed(b)) continue;
     c.beginPath(); c.moveTo(ox + CAP_POINTS[a].x * k, oy + CAP_POINTS[a].y * k); c.lineTo(ox + CAP_POINTS[b].x * k, oy + CAP_POINTS[b].y * k); c.stroke();
   }
   for (const L of LINES) {
@@ -3396,7 +3397,7 @@ function drawLock(c, x, y, s, col) {
 function drawPoints() {
   const c = ctx;
   CAP_POINTS.forEach((p, i) => {
-    if (!inView(p.x, p.y, p.r + 120)) return;
+    if (!inView(p.x, p.y, p.r + 120) || pointClosed(i)) return;
     const [prog, ow, contested, active] = cps[i] || [0, 0, 0, 0];
     const owner = OWNER[ow], col = ptColor(owner);
     const [cr, cg, cb] = hexRgb(col);
@@ -3416,13 +3417,38 @@ function drawPoints() {
 // capture: the holder's flag at the top, coming down as the needle swings back toward neutral, and then the
 // other side's going up as it swings their way (prog: -1 Allies .. +1 Axis). A neutral point flies a pale flag at
 // the foot of the pole.
+// a radar's antenna (an airfield's: shared/mapgen.js SITES): a lattice array on a mast over its bunker, turning
+// slowly, high enough to cast its shadow well off to the side, and drawn over the vehicles
+const RADARS = BUILDINGS.filter(b => b.kind === 'radar');
+function drawRadars(c) {
+  for (const b of RADARS) {
+    if (!inView(b.x, b.y, 140)) continue;
+    const a = now * 0.5 + b.s * TAU, W = 128, D = 22;
+    for (const shade of [true, false]) {
+      c.save(); c.translate(b.x + (shade ? 30 : 0), b.y + (shade ? 36 : 0)); c.rotate(a);
+      if (shade) {
+        c.fillStyle = 'rgba(30,25,10,0.22)'; c.fillRect(-W / 2, -D / 2, W, D);
+      } else {
+        c.fillStyle = 'rgba(70,72,64,0.35)'; c.fillRect(-W / 2, -D / 2, W, D);
+        c.strokeStyle = '#3d3f38'; c.lineWidth = 3; c.strokeRect(-W / 2, -D / 2, W, D);
+        c.lineWidth = 1.5; c.beginPath();
+        for (let x = -W / 2 + 8; x < W / 2; x += 8) { c.moveTo(x, -D / 2); c.lineTo(x, D / 2); }   // the dipoles
+        c.moveTo(-W / 2, 0); c.lineTo(W / 2, 0); c.stroke();
+        c.fillStyle = '#55574e'; c.fillRect(-8, D / 2, 16, 10);   // the operator's cab behind it
+        c.fillStyle = '#2f302b'; c.beginPath(); c.arc(0, 0, 6, 0, TAU); c.fill();
+      }
+      c.restore();
+    }
+  }
+}
 function drawPointFlags() {
   const c = ctx;
   CAP_POINTS.forEach((p, i) => {
-    if (!inView(p.x, p.y, p.r + 120)) return;
+    if (!inView(p.x, p.y, p.r + 120) || pointClosed(i)) return;
     const prog = (cps[i] || [0])[0] || 0, h = Math.min(1, Math.abs(prog));
     const col = h < 0.02 ? ptColor(null) : ptColor(prog > 0 ? 'axis' : 'allies');
-    const fx = p.x + 70, fy = p.y - 60, top = fy - 40, foot = fy + 50, FH = 28;
+    const fx = p.flag ? p.flag.x : p.x + 70, fy = p.flag ? p.flag.y : p.y - 60, top = fy - 40,   // (a site puts its own flag: mapgen p.flag)
+    foot = fy + 50, FH = 28;
     const y0 = (foot - FH - 4) + (top - (foot - FH - 4)) * h;   // the flag's top edge
     c.strokeStyle = '#3a352a'; c.lineWidth = 4;
     c.beginPath(); c.moveTo(fx, foot); c.lineTo(fx, top - 4); c.stroke();
@@ -3499,6 +3525,19 @@ function drawBuilding(c, b) {
     c.moveTo(hw, -hh + b.h * 0.3); c.lineTo(hw, hh); c.lineTo(-hw * 0.3, hh);
     c.stroke(); c.lineCap = 'butt';
     c.strokeStyle = 'rgba(0,0,0,0.35)'; c.lineWidth = 1.5; c.strokeRect(-hw, -hh, b.w, b.h);
+    c.restore(); return;
+  }
+  if (b.kind === 'radar') {
+    // a flat concrete roof, its slabs, a parapet, and the antenna's turntable (the antenna: drawRadars)
+    c.fillStyle = '#9d9a8e'; c.fillRect(-hw, -hh, b.w, b.h);
+    c.fillStyle = '#b1aea1'; c.fillRect(-hw + 5, -hh + 5, b.w - 10, b.h - 10);
+    c.strokeStyle = 'rgba(0,0,0,0.12)'; c.lineWidth = 1.5; c.beginPath();
+    for (let x = -hw + 5 + 25; x < hw - 5; x += 25) { c.moveTo(x, -hh + 5); c.lineTo(x, hh - 5); }
+    c.stroke();
+    c.fillStyle = '#6f6d64'; c.beginPath(); c.arc(0, 0, Math.min(hw, hh) * 0.55, 0, TAU); c.fill();
+    c.strokeStyle = 'rgba(30,28,20,0.6)'; c.lineWidth = 2; c.stroke();
+    c.fillStyle = '#4c4a43'; c.fillRect(hw - 26, -hh + 9, 14, 12);   // a ventilator
+    c.strokeStyle = 'rgba(30,22,10,0.6)'; c.lineWidth = 2; c.strokeRect(-hw, -hh, b.w, b.h);
     c.restore(); return;
   }
   const set = ROOFS[b.kind] || ROOFS.house, [lt, dk] = set[Math.floor(b.s * set.length) % set.length];
@@ -4281,6 +4320,7 @@ function renderWorld() {
   drawScenery('overhead');   // bushes, hedges, trees and the woods' canopy
   drawParticles('top');
   drawLobs();
+  drawRadars(ctx);
   drawPointFlags();   // over everything
 }
 // drawn over the time of day and weather so it always reads the same, when those darken the field: rounds and
@@ -4291,7 +4331,7 @@ function renderWorldUI() {
     drawParticles('lit');
     ctx.globalAlpha = 1;
   }
-  if (condDark()) CAP_POINTS.forEach((p, i) => { if (inView(p.x, p.y, p.r + 120)) drawPointRing(p, i); });
+  if (condDark()) CAP_POINTS.forEach((p, i) => { if (inView(p.x, p.y, p.r + 120) && !pointClosed(i)) drawPointRing(p, i); });
   xrayA = clamp(xrayA + ((armorView && state === 'play' && !escOpen()) ? 1 : -1) * 0.12, 0, 1);   // ~150 ms in, ~150 ms out
   if (xrayA > 0 && you && state === 'play') drawArmorXray();
   // enemies' labels fade with them into the dark beyond your sight, so a health bar can't give one away
@@ -4964,17 +5004,37 @@ function drawHUD() {
     const step = 40, rowY = [24, 62], midY = 43, gap = 26, chainStep = 56;
     // a group per objective that attack lines lead into; an objective behind it (Elbe: O2 behind O1) follows
     // in the same group, joined to it
-    const groups = GOALS.filter(gi => CAP_POINTS[gi].prev.some(j => CAP_POINTS[j].line)).map(gi => {
+    // (closed lines, and objectives only they lead to, are left out)
+    const groups = GOALS.filter(gi => CAP_POINTS[gi].prev.some(j => CAP_POINTS[j].line && !isLineClosed(CAP_POINTS[j].line))).map(gi => {
       const chain = [];
-      for (let j = CAP_POINTS[gi].next; j >= 0 && !CAP_POINTS[j].line && !chain.includes(j); j = CAP_POINTS[j].next) chain.push(j);
-      return { gi, chain, lines: CAP_POINTS[gi].prev.filter(j => CAP_POINTS[j].line).map(j => CAP_POINTS[j].line) };
+      for (let j = CAP_POINTS[gi].next; j >= 0 && !CAP_POINTS[j].line && !chain.includes(j); j = CAP_POINTS[j].next) if (!pointClosed(j)) chain.push(j);
+      return { gi, chain, lines: CAP_POINTS[gi].prev.filter(j => CAP_POINTS[j].line && !isLineClosed(CAP_POINTS[j].line)).map(j => CAP_POINTS[j].line) };
     });
+    // an objective joined to one of these (Bocage: O1 and O2) with no open lines of its own goes on behind it, as
+    // Elbe's O2 behind O1; with lines open into both, the two are drawn face to face (below)
+    for (const g of groups) for (const [a, b] of GOAL_LINKS) {
+      const j = a === g.gi ? b : b === g.gi ? a : -1;
+      if (j >= 0 && !pointClosed(j) && !groups.some(h => h.gi === j || h.chain.includes(j))) g.chain.push(j);
+    }
     const longest = Math.max(0, ...groups.map(g => g.chain.length));
     // one group: its lines' points, the elbow, the goal and what's behind it (and room to clear it)
     const gw = NPT * step + 20 + longest * chainStep + (groups.length > 1 ? 40 : 0);
     const holdW = Z.HOLD ? (CAP_POINTS.length - 1) * 64 + 2 * 130 : 0;
     const natPad = LINES.some(lineNations) ? 40 : 0;   // room before each line's row for its nations' emblems
-    const x0 = Z.HOLD ? cx - holdW / 2 : cx - (groups.length * gw + (groups.length - 1) * gap + natPad) / 2;
+    // Objectives joined to each other (Bocage: O1 and O2, each opening the other) are drawn as one unit, face to
+    // face: the first one's lines come in from the left, the second's, mirrored, from the right, and the two
+    // objectives meet in the middle on a bar.
+    const LINK = 110, side = NPT * step + 40;   // the bar between them; a goal's lines and elbow, out to its far point
+    const units = [];
+    for (const g of groups) {
+      if (units.some(u => u.includes(g))) continue;
+      const mate = !g.chain.length && groups.find(h => h !== g && !h.chain.length && !units.some(u => u.includes(h))
+        && GOAL_LINKS.some(([a, b]) => (a === g.gi && b === h.gi) || (a === h.gi && b === g.gi)));
+      units.push(mate ? [g, mate] : [g]);
+    }
+    const unitW = u => (u.length === 2 ? 2 * side + LINK + natPad - 20 : gw);
+    const panelW = units.reduce((w, u) => w + unitW(u), 0) + (units.length - 1) * gap + natPad;
+    const x0 = Z.HOLD ? cx - holdW / 2 : cx - panelW / 2;
     let ox = 0;                            // the last goal's x: the clock goes just right of it
     if (Z.HOLD) {
       // capture and hold: the points in a row, each side's tickets either side (the one being drained pulses red)
@@ -4996,31 +5056,27 @@ function drawHUD() {
       });
       ox = x0 + holdW;
     }
-    groups.forEach((g, n) => {
-      const gx = x0 + natPad + n * (gw + gap);
-      const iconX = k => gx + k * step;
-      ox = gx + NPT * step + 40;            // the goal, with room before it for the elbow
-      const ex = gx + (NPT - 1) * step + 40; // where the lines bend toward it
-      const goalClosed = g.lines.every(isLineClosed);
+    // a goal at gx with its lines coming in from the left (dir 1) or, mirrored, from the right (dir -1); returns
+    // how far right it reaches
+    const drawGroup = (g, goalX, dir) => {
+      const iconX = k => goalX - dir * (80 + (NPT - 1 - k) * step);
+      const ex = goalX - dir * 40;           // where the lines bend toward it
       g.lines.forEach((L, li) => {
-        const y = g.lines.length === 1 ? midY : rowY[li], dead = isLineDead(L), closed = isLineClosed(L);
-        if (closed) ctx.globalAlpha = 0.3;   // not part of this battle
+        const y = g.lines.length === 1 ? midY : rowY[li], dead = isLineDead(L);
         ctx.strokeStyle = dead ? 'rgba(220,70,50,0.6)' : 'rgba(230,220,190,0.4)'; ctx.lineWidth = 2;
         // elbow connector: along the row, a right angle to the goal's height, then straight into it
-        ctx.beginPath(); ctx.moveTo(iconX(0), y); ctx.lineTo(ex, y); ctx.lineTo(ex, midY); ctx.lineTo(ox, midY); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(iconX(0), y); ctx.lineTo(ex, y); ctx.lineTo(ex, midY); ctx.lineTo(goalX, midY); ctx.stroke();
         CAP_POINTS.forEach((p, i) => { if (p.line === L) drawPointIcon(i, iconX(p.k), y, 14); });
         const lns = lineNations(L);
-        if (lns) drawNationRow(ctx, lns, iconX(0) - 22 - (lns.length - 1) * 7, y, 14, 15);
-        if (closed) { ctx.globalAlpha = 1; hudText('CLOSED', iconX((NPT - 1) / 2), y, 12, '#c9c1a0'); }
-        else if (dead) {
+        if (lns) drawNationRow(ctx, lns, iconX(0) - dir * (22 + (lns.length - 1) * 7), y, 14, 15);
+        if (dead) {
           ctx.strokeStyle = 'rgba(230,70,50,0.9)'; ctx.lineWidth = 3;
-          ctx.beginPath(); ctx.moveTo(iconX(0) - 18, y); ctx.lineTo(iconX(NPT - 1) + 18, y); ctx.stroke();
-          hudText('DEFEATED', iconX((NPT - 1) / 2), y, 13, '#ff8a6a');
+          ctx.beginPath(); ctx.moveTo(iconX(0) - dir * 18, y); ctx.lineTo(iconX(NPT - 1) + dir * 18, y); ctx.stroke();
+          hudText('DEFEATED', (iconX(0) + iconX(NPT - 1)) / 2, y, 13, '#ff8a6a');
         }
       });
-      if (goalClosed) ctx.globalAlpha = 0.3;
       // the objectives behind this one, each joined to the one before it
-      let px = ox;
+      let px = goalX;
       for (const j of g.chain) {
         const nx = px + chainStep;
         ctx.strokeStyle = 'rgba(230,220,190,0.4)'; ctx.lineWidth = 2;
@@ -5028,10 +5084,27 @@ function drawHUD() {
         drawPointIcon(j, nx, midY, 17);
         px = nx;
       }
-      drawPointIcon(g.gi, ox, midY, 17);
-      ox = px;                              // the clock goes past the last one
+      drawPointIcon(g.gi, goalX, midY, 17);
       ctx.globalAlpha = 1;
-    });
+      return dir > 0 ? px : iconX(0) + (natPad ? natPad - 6 : 0);
+    };
+    let ux = x0 + natPad;
+    for (const u of units) {
+      if (u.length === 1) { ox = drawGroup(u[0], ux + side, 1); ux += gw + gap; continue; }
+      // the pair: a solid bar between the two objectives, a chain link on it, and what it means under it
+      const aX = ux + side, bX = aX + LINK, mx = (aX + bX) / 2;
+      const taken = i => OWNER[(cps[i] || [])[1]] === ATTACKER;
+      ctx.strokeStyle = 'rgba(240,230,200,0.85)'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(aX, midY); ctx.lineTo(bX, midY); ctx.stroke();
+      ctx.fillStyle = 'rgba(20,20,14,0.9)'; rrect(ctx, mx - 15, midY - 9, 30, 18, 9); ctx.fill();
+      ctx.strokeStyle = '#f0e8c8'; ctx.lineWidth = 2;
+      for (const d of [-5, 5]) { rrect(ctx, mx + d - 7, midY - 5, 14, 10, 5); ctx.stroke(); }
+      const both = taken(u[0].gi) && taken(u[1].gi);
+      hudText(myTeam === DEFENDER ? 'HOLD EITHER' : 'TAKE BOTH', mx, midY + 22, 9, both ? '#ff8a6a' : '#b9b195', 'center', 600);
+      drawGroup(u[0], aX, 1);
+      ox = drawGroup(u[1], bX, -1);
+      ux += unitW(u) + gap;
+    }
     // reserves, one row per side, right-aligned against the objective panel: the side's emblem, then a
     // column per vehicle class with its symbol on top and the count underneath
     const colW = 30;
@@ -5334,11 +5407,13 @@ function drawMinimap() {
   ctx.drawImage(minimapBase(s, MA), x - 3, y - 3, Math.ceil((s + 6) * DPR) / DPR, Math.ceil((s + 6) * DPR) / DPR);
   ctx.globalAlpha = MA;
   for (const r of REARS) {
-    ctx.fillStyle = r.line && isLineDead(r.line) ? 'rgba(60,40,30,0.35)' : r.team === 'axis' ? 'rgba(80,95,108,0.6)' : 'rgba(160,50,35,0.5)';
+    if (rearClosed(r)) continue;
+    ctx.fillStyle = r.line && isLineDead(r.line) ? 'rgba(60,40,30,0.35)' : rearSide(r) === 'axis' ? 'rgba(80,95,108,0.6)' : 'rgba(160,50,35,0.5)';
     ctx.beginPath(); ctx.arc(x + r.x * k, y + r.y * k, 380 * k, 0, TAU); ctx.fill();
   }
-  drawRoute(ctx, k, x, y, 2);
+  drawRoute(ctx, k, x, y, 1.5, true);
   CAP_POINTS.forEach((p, i) => {
+    if (pointClosed(i)) return;
     const owner = OWNER[(cps[i] || [])[1]];
     ctx.globalAlpha = MA * (cps[i] && cps[i][3] ? 0.95 : 0.45);
     ctx.fillStyle = owner ? ptColor(owner) : '#6d6a55';
@@ -5497,12 +5572,13 @@ const dmap = { open: false, stage: 'map', sel: null, selX: 0, selY: 0, hover: nu
 function spawnOptions() {
   const out = [];
   REARS.forEach((r, k) => {
-    if (r.team !== playerTeam) return;
+    if (rearSide(r) !== playerTeam || rearClosed(r)) return;
     const lost = r.line && isLineDead(r.line);
     const empty = !lost && !poolArr(playerTeam, -1 - k).some(n => n > 0);
     out.push({ code: -1 - k, x: r.x, y: r.y, r: 380, id: r.name, name: Z.RANGE ? 'Firing line' : Z.HOLD ? 'Headquarters' : 'Assembly area', rear: true, ok: !lost && !empty, why: lost ? (isLineClosed(r.line) ? 'line closed' : 'lost') : empty ? 'out of reserves' : '' });
   });
   CAP_POINTS.forEach((p, i) => {
+    if (pointClosed(i)) return;
     const c = cps[i] || [], owner = OWNER[c[1]];
     let why = '';
     if (p.line && isLineDead(p.line)) why = isLineClosed(p.line) ? 'line closed this battle' : 'line defeated';
@@ -5645,11 +5721,11 @@ function drawDeployMap(a) {
   drawRiverMap(ctx, sc, X(0), Y(0));
   ctx.fillStyle = 'rgba(70,58,38,0.55)';
   for (const b of BUILDINGS) ctx.fillRect(X(b.x) - 2, Y(b.y) - 2, 4, 4);
-  drawRoute(ctx, sc, X(0), Y(0), 3);
+  drawRoute(ctx, sc, X(0), Y(0), 1.5, true);
   // the other side's rear areas, for orientation
   for (const r of REARS) {
-    if (r.team === playerTeam) continue;
-    ctx.fillStyle = r.line && isLineDead(r.line) ? 'rgba(60,40,30,0.25)' : r.team === 'axis' ? 'rgba(80,95,108,0.35)' : 'rgba(160,50,35,0.3)';
+    if (rearSide(r) === playerTeam || rearClosed(r)) continue;
+    ctx.fillStyle = r.line && isLineDead(r.line) ? 'rgba(60,40,30,0.25)' : rearSide(r) === 'axis' ? 'rgba(80,95,108,0.35)' : 'rgba(160,50,35,0.3)';
     ctx.beginPath(); ctx.arc(X(r.x), Y(r.y), 380 * sc, 0, TAU); ctx.fill();
   }
   // your side's vehicles
@@ -5685,7 +5761,7 @@ function drawDeployMap(a) {
   // line's rear area (pushed away from the middle of the map so it clears the points)
   for (const r of REARS) {
     const lns = r.line && lineNations(r.line);
-    if (!lns) continue;
+    if (!lns || rearClosed(r)) continue;
     const dx = r.x - WORLD / 2, dy = r.y - WORLD / 2, dl = Math.hypot(dx, dy) || 1, off = Math.max(14, 380 * sc) + 44;
     const w = lns.length * 26 + 36, x = clamp(X(r.x) + dx / dl * off, w / 2 + 6, W - w / 2 - 6), y = clamp(Y(r.y) + dy / dl * off, 20, H - 20);
     ctx.globalAlpha = a * (isLineDead(r.line) ? 0.4 : 1);
@@ -5713,21 +5789,20 @@ function drawFrontLine() {
   const k = S * 0.86 / Math.max(mx1 - mx0, my1 - my0, 1), cx = x0 + pad + S / 2, cy = y0 + pad + head + S / 2;
   const P = p => [cx + (p.x - (mx0 + mx1) / 2) * k, cy + (p.y - (my0 + my1) / 2) * k];
   const owner = i => OWNER[cps[i] ? cps[i][1] : 0];
-  const off = p => p.line && isLineClosed(p.line);
+  const off = p => pointClosed(CAP_POINTS.indexOf(p));   // (not shown)
   // routes, and the links between objectives
   ctx.lineWidth = 2;
   CAP_POINTS.map((p, i) => [p, p.next >= 0 ? CAP_POINTS[p.next] : null]).concat(GOAL_LINKS.map(([a, b]) => [CAP_POINTS[a], CAP_POINTS[b]])).forEach(([p, q]) => {
-    if (!q) return;
+    if (!q || off(p) || off(q)) return;
     const [ax, ay] = P(p), [bx, by] = P(q);
-    ctx.globalAlpha = off(p) ? 0.25 : 1;
     ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
     ctx.strokeStyle = 'rgba(240,232,200,0.7)'; ctx.lineWidth = 2; ctx.stroke();
   });
   ctx.globalAlpha = 1;
   // points: objectives bigger, named
   CAP_POINTS.forEach((p, i) => {
+    if (off(p)) return;
     const [x, y] = P(p), goal = !p.line, r = goal ? 10 : 7;
-    ctx.globalAlpha = off(p) ? 0.3 : 1;
     ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fillStyle = ptColor(owner(i)); ctx.fill();
     ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.stroke();
     if (cps[i] && cps[i][2]) { ctx.strokeStyle = `rgba(255,90,60,${0.55 + 0.45 * Math.sin(now * 8)})`; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, r + 4, 0, TAU); ctx.stroke(); }

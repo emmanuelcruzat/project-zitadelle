@@ -8,6 +8,8 @@
      nations?: { axis: [...], allies: [...] }   which nations fight for each side (see SIDE_NATIONS in shared.js)
      lineT                    where each line's points sit, as fractions of the way from its start to its goal
      bow                      how far lines bow out sideways (world units, at mid-line)
+     jitter?                  { across, along }: how far each point wanders off that smooth bow, sideways (as a
+                              fraction of the line's length, default 0.06) and along it (fraction, default 0.03)
      goals: [{ id, name, x, y, r, capScale, church?, landmark?, site?, after? }]   the defender's objectives (O1, O2, ...);
                               site: 'airfield' (or { kind: 'airfield', a, ...SITES.airfield to change }) builds that
                               instead of a village (see SITES below)
@@ -20,7 +22,8 @@
                               attacker's start; bow is which side it bends to, bowAmp how far (default: the map's
                               bow); nations: which of the attacker's nations fight on this line (default: all)
      openLines?: [min, max]   how many lines are open each battle (default: all); the game picks which
-     defRears: [{ x, y }]     the defender's rear assembly areas
+     defRears: [{ x, y, goal? }]   the defender's rear assembly areas; one with a goal (an objective's id) goes
+                              to whichever side holds that objective (shared.js rearTeam)
      seed                     for the buildings
      farmsteads               how many small farms to scatter along the lines
      villages?: { taper }     how much smaller the villages get down a line, away from its objective (default 0.55:
@@ -47,11 +50,27 @@ const TAU = Math.PI * 2;
 const BRIDGE_HW = 65;   // a bridge deck's half width: two lanes, room for the biggest tank with a little to spare
 
 // What an objective can be instead of a village (a goal's site). Sizes in world units, [length, width].
-//   airfield: a small forward airfield. A grass runway through the point, a hardstanding apron alongside it and,
-//   behind the apron, hangars and a hut. Open ground: the only cover is the buildings. The runway and apron are
+//   airfield: a small forward airfield. A dirt runway through the point, a taxiway off it to a hardstanding apron and,
+//   behind the apron, hangars; a hut at one end of the apron and a radar (a concrete operations bunker with the
+//   antenna on its roof) at the other; its own little road grid (a road behind the hangars, and one past each end of
+//   the apron from the runway out the back) that the roads from outside join; camp structures round it like the rear
+//   areas' (kit); a few buildings across the runway (far); and its capture flag on the grass between the runway and the apron. cross: a second runway across the first, away from the buildings (null: none). Open ground: the only cover is the buildings. The runway and apron are
 //   PADS (flat ground, drawn under everything and kept clear of fields, hedges and scrub).
+// the rear camps' structures, [length, width] (the camps below, and a site's kit)
+const CAMP_KIT = { command: [124, 78], tent: [84, 56], crates: [78, 52], drums: [92, 42], sandbags: [190, 18] };
 const SITES = {
-  airfield: { runway: [1400, 130], apron: [520, 170], hangars: 2, hangar: [200, 140], hut: [95, 64], gap: 70 },
+  airfield: { runway: [2400, 160], apron: [960, 320], taxi: 160, hangars: 2, hangar: [200, 140], hut: [95, 64], radar: [110, 84], gap: 70,
+    // camp structures: [kind, u, v, turned], u along the runway, v across it ("back": that far behind the road behind the hangars)
+    kit: [['tent', -320, 'back'], ['crates', -180, 'back'], ['command', 0, 'back'], ['tent', 180, 'back'], ['drums', 320, 'back'],
+      ['sandbags', -1, 'apron', true], ['sandbags', 1, 'apron', true]],   // (beside the apron: u -1 / 1, just past the grid)
+    // across the runway from the apron: [kind, u, how far back from the runway's edge, [length, width]]: fuel drums, a
+    // small hangar facing the runway, and a hut
+    // (inside the capture circle, west of the second runway)
+    far: [['drums', -390, 50], ['hangar', -215, 90, [170, 120]], ['hut', -25, 60, [80, 56]]],
+    farApron: 100,   // in front of them, the runway widened by this much (a small apron of its own)
+    // a second runway: crossing the first at u = at, ang off it; shift moves the apron, its buildings, grid and kit
+    // along the runway (to make room for it)
+    cross: { len: 1900, at: 500, ang: 0.87 }, shift: -300 },
 };
 
 // distance from p to segment ab
@@ -130,13 +149,34 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
 
   // ---------- capture points: each line's chain, then the goals ----------
   const CAP_POINTS = [];
+  // the points wander a little off the smooth bow, so a line isn't a perfect arc (their own random stream, so the
+  // rest of the map doesn't change with it); the first point less, to stay by the attacker's start
+  const jit = Object.assign({ across: 0.06, along: 0.03 }, def.jitter || {});
+  let jseed = ((def.seed || 1) * 7919) % 2147483647 || 1;
+  const jr = () => { jseed = (jseed * 16807) % 2147483647; return jseed / 2147483647 * 2 - 1; };
+  // (and keep off the river: a few tries, else the point stays on the bow)
+  const rpts = def.river ? smooth(def.river.pts, 70) : null;
+  const wet = (x, y) => rpts && rpts.some((q, i) => i + 1 < rpts.length && segDist(x, y, ...q, ...rpts[i + 1]) < CAP_R + def.river.width / 2 + 120);
   for (const l of def.lines) {
     const s = l.from, g = goalOf(l), dx = g.x - s.x, dy = g.y - s.y, len = Math.hypot(dx, dy);
     const px = -dy / len * l.bow, py = dx / len * l.bow;   // perpendicular, bowing outward
+    const at = (t, off) => {
+      const bow = (l.bowAmp != null ? l.bowAmp : def.bow) * Math.sin(Math.PI * t) + off;
+      return [Math.round(s.x + dx * t + px * bow), Math.round(s.y + dy * t + py * bow)];
+    };
     def.lineT.forEach((t, k) => {
-      const bow = (l.bowAmp != null ? l.bowAmp : def.bow) * Math.sin(Math.PI * t);
-      CAP_POINTS.push({ id: l.id + (NPT - k), name: l.names[k], line: l.id, k, r: CAP_R, capScale: 1,
-        x: Math.round(s.x + dx * t + px * bow), y: Math.round(s.y + dy * t + py * bow) });
+      const w = k === 0 ? 0.4 : 1;
+      let xy = null;
+      for (let tries = 0; tries < 6 && !xy; tries++) {
+        const c = at(t + jr() * jit.along * w, jr() * jit.across * len * w);
+        const last = k > 0 && CAP_POINTS[CAP_POINTS.length - 1], gap = k > 0 ? (t - def.lineT[k - 1]) * len * 0.75 : 0;
+        const nxt = k + 1 < NPT ? at(def.lineT[k + 1], 0) : [goalOf(l).x, goalOf(l).y];   // (leave room for the next one)
+        const crowd = CAP_POINTS.concat(def.goals, [{ x: nxt[0], y: nxt[1] }])   // (clear, as shared/mapcheck.js wants)
+          .some(q => Math.hypot(c[0] - q.x, c[1] - q.y) < CAP_R + (q.r || CAP_R) + 300);
+        if (!wet(...c) && !crowd && !(last && Math.hypot(c[0] - last.x, c[1] - last.y) < gap)) xy = c;   // (nor bunch up)
+      }
+      xy = xy || at(t, 0);
+      CAP_POINTS.push({ id: l.id + (NPT - k), name: l.names[k], line: l.id, k, r: CAP_R, capScale: 1, x: xy[0], y: xy[1] });
     });
   }
   for (const g of def.goals) CAP_POINTS.push({ id: g.id, name: g.name, line: null, k: NPT, x: g.x, y: g.y, r: g.r || CAP_R, capScale: g.capScale || 1 });
@@ -161,7 +201,10 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     const s = l.from, g = goalOf(l), dx = g.x - s.x, dy = g.y - s.y, len = Math.hypot(dx, dy);
     REARS.push({ team: ATTACKER, line: l.id, name: 'Rear ' + l.id, x: clamp(s.x - dx / len * 700, 450, WORLD - 450), y: clamp(s.y - dy / len * 700, 450, WORLD - 450) });
   }
-  for (const r of def.defRears) REARS.push({ team: DEFENDER, line: null, name: 'Rear', x: r.x, y: r.y });
+  for (const r of def.defRears) {
+    const goal = r.goal ? CAP_POINTS.findIndex(p => !p.line && p.id === r.goal) : -1;
+    REARS.push({ team: DEFENDER, line: null, name: goal >= 0 ? 'Rear ' + r.goal : 'Rear', x: r.x, y: r.y, goal });
+  }
   if (HOLD) for (const r of def.rears || []) REARS.push({ team: sideOf(r.team), line: null, name: def.mode === 'range' ? 'Firing line' : 'HQ', x: r.x, y: r.y });
 
   // the main routes: each line's rear -> its points -> its goal; each goal -> the nearest defender rear
@@ -357,17 +400,53 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     const o = typeof g.site === 'string' ? { kind: g.site } : g.site, S = Object.assign({}, SITES[o.kind], o);
     const a = o.a != null ? o.a : rnd(0, Math.PI), ca = Math.cos(a), sn = Math.sin(a);
     const at = (u, v) => ({ x: p.x + ca * u - sn * v, y: p.y + sn * u + ca * v });   // u along the runway, v across
+    const atA = (u, v) => at(u + (S.shift || 0), v);   // the apron side's buildings, moved along the runway by shift
     const h = { x: p.x, y: p.y, a, len: S.runway[0], name: p.name, big: true, site: o.kind, streets: [], b0: BUILDINGS.length };
     if (o.kind === 'airfield') {
       PADS.push(Object.assign(at(0, 0), { w: S.runway[0], h: S.runway[1], a, kind: 'runway' }));
+      if (S.cross) PADS.push(Object.assign(at(S.cross.at, 0), { w: S.cross.len, h: S.runway[1], a: a + S.cross.ang, kind: 'runway' }));
       const av = S.runway[1] / 2 + S.gap + S.apron[1] / 2;                    // the apron, beside the runway's middle
-      PADS.push(Object.assign(at(0, av), { w: S.apron[0], h: S.apron[1], a, kind: 'apron' }));
+      PADS.push(Object.assign(atA(0, av), { w: S.apron[0], h: S.apron[1], a, kind: 'apron' }));
       const bv = av + S.apron[1] / 2 + S.hangar[1] / 2 + 12;                  // the hangars behind it, doors to the apron
       for (let i = 0; i < S.hangars; i++) {
         const u = (i - (S.hangars - 1) / 2) * (S.hangar[0] + S.gap * 1.3);
-        add(Object.assign(at(u, bv), { w: S.hangar[0], h: S.hangar[1], a, kind: 'hangar', s: rnd(0, 1) }));
+        add(Object.assign(atA(u, bv), { w: S.hangar[0], h: S.hangar[1], a, kind: 'hangar', s: rnd(0, 1) }));
       }
-      add(Object.assign(at(S.apron[0] / 2 + S.hut[0] / 2 + S.gap, av), { w: S.hut[0], h: S.hut[1], a, kind: 'hut', s: rnd(0, 1) }));
+      add(Object.assign(atA(S.apron[0] / 2 + S.hut[0] / 2 + S.gap, av), { w: S.hut[0], h: S.hut[1], a, kind: 'hut', s: rnd(0, 1) }));
+      if (S.radar) add(Object.assign(atA(-(S.apron[0] / 2 + S.radar[0] / 2 + S.gap), av), { w: S.radar[0], h: S.radar[1], a, kind: 'radar', s: rnd(0, 1) }));
+      // the taxiway: from the runway's edge to the apron, overlapping both a little
+      if (S.taxi) PADS.push(Object.assign(atA(0, (S.runway[1] / 2 + av - S.apron[1] / 2) / 2), { w: S.taxi, h: S.gap + 20, a, kind: 'taxi' }));
+      // the road grid (streets as segments: { x, y, a, l }): behind the hangars, and a road past each end of the apron
+      const U = S.apron[0] / 2 + S.gap + Math.max(S.hut[0], S.radar ? S.radar[0] : 0) + 60, vb = bv + S.hangar[1] / 2 + 60;
+      const v0 = S.runway[1] / 2 + 40, v1 = vb + 300;
+      h.streets.push(Object.assign(atA(0, vb), { a, l: 2 * U }));
+      for (const sg of [-1, 1]) {
+        let e = v1;   // (stopping short of the river if it would run into it)
+        while (e > vb + 60 && [0, 0.25, 0.5, 0.75, 1].some(t => { const q = atA(sg * U, v0 + (e - v0) * t); return !dry(q.x, q.y, 40); })) e -= 40;
+        h.streets.push(Object.assign(atA(sg * U, (v0 + e) / 2), { a: a + Math.PI / 2, l: e - v0 }));
+      }
+      // camp structures, in the colours of the rear that goes with this objective (if there is one)
+      const ri = REARS.findIndex(r => r.goal >= 0 && CAP_POINTS[r.goal] === p);
+      for (const [kind, u, vk, turned] of S.kit || []) {
+        const [w, hh] = CAMP_KIT[kind], v = vk === 'back' ? vb + 60 + hh / 2 + 20 : vk === 'apron' ? av : vk;
+        add(Object.assign(atA(vk === 'apron' ? u * (U + 110) : u, v), { w, h: hh, a: a + (turned ? Math.PI / 2 : 0), kind, s: rnd(0, 1), camp: true, rear: ri }));
+      }
+      // the capture flag: its foot on the strip of grass between the runway and the apron, off to one side of the taxiway
+      // (the client draws the pole up from 50 below the point it's given)
+      const fq = atA((S.taxi || 0) / 2 + 160, S.runway[1] / 2 + S.gap / 2);   // (east of the taxiway)
+      p.flag = { x: fq.x, y: fq.y - 50 };
+      // the buildings across the runway (camp kit ones in the rear's colours), and the runway widened in front of them
+      const far = S.far || [];
+      if (far.length && S.farApron) {
+        const us = far.map(([kind, u, , size]) => [u - (size || CAMP_KIT[kind])[0] / 2, u + (size || CAMP_KIT[kind])[0] / 2]);
+        const u0 = Math.min(...us.map(q => q[0])) - 40, u1 = Math.max(...us.map(q => q[1])) + 40;
+        PADS.push(Object.assign(at((u0 + u1) / 2, -(S.runway[1] / 2 + S.farApron / 2 - 10)), { w: u1 - u0, h: S.farApron + 20, a, kind: 'apron' }));
+      }
+      for (const [kind, u, back, size] of far) {
+        const [w, hh] = size || CAMP_KIT[kind], camp = !!CAMP_KIT[kind];
+        const b = Object.assign(at(u, -(S.runway[1] / 2 + S.gap + back)), { w, h: hh, a, kind, s: rnd(0, 1) });
+        add(camp ? Object.assign(b, { camp: true, rear: ri }) : b);
+      }
     }
     h.b1 = BUILDINGS.length; HAMLETS.push(h);
   }
@@ -516,6 +595,11 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     farms++;
   }
 
+  // is (x, y) on, or within m of, a site's runway, apron or taxiway (PADS: rotated rectangles)
+  const onPad = (x, y, m) => PADS.some(p => {
+    const dx = x - p.x, dy = y - p.y, c = Math.cos(p.a), s = Math.sin(p.a);
+    return Math.abs(dx * c + dy * s) < p.w / 2 + m && Math.abs(-dx * s + dy * c) < p.h / 2 + m;
+  });
   // ---------- camps: the rear areas' tents and stores ----------
   // Round the edge of each rear area, clear of the middle (where vehicles come in) and of the roads leading out of
   // it: real structures, solid to vehicles and shells like any building. kind: tent / command (a bigger tent with
@@ -524,7 +608,7 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
   {
     let cs = 977;
     const crnd = (a, b) => { cs = (cs * 16807) % 2147483647; return a + (cs / 2147483647) * (b - a); };
-    const KIT = { command: [124, 78], tent: [84, 56], crates: [78, 52], drums: [92, 42], sandbags: [190, 18] };
+    const KIT = CAMP_KIT;
     const LAYOUT = ['command', 'tent', 'crates', 'tent', 'drums', 'sandbags', 'tent', 'crates'];
     const defR = REARS.filter(r => r.team === DEFENDER);
     REARS.forEach((r, ri) => {
@@ -544,7 +628,7 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
         if (outs.some(o => Math.abs(Math.atan2(Math.sin(a - o), Math.cos(a - o))) < 0.42)) return;   // on the road out
         const [w, h] = KIT[kind], b = { x: r.x + Math.cos(a) * d, y: r.y + Math.sin(a) * d, w, h, a: a + Math.PI / 2 + crnd(-0.15, 0.15), kind, s: crnd(0, 1), camp: true, rear: ri };
         b.br = Math.hypot(w, h) / 2;
-        if (b.x < 120 || b.y < 120 || b.x > WORLD - 120 || b.y > WORLD - 120 || !dry(b.x, b.y, b.br) || inCity(b.x, b.y, 0)) return;
+        if (b.x < 120 || b.y < 120 || b.x > WORLD - 120 || b.y > WORLD - 120 || !dry(b.x, b.y, b.br) || inCity(b.x, b.y, 0) || onPad(b.x, b.y, b.br + 30)) return;
         add(b);
       });
     });

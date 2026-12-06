@@ -7,7 +7,7 @@ const {
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, TEAM_IDS, KINDS,
   RANKS, rankForScore, ATTACKER, DEFENDER, CAP_R, CAP_POINTS, GOALS, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, HOLD, RANGE, TICKETS, TICKET_DRAIN, CATS, RESERVES,
   RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, HULL_TRAVERSE_MULT, SPEED_PER_KPH, SPEED_MULT, UNITS_PER_M, CASEMATE_ARC, WATER, OPEN_LINES, WOODS, HEDGES,
-  SIDE_NATIONS, LINE_NATIONS, nationsAt, sideName, classOk, startClass,
+  SIDE_NATIONS, LINE_NATIONS, nationsAt, rearTeam, sideName, classOk, startClass,
 } = Z;
 // armour / penetration data lives in its own file, keyed by vehicle id
 const ARMOR = require('../shared/armor.js');
@@ -174,7 +174,8 @@ function createGame(opts = {}) {
     updateAccess();
   }
   const reserveLeft = team => poolSum(reserveTotal(team));
-  const rearOk = (k, team) => { const r = REARS[k]; return !!r && r.team === team && !(r.line && lineDead[r.line]); };
+  const rearSide = r => rearTeam(r, r.goal >= 0 ? points[r.goal].owner : null);   // (an objective's rear: whoever holds it)
+  const rearOk = (k, team) => { const r = REARS[k]; return !!r && rearSide(r) === team && !(r.line && lineDead[r.line]); };
   const rearsOf = team => REARS.map((r, k) => k).filter(k => rearOk(k, team));
   // Logistics load (costs and limit in armor.js), stored as the time it drains to zero. Players keep it on
   // their connection so leaving and rejoining doesn't clear it; bots keep it on the tank.
@@ -255,7 +256,7 @@ function createGame(opts = {}) {
       if (!p && !rearOk(rk, this.team)) {
         // no rear given: one of the side's live rears where this vehicle's nation fights (Elbe: its own line's)
         const ok = rearsOf(this.team), mine = this.cls ? ok.filter(k => nationsAt(this.team, -1 - k).includes(this.cls.faction)) : ok;
-        rk = mine.length ? pick(mine) : ok.length ? pick(ok) : REARS.findIndex(r => r.team === this.team);
+        rk = mine.length ? pick(mine) : ok.length ? pick(ok) : REARS.findIndex(r => rearSide(r) === this.team || r.team === this.team);
       }
       const hq = this.spawnHq;   // deploying at a forward HQ: round it, clear of it and anything else built there
       const c = hq || p || REARS[rk], spread = hq ? hq.W.spread : p ? p.r * 0.6 : 320;
@@ -887,7 +888,7 @@ function createGame(opts = {}) {
         // vehicles are in stock, but the logistics load won't allow any of them yet
         const loaded = CLASS_IDS.some(inStock);
         t.alive = false; t.hp = 0; t.deathTime = time;
-        if (t.x === undefined) { const rr = REARS.find(q => q.team === t.team); t.x = rr.x; t.y = rr.y; }
+        if (t.x === undefined) { const rr = REARS.find(q => rearSide(q) === t.team) || REARS.find(q => q.team === t.team); t.x = rr.x; t.y = rr.y; }
         t.deathX = t.x; t.deathY = t.y;
         if (t.client) pev(t, { e: 'die', kn: loaded ? 'Logistics overloaded' : 'No reserves left', kt: null, kc: '', score: t.score, kills: t.kills, deaths: t.deaths, secs: 0 });
         return false;

@@ -4,7 +4,8 @@
    Dülmen (O2) to the east, joined by a road and each opening the other; a line runs into each from every corner. Into Coesfeld: the Americans, from the
    north-west (A) and the south-west (B). Into the airfield: the British, from the north-east (C) and the south-east (D).
    A river (the Berkel, more or less) winds across the map from west to south-east, through lines A and D and between
-   the objectives. Each battle only some of the lines are open. Germany defends from the north and the south, between the arms.
+   the objectives. Each battle only some of the lines are open. Germany deploys from a rear against each objective,
+   and loses it to the attacker with the objective.
    Data only; shared/mapgen.js turns it into a battlefield. Format: see the top of mapgen.js. */
 (function (root) {
 'use strict';
@@ -18,7 +19,7 @@ const MAP = {
   goals: [
     { id: 'O1', name: 'Coesfeld', x: 5600, y: 7000, r: 550, capScale: 1.5, church: true },
     // a forward airfield outside the town: a grass strip, an apron, two hangars and a hut, and nothing else
-    { id: 'O2', name: 'Dülmen Airfield', x: 8400, y: 7000, r: 550, capScale: 1.5, site: { kind: 'airfield', a: 0.35 } },
+    { id: 'O2', name: 'Dülmen Flugplatz', x: 8400, y: 7000, r: 550, capScale: 1.5, site: { kind: 'airfield', a: 0.35 } },
   ],
   // joined by a road, and each opens the other: whichever lines are open, the attacker has to take both
   connect: [['O1', 'O2']],
@@ -33,20 +34,22 @@ const MAP = {
       names: ['Lünen', 'Selm', 'Lüdinghausen', 'Buldern'] },
   ],
   // between the arms of the X, north and south of the objectives
-  defRears: [{ x: 7000, y: 900 }, { x: 7000, y: 13100 }],
+  // one against each objective, on the side away from its lines; whoever holds the objective holds its rear
+  defRears: [{ x: 6310, y: 7710, goal: 'O1' }, { x: 7854, y: 6162, goal: 'O2' }],
   // big fields, most of them hedged round, and a lane from every village and farm to its nearest neighbour; few farms
   // (the villages are on the points), and the Berkel winding across it all from the north-west to the south-east
   fields: { count: 150, w: [900, 1700], h: [700, 1300] },
   hedges: { field: 0.8, side: 0.9 },
   lanes: 1,
+  // (between the objectives it keeps west, clear of the airfield, and swings round well south of it)
   river: { width: 230, pts: [[0, 3600], [900, 4300], [1900, 3950], [2800, 4700], [3500, 4900], [4300, 4500], [5300, 4600], [5900, 5500],
-    [6500, 6200], [7000, 7000], [7400, 7800], [8300, 8300], [9000, 9500], [9800, 9500], [10700, 9300], [11700, 10200], [12600, 10400],
+    [6450, 6200], [6750, 7000], [6850, 7750], [7150, 8550], [7850, 9050], [8600, 9300], [9300, 9550], [9800, 9500], [10700, 9300], [11700, 10200], [12600, 10400],
     [13400, 11300], [14000, 11200]] },
   farmsteads: 6,
   // open country: only a few small copses
   forests: { count: 12, size: [250, 550] },
   craters: { ring: { x: 7000, y: 7000, r0: 900, r1: 5500 }, count: 900 },
-  attackerWins: 'take Coesfeld and Dülmen Airfield',
+  attackerWins: 'take Coesfeld and Dülmen Flugplatz',
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = MAP;
 else (root.ZMAPS = root.ZMAPS || {})[MAP.id] = MAP;

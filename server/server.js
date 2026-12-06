@@ -121,7 +121,13 @@ function switchMap(id) {
   loadMap(id);
 }
 loadRange();
-loadMap();
+// a plain start (no ZITADELLE_MAP, or one that doesn't exist) opens the default map's front on one of its maps at random
+(() => {
+  const maps = require('../shared/maps'), { DEFAULT_MAP } = require('../shared/shared.js');
+  if (maps[process.env.ZITADELLE_MAP] || !maps[DEFAULT_MAP]) return loadMap();
+  const front = maps[DEFAULT_MAP].front, ids = Object.keys(maps).filter(id => front && maps[id].front === front && maps[id].enabled !== false);
+  loadMap(ids.length ? ids[Math.floor(Math.random() * ids.length)] : DEFAULT_MAP);
+})();
 
 // Music in public/music/. Each slot lists one or more file names there (the client picks one at random);
 // only these files are ever served.

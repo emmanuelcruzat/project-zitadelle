@@ -100,13 +100,25 @@ function makeCountryside(d) {
   };
   // How a road meets a village: at the end of whichever of its streets points the right way, carrying on out along
   // it before bending off, so the street takes it through the houses and it never cuts across them. (A village
-  // with no streets, like an airfield, is met in the middle.)
+  // with no streets is met in the middle; an airfield's streets are its road grid.)
   const villageAt = (x, y) => HAMLETS.find(h => Math.abs(h.x - x) < 1 && Math.abs(h.y - y) < 1);
   const paveStreet = new Set();   // village streets a main road runs down: paved too ('village index,street index')
+  // a street: an angle (through the village's middle, 1.2 len long) or a segment { x, y, a, l } (a site's grid);
+  // its two ends, each with the way out of it
+  const streetEnds = (h, s) => {
+    const c = typeof s === 'number' ? { x: h.x, y: h.y, a: s, l: h.len * 1.2 } : s, ex = Math.cos(c.a) * c.l / 2, ey = Math.sin(c.a) * c.l / 2, n = Math.hypot(ex, ey) || 1;
+    return [1, -1].map(sg => ({ x: c.x + ex * sg, y: c.y + ey * sg, t: [ex / n * sg, ey / n * sg] }));
+  };
   const meet = (h, ux, uy) => {
-    let best = null, bd = -2;
-    h.streets.forEach((sa, si) => { for (const sg of [1, -1]) { const cx = Math.cos(sa) * sg, cy = Math.sin(sa) * sg, d = cx * ux + cy * uy; if (d > bd) { bd = d; best = { t: [cx, cy], si }; } } });
-    return best && { x: h.x + best.t[0] * h.len * 0.6, y: h.y + best.t[1] * h.len * 0.6, t: best.t, si: best.si };
+    let best = null, bd = -Infinity;
+    h.streets.forEach((s, si) => {
+      for (const e of streetEnds(h, s)) {
+        // the end pointing the right way, and (on a grid) lying on the right side
+        const ox = e.x - h.x, oy = e.y - h.y, d = e.t[0] * ux + e.t[1] * uy + 0.5 * (ox * ux + oy * uy) / (Math.hypot(ox, oy) || 1);
+        if (d > bd) { bd = d; best = Object.assign({ si }, e); }
+      }
+    });
+    return best;
   };
   // a road from a to b as a cubic Bézier: j jitters its bends; ta / tb (unit vectors) set which way it leaves a / b
   // (a bridge's deck). Ends at villages move to their street ends, leaving along the street.
@@ -155,9 +167,9 @@ function makeCountryside(d) {
   const wet = r => { for (let k = 0; k <= 40; k++) { const [x, y] = bezAt(r, k / 40); if (WATER.hit(x, y, 20)) return true; } return false; };
   // village streets, and tracks out to the nearest neighbour
   for (const h of HAMLETS) {
-    h.streets.forEach((sa, si) => {
-      const ex = Math.cos(sa) * h.len * 0.6, ey = Math.sin(sa) * h.len * 0.6;
-      const st = [h.x - ex, h.y - ey, h.x - ex / 3, h.y - ey / 3, h.x + ex / 3, h.y + ey / 3, h.x + ex, h.y + ey];
+    h.streets.forEach((s, si) => {
+      const [p, q] = streetEnds(h, s), ex = q.x - p.x, ey = q.y - p.y;
+      const st = [p.x, p.y, p.x + ex / 3, p.y + ey / 3, p.x + ex * 2 / 3, p.y + ey * 2 / 3, q.x, q.y];
       st.fixed = true; st.paved = paveStreet.has(HAMLETS.indexOf(h) + ',' + si);
       out.roads.push(st);
     });
