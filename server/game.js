@@ -2333,11 +2333,13 @@ function createGame(opts = {}) {
         break;
       }
       case 'mark':
-        if (t && t.alive && phase === 'play' && Number.isInteger(m.c) && m.c >= 0 && m.c < CATS.length && time - (client.lastMark ?? -9) >= 1) {
+        // (c -1: a quick mark, a plain ping with no vehicle type)
+        if (t && t.alive && phase === 'play' && Number.isInteger(m.c) && m.c >= -1 && m.c < CATS.length && time - (client.lastMark ?? -9) >= 1) {
           client.lastMark = time;
           const mk = { e: 'mk', x: r1(num(m.x, 0, WORLD, t.x)), y: r1(num(m.y, 0, WORLD, t.y)), c: m.c, by: t.name };
           for (const k of tanks) if (k.client && k.team === t.team) pev(k, mk);
-          // a mark that really is on an enemy earns a ribbon (each enemy once every so often)
+          // a mark that really is on an enemy earns a ribbon (each enemy once every so often; not a plain ping)
+          if (m.c < 0) break;
           let near = null, nd = SPOT_RIBBON_R;
           for (const k of tanks) {
             if (!k.alive || k.team === t.team || k.dummy) continue;

@@ -371,7 +371,10 @@ addEventListener('keyup', e => {
   keys.delete(e.key.toLowerCase());
   if (isKey(e.key.toLowerCase(), 'xray') && SET.xrayMode !== 'toggle') armorView = false;
   if (isKey(e.key.toLowerCase(), 'mark') && markWheel) {
-    if (markWheel.sel != null) send({ t: 'mark', x: Math.round(markWheel.wx), y: Math.round(markWheel.wy), c: CAT_ORDER[markWheel.sel] });   // slot -> class
+    // (a quick mark: Q tapped, or let go without picking a type: a plain ping on the spot, c -1; the slot straight
+    // down cancels)
+    const k = markWheel.sel != null ? MARK_SLOTS[markWheel.sel] : -1;
+    if (k !== 'cancel') send({ t: 'mark', x: Math.round(markWheel.wx), y: Math.round(markWheel.wy), c: k });   // slot -> class
     markWheel = null;
   }
 });
@@ -1493,33 +1496,46 @@ function drawDamageDirs() {
   }
   ctx.restore();
 }
-// ---- spotting: hold Q, flick toward a vehicle type, release to mark that spot for your side ----
+// ---- spotting: hold Q, flick toward a vehicle type, release to mark that spot for your side; tap Q (or let go
+// without picking a type) for a quick mark, a plain ping (c -1: amber, no type) ----
 const SPOT_LEN = 8;
 let spots = [], markWheel = null;
+// the wheel's slots: the vehicle classes in the deploy order clockwise from straight up, and straight down a cancel
+const MARK_SLOTS = CAT_ORDER.slice();
+MARK_SLOTS.splice(Math.ceil(MARK_SLOTS.length / 2), 0, 'cancel');
 function addSpot(e) {
   spots.push({ x: e.x, y: e.y, c: e.c, by: e.by, t: now });
   if (spots.length > 12) spots.shift();
-  Sound.tone([988, 740], 0.06, 0.05);
+  Sound.tone(e.c < 0 ? [740, 880] : [988, 740], 0.06, 0.05);
 }
 function drawMarkWheel() {
   const mw = markWheel;
   if (!mw) return;
   if (state !== 'play' || !myTank()) { markWheel = null; return; }
-  const R = 78, r0 = 24, n = CAT_ORDER.length, dx = mouse.x - mw.sx, dy = mouse.y - mw.sy;
+  const R = 78, r0 = 24, n = MARK_SLOTS.length, dx = mouse.x - mw.sx, dy = mouse.y - mw.sy;
   // sector under the mouse (first one straight up, going clockwise); dead zone in the middle cancels
   mw.sel = Math.hypot(dx, dy) < r0 ? null : Math.floor(((Math.atan2(dy, dx) + Math.PI / 2 + Math.PI / n + TAU * 2) % TAU) / (TAU / n));
   ctx.save();
   for (let i = 0; i < n; i++) {
-    const a0 = -Math.PI / 2 - Math.PI / n + i * TAU / n, a1 = a0 + TAU / n, on = mw.sel === i;
+    const a0 = -Math.PI / 2 - Math.PI / n + i * TAU / n, a1 = a0 + TAU / n, on = mw.sel === i, no = MARK_SLOTS[i] === 'cancel';
     ctx.beginPath(); ctx.arc(mw.sx, mw.sy, on ? R + 6 : R, a0 + 0.03, a1 - 0.03); ctx.arc(mw.sx, mw.sy, r0, a1 - 0.03, a0 + 0.03, true); ctx.closePath();
-    ctx.fillStyle = on ? 'rgba(150,40,30,0.88)' : 'rgba(20,19,14,0.78)'; ctx.fill();
-    ctx.strokeStyle = on ? '#ff8a6a' : 'rgba(231,220,177,0.3)'; ctx.lineWidth = 1.5; ctx.stroke();
-    const am = (a0 + a1) / 2, lr = (R + r0) / 2 + (on ? 3 : 0), k = CAT_ORDER[i];   // slots go round in the deploy order
+    // (the cancel slot is red all the time, brighter under the mouse)
+    ctx.fillStyle = no ? (on ? 'rgba(205,30,25,0.95)' : 'rgba(130,24,20,0.85)') : on ? 'rgba(150,40,30,0.88)' : 'rgba(20,19,14,0.78)'; ctx.fill();
+    ctx.strokeStyle = no ? (on ? '#ff6a5a' : 'rgba(255,110,90,0.55)') : on ? '#ff8a6a' : 'rgba(231,220,177,0.3)'; ctx.lineWidth = 1.5; ctx.stroke();
+    const am = (a0 + a1) / 2, lr = (R + r0) / 2 + (on ? 3 : 0), k = MARK_SLOTS[i];   // slots go round in the deploy order
+    if (k === 'cancel') {
+      const cx = mw.sx + Math.cos(am) * lr, cy = mw.sy + Math.sin(am) * lr - 5, d = on ? 6 : 5;
+      ctx.strokeStyle = on ? '#fff' : '#ffd9cf'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(cx - d, cy - d); ctx.lineTo(cx + d, cy + d); ctx.moveTo(cx + d, cy - d); ctx.lineTo(cx - d, cy + d); ctx.stroke();
+      hudText('Cancel', cx, cy + 16, 9, on ? '#fff' : '#ffd9cf', 'center', 400);
+      continue;
+    }
     drawCatIcon(ctx, k, mw.sx + Math.cos(am) * lr, mw.sy + Math.sin(am) * lr - 5, on ? 8 : 7, on ? '#fff' : '#e8e0c0');
     hudText(CATS[k].mark || CATS[k].name.replace(' tank destroyers', ' TD').replace(' tanks', '').replace('Tank destroyers', 'TD'), mw.sx + Math.cos(am) * lr, mw.sy + Math.sin(am) * lr + 11, 9, on ? '#ffd9cf' : '#a99f78', 'center', 400);
   }
   ctx.fillStyle = 'rgba(20,19,14,0.85)'; ctx.beginPath(); ctx.arc(mw.sx, mw.sy, r0 - 3, 0, TAU); ctx.fill();
-  hudText(mw.sel == null ? 'MARK' : 'ENEMY', mw.sx, mw.sy, 10, '#ff8a6a', 'center', 600);
+  const cancel = mw.sel != null && MARK_SLOTS[mw.sel] === 'cancel';
+  hudText(mw.sel == null ? 'PING' : cancel ? 'CANCEL' : 'ENEMY', mw.sx, mw.sy, 10, mw.sel == null ? '#f0c24a' : cancel ? '#ff5a4a' : '#ff8a6a', 'center', 600);
   ctx.restore();
 }
 function drawSpots() {
@@ -1527,29 +1543,30 @@ function drawSpots() {
   for (const mk of spots) {
     const age = now - mk.t, a = clamp(age / 0.2, 0, 1) * clamp((SPOT_LEN - age) / 1.5, 0, 1);
     let sx = W / 2 + (mk.x - cam.x) * cam.scale, sy = H / 2 + (mk.y - cam.y) * cam.scale;
-    const s = 12, off = sx < 30 || sx > W - 30 || sy < 30 || sy > H - 30;
+    const s = 12, off = sx < 30 || sx > W - 30 || sy < 30 || sy > H - 30, ping = mk.c < 0;   // (ping: a quick mark, amber)
     const ang = Math.atan2(mk.y - cam.y, mk.x - cam.x), ux = Math.cos(ang), uy = Math.sin(ang);
     ctx.save(); ctx.globalAlpha = a;
     if (off) {
       // off-screen: the arrow sits at the screen edge pointing at the enemy, and the symbol trails behind
       // it, further into the screen
       const tx = clamp(sx, 12, W - 12), ty = clamp(sy, 12, H - 12), AL = 12, AW = 8;
-      ctx.fillStyle = '#ff8a6a'; ctx.beginPath();
+      ctx.fillStyle = ping ? '#f0c24a' : '#ff8a6a'; ctx.beginPath();
       ctx.moveTo(tx, ty);
       ctx.lineTo(tx - ux * AL - uy * AW, ty - uy * AL + ux * AW);
       ctx.lineTo(tx - ux * AL + uy * AW, ty - uy * AL - ux * AW); ctx.closePath(); ctx.fill();
       sx = tx - ux * (AL + 5 + s); sy = ty - uy * (AL + 5 + s);
     } else {      // expanding ping rings on the spot
       const ring = (age * 1.2) % 1;
-      ctx.strokeStyle = `rgba(235,60,45,${0.7 * (1 - ring)})`; ctx.lineWidth = 2;
+      ctx.strokeStyle = ping ? `rgba(240,194,74,${0.75 * (1 - ring)})` : `rgba(235,60,45,${0.7 * (1 - ring)})`; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.arc(sx, sy, 10 + ring * 40, 0, TAU); ctx.stroke();
     }
-    // red disc with the vehicle class symbol
-    ctx.fillStyle = 'rgba(190,40,30,0.92)'; ctx.strokeStyle = '#ffd9cf'; ctx.lineWidth = 1.5;
+    // red disc with the vehicle class symbol (a ping: an amber one with a dot)
+    ctx.fillStyle = ping ? 'rgba(200,150,40,0.92)' : 'rgba(190,40,30,0.92)'; ctx.strokeStyle = ping ? '#fbe8b0' : '#ffd9cf'; ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.arc(sx, sy, s, 0, TAU); ctx.fill(); ctx.stroke();
-    drawCatIcon(ctx, mk.c, sx, sy + (CATS[mk.c] && CATS[mk.c].icon.shape === 'tri' && !CATS[mk.c].icon.chevron ? 0.5 : 0), 6.5, '#fff', null);
+    if (ping) { ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(sx, sy, 3.5, 0, TAU); ctx.fill(); }
+    else drawCatIcon(ctx, mk.c, sx, sy + (CATS[mk.c] && CATS[mk.c].icon.shape === 'tri' && !CATS[mk.c].icon.chevron ? 0.5 : 0), 6.5, '#fff', null);
     // who marked it: under the disc, or above it when the arrow points down (so it doesn't sit on the arrow)
-    hudText(mk.by, sx, off && uy > 0.5 ? sy - s - 9 : sy + s + 10, 10, '#ffd9cf', 'center', 400);
+    hudText(mk.by, sx, off && uy > 0.5 ? sy - s - 9 : sy + s + 10, 10, ping ? '#fbe8b0' : '#ffd9cf', 'center', 400);
     ctx.restore();
   }
 }
@@ -5713,10 +5730,10 @@ function drawMinimap() {
       ctx.restore();
     }
   }
-  // spotted enemies
+  // spotted enemies (and quick marks, amber)
   for (const mk of spots) {
     const pulse = 0.5 + 0.5 * Math.sin((now - mk.t) * 8);
-    ctx.fillStyle = `rgba(235,60,45,${0.75 + 0.25 * pulse})`;
+    ctx.fillStyle = mk.c < 0 ? `rgba(240,194,74,${0.75 + 0.25 * pulse})` : `rgba(235,60,45,${0.75 + 0.25 * pulse})`;
     ctx.beginPath(); ctx.arc(x + mk.x * k, y + mk.y * k, 3.5 + pulse * 1.5, 0, TAU); ctx.fill();
   }
   ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1;
