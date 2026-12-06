@@ -1286,6 +1286,7 @@ const ownCode = t => (t === 'axis' ? 1 : 2), ownProg = t => (t === 'axis' ? 1 : 
 let tickets = null;   // capture and hold: [axis, allies]
 let hqs = [];
 let cps = CAP_POINTS.map(p => (Z.HOLD ? [0, 0, 0, 0, 0, 0, 0, 0] : p.line && p.k === 0 ? [ownProg(ATTACKER), ownCode(ATTACKER), 0, 0, 0, 0, 0, 0] : !p.line ? [ownProg(DEFENDER), ownCode(DEFENDER), 0, 0, 0, 0, 0, 0] : [0, 0, 0, 0, 0, 0, 0, 0]));
+let lastLineGroups = null;   // (the last line groups the server sent: snap.lng)
 let lineDead = [0, 0], rsv = [RESERVES.axis.slice(), RESERVES.allies.slice()], phase = 0, battleLeft = 0, suddenDeath = false;
 let clockBonus = null;   // { s: seconds added, t: when } for the "+1:30" by the clock
 let rsvDrops = [];   // recent reserve reductions, for the "-1" animation
@@ -1419,6 +1420,7 @@ function onMessage(m) {
   if (m.cp) cps = m.cp;
   hqs = m.hq || [];   // your side's forward HQs: [id, x, y, spawn code it counts as, can deploy, builder]
   if (m.ln) lineDead = m.ln;
+  if (m.lng && m.lng.join() !== (lastLineGroups || []).join()) { lastLineGroups = m.lng; Z.setLineGroups(m.lng); }   // (each line's nations this battle)
   if (m.wx) cond = { t: m.wx[0], w: m.wx[1] };   // this battle's time of day and weather
   if (m.rs) {
     // a reserve went down: float a "-1" off that count in the battle bar

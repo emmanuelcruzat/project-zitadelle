@@ -64,6 +64,7 @@ function mapScript(MAPS, MAP, MAP_ID, MAP_SIG, MAP_BUILT, rot) {
   const built = JSON.stringify(MAP_BUILT, (k, v) => (typeof v === 'number' && !Number.isInteger(v) ? Math.round(v * 100) / 100 : v));
   return `${src}
 self.ZITADELLE_MAP = ${JSON.stringify(MAP_ID)};
+self.ZSIDES = ${JSON.stringify(MAP.swapped ? 'swap' : null)};
 self.ZMAP_SIG = ${JSON.stringify(MAP_SIG)};
 self.ZMAP_BUILT = ${built};
 self.ZFRONT = ${JSON.stringify(MAP.front || null)};
@@ -95,13 +96,15 @@ function loadRange() {
 // The battle in progress runs to its end on the old map; the new one starts when the break between battles ends.
 let MAPS, MAP, MAP_ID, MAP_SIG, MAP_BUILT, MAP_SCRIPT, game;
 const SHARED_DIR = path.join(ROOT, 'shared') + path.sep, GAME_FILE = path.join(__dirname, 'game.js');
-function loadMap(id) {
+// swap: fight it the other way round (a map with swapSides: shared.js); left out, as ZITADELLE_SIDES says
+function loadMap(id, swap) {
   for (const k of Object.keys(require.cache)) if (k.startsWith(SHARED_DIR) || k === GAME_FILE) delete require.cache[k];
   if (id) process.env.ZITADELLE_MAP = id;
+  if (swap != null) process.env.ZITADELLE_SIDES = swap ? 'swap' : '';
   MAPS = require('../shared/maps');                       // re-read too, so a map added since startup joins the rotation
   ({ MAP, MAP_ID, MAP_SIG, MAP_BUILT } = require('../shared/shared.js'));
   MAP_SCRIPT = mapScript(MAPS, MAP, MAP_ID, MAP_SIG, MAP_BUILT, rotation());
-  game = require('./game.js').createGame({ dev: DEV, pickNext: pickNextMap, onSwitch: id => { pendingMap = id; } });
+  game = require('./game.js').createGame({ dev: DEV, pickNext: pickNextMap, chooseNext, onSwitch: id => { pendingMap = id; } });
   // anything wrong with the map's layout (the editor at /editor shows the same checks while you design)
   for (const it of checkMap(MAP, MAP_BUILT)) console.log(`  map ${it.level}: ${it.msg}`);
 }
@@ -110,11 +113,25 @@ function loadMap(id) {
 // started with ZITADELLE_MAP and just plays again and again.
 // (a map with enabled: false is left out of every rotation; it can still be started with ZITADELLE_MAP)
 const rotation = () => (MAP.front ? Object.keys(MAPS).filter(id => MAPS[id].front === MAP.front && (MAPS[id].enabled !== false || id === MAP_ID)) : [MAP_ID]);
-// the next battle's map: another map of the front at random; with nothing else to pick, the same map again
+// the next battle's map: another map of the front at random; with nothing else to pick, the same map again. Battle
+// by battle the sides take turns attacking (on maps that can be fought either way round: swapSides): whichever way
+// round this one is, the next is the other.
+let nextSwap = false, forcedNext = null;
 function pickNextMap() {
   const ids = rotation().filter(id => id !== MAP_ID);
-  const id = ids.length ? ids[Math.floor(Math.random() * ids.length)] : MAP_ID;
-  return { id, name: MAPS[id].name || id };
+  const id = forcedNext ? forcedNext.id : ids.length ? ids[Math.floor(Math.random() * ids.length)] : MAP_ID;
+  nextSwap = !!MAPS[id].swapSides && (forcedNext && forcedNext.swap != null ? forcedNext.swap : !MAP.swapped);
+  forcedNext = null;
+  return { id, name: MAPS[id].name || id, reload: nextSwap !== !!MAP.swapped };
+}
+// the test command /next (or /map): the next battle on this map (an id or a name), and which way round (swap: true /
+// false; null: as the rotation would have it). Returns { name } or { error }.
+function chooseNext(want, swap) {
+  const w = String(want).toLowerCase(), id = Object.keys(MAPS).find(k => k === w || (MAPS[k].name || '').toLowerCase() === w);
+  if (!id || MAPS[id].mode === 'range') return { error: `No map "${want}". Maps: ${Object.keys(MAPS).filter(k => MAPS[k].mode !== 'range').join(', ')}` };
+  if (swap && !MAPS[id].swapSides) return { error: `${MAPS[id].name || id} can't be fought the other way round.` };
+  forcedNext = { id, swap };
+  return { name: (MAPS[id].name || id) + (swap ? ' (sides swapped)' : swap === false ? ' (usual sides)' : '') };
 }
 // Switch between ticks, never inside one. Every connected page is told and reloads to fetch the new map
 // (its map is fixed when it loads too); players in the battle rejoin straight onto the deploy map.
@@ -128,7 +145,7 @@ function switchMap(id) {
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: 'map', id, name: next }));
     ws.close(4000, 'map change');
   }
-  loadMap(id);
+  loadMap(id, nextSwap);
 }
 loadRange();
 // a plain start (no ZITADELLE_MAP, or one that doesn't exist) opens the default map's front on one of its maps at random

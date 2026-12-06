@@ -6,6 +6,11 @@
      world                    side of the square battlefield (default 8000)
      attacker, defender       the sides: 'axis' / 'allies' (or a nation id, 'de', 'su', ..., for its side)
      nations?: { axis: [...], allies: [...] }   which nations fight for each side (see SIDE_NATIONS in shared.js)
+     lineGroups?: [[nation, ...], ...]   instead of each line's own nations: groups of the attacker's nations dealt out
+                              over the lines each battle (every group on at least one open line), any line any group
+     swapSides?               the map can be fought the other way round too (shared.js): the server alternates, battle
+                              by battle, between the attacker attacking and the defender attacking down the same lines
+                              (then with all its nations on every line, and the other side defending with all of its)
      lineT                    where each line's points sit, as fractions of the way from its start to its goal
      bow                      how far lines bow out sideways (world units, at mid-line)
      jitter?                  { across, along }: how far each point wanders off that smooth bow, sideways (as a

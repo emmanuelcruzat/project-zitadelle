@@ -49,7 +49,14 @@ const MAP_ID = (() => {
   const want = IS_NODE ? process.env.ZITADELLE_MAP : root.ZITADELLE_MAP;
   return MAP_DEFS[want] ? want : MAP_DEFS[DEFAULT_MAP] ? DEFAULT_MAP : Object.keys(MAP_DEFS)[0];
 })();
-const MAP = MAP_DEFS[MAP_ID];
+// A map with swapSides can be fought the other way round too: the defender attacking down its lines and the
+// attacker defending its objectives. Which way round this battle is: ZITADELLE_SIDES=swap on the server (it
+// alternates them, server.js), self.ZSIDES in the page. Swapped, every nation of the new attacker fights on every
+// line (the lines' own nations are the usual attacker's), and the new defender fields all of its nations.
+const swapSides = d => Object.assign({}, d, { attacker: d.defender, defender: d.attacker, swapped: true,
+  lines: (d.lines || []).map(l => Object.assign({}, l, { nations: undefined })) });
+const SIDES_SWAPPED = !!MAP_DEFS[MAP_ID].swapSides && (IS_NODE ? process.env.ZITADELLE_SIDES : root.ZSIDES) === 'swap';
+const MAP = SIDES_SWAPPED ? swapSides(MAP_DEFS[MAP_ID]) : MAP_DEFS[MAP_ID];
 
 // ---------- world ----------
 const WORLD = MAP.world || 8000;  // each map sets its own size
@@ -85,7 +92,7 @@ const MAP_SIG = !IS_NODE && root.ZMAP_SIG ? root.ZMAP_SIG : (() => {
     FORESTS.map(f => f.pts.join()).join(';')].join('#');
   let h = 2166136261;   // FNV-1a
   for (let i = 0; i < parts.length; i++) { h ^= parts.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
-  return MAP_ID + ':' + h.toString(36) + ':' + BUILDINGS.length;
+  return MAP_ID + (SIDES_SWAPPED ? '~swap' : '') + ':' + h.toString(36) + ':' + BUILDINGS.length;
 })();
 // Which nations fight on each side in this map (MAP.nations, or the nation the map names as attacker /
 // defender, or else every playable nation of the coalition), and which of the attacker's fight on each line
@@ -97,6 +104,15 @@ for (const [side, named] of [[ATTACKER, MAP.attacker], [DEFENDER, MAP.defender]]
   SIDE_NATIONS[side] = list.filter(n => FACTIONS[n] && FACTIONS[n].playable);
 }
 const LINE_NATIONS = Object.fromEntries((MAP.lines || []).map(l => [l.id, (l.nations || SIDE_NATIONS[ATTACKER]).filter(n => SIDE_NATIONS[ATTACKER].includes(n))]));
+// A map with lineGroups (e.g. [['us', 'gb'], ['su']]) doesn't tie its attacker's nations to particular lines: each
+// battle the server deals the groups out over the lines (server/game.js dealLineGroups) and tells the page which
+// line got which (setLineGroups, by group index). Until then, in order. Not when the sides are swapped.
+const LINE_GROUPS = !SIDES_SWAPPED && MAP.lineGroups ? MAP.lineGroups : null;
+function setLineGroups(idx) {
+  if (!LINE_GROUPS) return;
+  (MAP.lines || []).forEach((l, i) => { LINE_NATIONS[l.id] = (LINE_GROUPS[idx[i]] || LINE_GROUPS[0]).filter(n => SIDE_NATIONS[ATTACKER].includes(n)); });
+}
+if (LINE_GROUPS) setLineGroups((MAP.lines || []).map((_, i) => i % LINE_GROUPS.length));
 // the nations you can deploy as for team at spawn code sp (>= 0 a capture point, < 0 rear -1 - k, null: anywhere)
 function nationsAt(team, sp) {
   if (team === ATTACKER && sp != null) {
@@ -750,10 +766,10 @@ const Z = {
   TEAM_IDS, KINDS, enemyOf, viewSize,
   BUILDINGS, HAMLETS, bldCollide, bldHit, bldLine, bldRay,
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, UNITS_PER_M,
-  MAP, MAP_ID, DEFAULT_MAP, MAP_BUILT, GOALS, NPT, STREETS, PARKS, PADS, RIVER, WATER, OPEN_LINES, FORESTS, WOODS, MAP_SIG, COUNTRY, HEDGES,
+  MAP, MAP_ID, DEFAULT_MAP, MAP_BUILT, SIDES_SWAPPED, GOALS, NPT, STREETS, PARKS, PADS, RIVER, WATER, OPEN_LINES, FORESTS, WOODS, MAP_SIG, COUNTRY, HEDGES,
   ATTACKER, DEFENDER, CAP_R, CAP_POINTS, O_IDX, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, HOLD, RANGE, TICKETS, TICKET_DRAIN, CATS, CAT_ORDER, RESERVES,
   RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, HULL_TRAVERSE_MULT, SPEED_PER_KPH, SPEED_MULT, CASEMATE_ARC, STEER_INFO, mgSummary, ROLES, RANKS, RANK_SCORE, rankForScore, FACTIONS,
-  SIDES, sideOf, SIDE_NATIONS, LINE_NATIONS, nationsAt, rearTeam, sideName, leadNation, classOk, startClass,
+  SIDES, sideOf, SIDE_NATIONS, LINE_NATIONS, LINE_GROUPS, setLineGroups, nationsAt, rearTeam, sideName, leadNation, classOk, startClass,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = Z;
 else root.Z = Z;
