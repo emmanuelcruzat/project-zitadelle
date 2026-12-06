@@ -48,6 +48,15 @@ const FILES = {
 // its WebSocket connects to /range). It never changes map. It only runs while someone is connected to it.
 const RANGE_PREFIX = '/range';
 let RANGE = null;   // { id, script, game }
+// The season a map is loaded in (shared/conditions.js SEASONS): the front's and the map's odds, or ZITADELLE_SEASON
+// (testing); the test range is always summer. Picked once per load: the page bakes its colours into the scenery.
+function pickSeasonFor(MAP) {
+  const COND = require('../shared/conditions.js'), forced = process.env.ZITADELLE_SEASON;
+  if (MAP.mode === 'range') return 'summer';
+  if (forced && COND.SEASONS[forced]) return forced;
+  const front = (require('../shared/fronts.js').FRONTS.find(f => f.id === MAP.front) || {}).conditions || {};
+  return COND.pickSeason(Object.assign({}, front.season, (MAP.conditions || {}).season));
+}
 function mapScript(MAPS, MAP, MAP_ID, MAP_SIG, MAP_BUILT, rot) {
   // /map.js: the map definition file as written, plus the finished layout. Coordinates are rounded to a
   // hundredth for size; the page only draws them, the server keeps full precision for collisions.
@@ -58,6 +67,7 @@ self.ZITADELLE_MAP = ${JSON.stringify(MAP_ID)};
 self.ZMAP_SIG = ${JSON.stringify(MAP_SIG)};
 self.ZMAP_BUILT = ${built};
 self.ZFRONT = ${JSON.stringify(MAP.front || null)};
+self.ZSEASON = ${JSON.stringify(pickSeasonFor(MAP))};
 self.ZROTATION = ${JSON.stringify(rot.map(id => ({ id, name: MAPS[id].name || id })))};
 self.ZFRONT_MAPS = ${JSON.stringify(Object.values(MAPS).reduce((o, m) => { if (m.front && m.enabled !== false) (o[m.front] = o[m.front] || []).push(m.name || m.id); return o; }, {}))};
 `;

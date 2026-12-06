@@ -2715,7 +2715,8 @@ function addMarks(t) {
 // Decor (purely cosmetic, generated locally)
 // =====================================================================
 // The land's colours: the Eastern Front's dry steppe by default, the map's front's palette over it
-// (shared/fronts.js), then the map's own palette over that.
+// (shared/fronts.js), then the map's own palette over that, then the season's (shared/conditions.js SEASONS: the
+// server picks it when the map loads, self.ZSEASON).
 const PALETTE = Object.assign({
   ground: '#b8ae79', fields: ['#c3b679', '#aeab6d', '#bfae6a', '#b3a76b', '#c9bc84'], fieldRows: 'rgba(80,65,30,0.08)',
   road: '#a99a6b', roadW: 54, roadFade: 190, paved: '#8b877b', pavedW: 60, grid: 'rgba(70,58,25,0.07)',
@@ -2724,7 +2725,7 @@ const PALETTE = Object.assign({
   trees: ['#5d6b35', '#66733a', '#56632f'], bushes: '#6d7440', hedgeShrubs: ['#56652f', '#4e5d2b', '#5f6d34', '#485526'], hedgeTree: '#45532a', hedgeFloor: 'rgba(84,90,48,0.55)', gardens: ['#8e8f4f', '#9c9156', '#7f8748'], lawn: 'rgba(112,128,70,0.85)',
   craterA: 'rgba(95,80,45,0.35)', craterB: 'rgba(60,50,28,0.35)',
   mapBg: '#8e865a', mapGround: '#a39a68', mapForest: 'rgba(70,90,45,0.75)', minimap: 'rgba(184,174,121,0.85)',
-}, ((window.ZFRONTS || []).find(f => f.id === MAP.front) || {}).palette, MAP.palette);
+}, ((window.ZFRONTS || []).find(f => f.id === MAP.front) || {}).palette, MAP.palette, ((CONDS.SEASONS || {})[window.ZSEASON] || {}).palette);
 const decor = { fields: [], craters: [], bushes: [], roads: [], hedges: [], gardens: [], trees: [], lawns: [] };
 const rpickC = arr => arr[Math.floor(Math.random() * arr.length)];
 (function genDecor() {
@@ -4207,6 +4208,7 @@ function drawGunLabel(o) {
 }
 
 function updateCamera(dt) {
+  if (window.__camTo) { cam.x = window.__camTo[0]; cam.y = window.__camTo[1]; cam.scale = window.__camTo[2]; return; }   // TEMP-HOOK
   if (state === 'dead' && dmap.open) {
     // whole battlefield; or swooping down onto the chosen point (centred in the space left of the
     // vehicle panel on the right)

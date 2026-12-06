@@ -109,12 +109,23 @@ function makeCountryside(d) {
     const c = typeof s === 'number' ? { x: h.x, y: h.y, a: s, l: h.len * 1.2 } : s, ex = Math.cos(c.a) * c.l / 2, ey = Math.sin(c.a) * c.l / 2, n = Math.hypot(ex, ey) || 1;
     return [1, -1].map(sg => ({ x: c.x + ex * sg, y: c.y + ey * sg, t: [ex / n * sg, ey / n * sg] }));
   };
+  // would heading out from (x, y) along (tx, ty) for len slant over a runway (shared rule: unclip)?
+  const runways = PADS.filter(p => p.kind === 'runway');
+  const slantsOut = (x, y, tx, ty, len) => runways.some(p => {
+    const c = Math.cos(p.a), sn = Math.sin(p.a);
+    if (Math.abs(tx * c + ty * sn) <= Math.cos(Math.PI / 2 - 0.44)) return false;   // straight across: fine
+    for (let d = 0; d <= len; d += 40) { const dx = x + tx * d - p.x, dy = y + ty * d - p.y; if (Math.abs(dx * c + dy * sn) < p.w / 2 && Math.abs(-dx * sn + dy * c) < p.h / 2) return true; }
+    return false;
+  });
   const meet = (h, ux, uy) => {
     let best = null, bd = -Infinity;
     h.streets.forEach((s, si) => {
       for (const e of streetEnds(h, s)) {
-        // the end pointing the right way, and (on a grid) lying on the right side
-        const ox = e.x - h.x, oy = e.y - h.y, d = e.t[0] * ux + e.t[1] * uy + 0.5 * (ox * ux + oy * uy) / (Math.hypot(ox, oy) || 1);
+        // the end pointing the right way, and (on a grid) lying on the right side; not one whose way out, bending
+        // toward where the road's going, would slant over a runway
+        const ox = e.x - h.x, oy = e.y - h.y, mx = e.t[0] + ux, my = e.t[1] + uy, ml = Math.hypot(mx, my) || 1;
+        const d = e.t[0] * ux + e.t[1] * uy + 0.5 * (ox * ux + oy * uy) / (Math.hypot(ox, oy) || 1)
+          - (runways.length && (slantsOut(e.x, e.y, e.t[0], e.t[1], 300) || slantsOut(e.x, e.y, mx / ml, my / ml, 900)) ? 3 : 0);
         if (d > bd) { bd = d; best = Object.assign({ si }, e); }
       }
     });
@@ -220,7 +231,7 @@ function makeCountryside(d) {
   // no country lane or village street runs into the river (except over a bridge)
   if (WATER.river) out.roads = out.roads.filter((r, i) => i < mainRoads || !wet(r));
   out.seed = seed;
-  out.roads = unclip(out.roads, { BUILDINGS, WATER, bezAt });
+  out.roads = unclip(out.roads, { BUILDINGS, WATER, bezAt, PADS });
   // no scrub on the roads (it was put down before them): drop any bush within its own size of one
   {
     const CELL = 200, g = new Map();
@@ -237,7 +248,9 @@ function makeCountryside(d) {
 // A road that runs through a building gets its bends moved (a locked bend, the one that takes it out of a village
 // or onto a bridge, only stretches) until it misses them all, or as near as it can get without going into the
 // river. A lane that still hits a house is dropped (unless it's a farm's only way out); a main road keeps its best.
-function unclip(roads, { BUILDINGS, WATER, bezAt }) {
+// Runways count too: a road may cross one only straight across (within ~25 degrees of square), never slant over or
+// along it, so it either goes round or straight through.
+function unclip(roads, { BUILDINGS, WATER, bezAt, PADS = [] }) {
   let seed = 4099;
   const rnd = (a, b) => { seed = (seed * 16807) % 2147483647; return a + (seed / 2147483647) * (b - a); };
   const HW = 32, CELL = 256, grid = new Map();   // (a road's half-width, and a little)
@@ -251,18 +264,34 @@ function unclip(roads, { BUILDINGS, WATER, bezAt }) {
     const dx = x - b.x, dy = y - b.y, c = Math.cos(b.a), s = Math.sin(b.a);
     return Math.abs(dx * c + dy * s) < b.w / 2 + HW && Math.abs(-dx * s + dy * c) < b.h / 2 + HW;
   });
+  const runways = PADS.filter(p => p.kind === 'runway').map(p => Object.assign({ c: Math.cos(p.a), s: Math.sin(p.a) }, p));
+  const SQUARE = Math.cos(Math.PI / 2 - 0.44);   // |cos| between road and runway below this: straight across
+  // on a runway at (x, y), heading (tx, ty), and not straight across it
+  const slant = (x, y, tx, ty) => runways.some(p => {
+    const dx = x - p.x, dy = y - p.y;
+    if (Math.abs(dx * p.c + dy * p.s) > p.w / 2 + HW || Math.abs(-dx * p.s + dy * p.c) > p.h / 2 + HW) return false;
+    return Math.abs(tx * p.c + ty * p.s) > SQUARE;
+  });
   const score = r => {
     const n = Math.max(8, Math.ceil(Math.hypot(r[6] - r[0], r[7] - r[1]) / 25));
-    let hits = 0, wet = 0;
-    for (let k = 0; k <= n; k++) { const [x, y] = bezAt(r, k / n); if (inHouse(x, y)) hits++; if (WATER.hit(x, y, 20)) wet++; }
+    let hits = 0, wet = 0, prev = bezAt(r, 0);
+    for (let k = 0; k <= n; k++) {
+      const [x, y] = bezAt(r, k / n), nx = bezAt(r, Math.min(1, (k + 1) / n)), tx = nx[0] - prev[0], ty = nx[1] - prev[1], tl = Math.hypot(tx, ty) || 1;
+      if (inHouse(x, y)) hits++;
+      if (runways.length && slant(x, y, tx / tl, ty / tl)) hits++;
+      if (WATER.hit(x, y, 20)) wet++;
+      prev = [x, y];
+    }
     return hits + wet * 1000;
   };
   const out = [];
   for (const r of roads) {
     if (r.fixed) { out.push(r); continue; }
     let best = r, bs = score(r);
-    for (let t = 0; t < 24 && bs > 0; t++) {
-      const v = r.slice(), lock = r.lock || [false, false], spread = 250 + t * 30;
+    // (then, if it's still stuck, with the way out of a village or onto a bridge free to turn too: what an end that
+    // leaves along a street toward a runway needs)
+    for (let t = 0; t < 72 && bs > 0; t++) {
+      const free = t >= 24, v = r.slice(), lock = free ? [false, false] : r.lock || [false, false], spread = 250 + (t % 24) * 30;
       for (const [ci, ei, li] of [[2, 0, 0], [4, 6, 1]]) {
         if (lock[li]) { const k = rnd(0.6, 1.8); v[ci] = r[ei] + (r[ci] - r[ei]) * k; v[ci + 1] = r[ei + 1] + (r[ci + 1] - r[ei + 1]) * k; }
         else { v[ci] = r[ci] + rnd(-spread, spread); v[ci + 1] = r[ci + 1] + rnd(-spread, spread); }

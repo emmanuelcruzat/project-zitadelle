@@ -20,7 +20,13 @@
      lightning (weather) { every: [min, max] seconds between strikes, flash: brightness 0..1 }: the sky lights up
               (and pulls the veil back for a moment), then thunder rolls in. Drawn by each player's own client.
 
-   A front (shared/fronts.js) or a map can set conditions: { time: { id: weight }, weather: { id: weight } } to
+   SEASONS: the colours of the land. One is picked each time a map is loaded (when the server starts, and at each
+   change of map), not each battle: the page bakes its colours into the scenery when it loads.
+     name     its name; weight how often it comes up; palette: colours laid over the front's and the map's own
+     (see PALETTE in client.js for the keys)
+
+   A front (shared/fronts.js) or a map can set conditions: { time: { id: weight }, weather: { id: weight },
+   season: { id: weight } } to
    change the odds; any id it leaves out keeps its default weight, and 0 rules one out (snow is 0 everywhere unless
    a map in winter turns it on). The test range is always clear day. */
 (function (root) {
@@ -46,6 +52,19 @@ const WEATHER = {
               precip: { kind: 'snow', n: 180, speed: 70, angle: 0.3, size: 1.8, color: 'rgba(250,252,255,0.85)' } },
 };
 
+const SEASONS = {
+  summer: { name: 'Summer', weight: 3 },
+  // autumn: stubble, ploughed earth and the odd late crop; woods and hedges turning gold, rust and brown
+  autumn: { name: 'Autumn', weight: 1, palette: {
+    ground: '#9d9558', fields: ['#b9a35d', '#9a8a4b', '#c29a55', '#86724a', '#a3743f'], fieldRows: 'rgba(70,45,20,0.12)',
+    road: '#857250', forestFloor: 'rgba(98,72,36,0.8)', forestTrees: ['#8c5a2a', '#a3692b', '#6f4a23', '#b07c31', '#5f5a2d', '#7c4023'],
+    trees: ['#a46c2d', '#b88530', '#8a4b27', '#6d6a32'], bushes: '#8a6b35', hedgeShrubs: ['#7f6a31', '#91602d', '#6c6331', '#9c7535'],
+    hedgeTree: '#70502a', hedgeFloor: 'rgba(112,88,46,0.55)', gardens: ['#8f7f46', '#9b7a45', '#7f7441'], lawn: 'rgba(140,128,72,0.85)',
+    craterA: 'rgba(90,70,40,0.4)', craterB: 'rgba(55,42,25,0.4)',
+    mapBg: '#7e7043', mapGround: '#988b56', mapForest: 'rgba(122,82,40,0.8)', minimap: 'rgba(157,149,88,0.85)',
+  } },
+};
+
 // weighted pick from a table, with overrides { id: weight }; rnd: () => 0..1
 function pickFrom(table, over, rnd) {
   const ids = Object.keys(table), w = ids.map(id => Math.max(0, (over && over[id] !== undefined ? over[id] : table[id].weight) || 0));
@@ -57,6 +76,8 @@ function pickFrom(table, over, rnd) {
 function pickConditions(over = {}, rnd = Math.random) {
   return { t: pickFrom(TIMES, over.time, rnd), w: pickFrom(WEATHER, over.weather, rnd) };
 }
+// a map's season (over: the front's / map's season odds)
+const pickSeason = (over, rnd = Math.random) => pickFrom(SEASONS, over, rnd);
 // how far vehicles can see under these conditions, as a multiplier
 const sightOf = c => ((TIMES[c && c.t] || TIMES.day).sight) * ((WEATHER[c && c.w] || WEATHER.clear).sight);
 
@@ -69,7 +90,7 @@ const darkOf = c => !!((TIMES[c && c.t] || TIMES.day).veil || (WEATHER[c && c.w]
 // day (bots spot it at their full sight distance; players see its lamps glowing through the dark).
 const HEADLIGHTS = { enabled: false, range: 430, spread: 0.36, color: '255,236,196' };
 
-const api = { TIMES, WEATHER, HEADLIGHTS, pickConditions, sightOf, darkOf };
+const api = { TIMES, WEATHER, SEASONS, HEADLIGHTS, pickConditions, pickSeason, sightOf, darkOf };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.ZCOND = api;
 })(typeof self !== 'undefined' ? self : this);

@@ -59,7 +59,7 @@ const BRIDGE_HW = 65;   // a bridge deck's half width: two lanes, room for the b
 // the rear camps' structures, [length, width] (the camps below, and a site's kit)
 const CAMP_KIT = { command: [124, 78], tent: [84, 56], crates: [78, 52], drums: [92, 42], sandbags: [190, 18] };
 const SITES = {
-  airfield: { runway: [2400, 160], apron: [960, 320], taxi: 160, hangars: 2, hangar: [200, 140], hut: [95, 64], radar: [110, 84], gap: 70,
+  airfield: { runway: [2400, 120], apron: [960, 320], taxi: 160, hangars: 2, hangar: [200, 140], hut: [95, 64], radar: [110, 84], gap: 70,
     // camp structures: [kind, u, v, turned], u along the runway, v across it ("back": that far behind the road behind the hangars)
     kit: [['tent', -320, 'back'], ['crates', -180, 'back'], ['command', 0, 'back'], ['tent', 180, 'back'], ['drums', 320, 'back'],
       ['sandbags', -1, 'apron', true], ['sandbags', 1, 'apron', true]],   // (beside the apron: u -1 / 1, just past the grid)
@@ -68,6 +68,8 @@ const SITES = {
     // (inside the capture circle, west of the second runway)
     far: [['drums', -390, 50], ['hangar', -215, 90, [170, 120]], ['hut', -25, 60, [80, 56]]],
     farApron: 100,   // in front of them, the runway widened by this much (a small apron of its own)
+    farStreet: [-490, 260],   // a street on that side, [u, length] out from the runway's edge: roads from beyond it come in
+                            // down it and straight across the runway to the apron
     // a second runway: crossing the first at u = at, ang off it; shift moves the apron, its buildings, grid and kit
     // along the runway (to make room for it)
     cross: { len: 1900, at: 500, ang: 0.87 }, shift: -300 },
@@ -442,6 +444,7 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
         const u0 = Math.min(...us.map(q => q[0])) - 40, u1 = Math.max(...us.map(q => q[1])) + 40;
         PADS.push(Object.assign(at((u0 + u1) / 2, -(S.runway[1] / 2 + S.farApron / 2 - 10)), { w: u1 - u0, h: S.farApron + 20, a, kind: 'apron' }));
       }
+      if (S.farStreet) { const [fu, fl] = S.farStreet; h.streets.push(Object.assign(at(fu, -(S.runway[1] / 2 + fl / 2)), { a: a + Math.PI / 2, l: fl })); }
       for (const [kind, u, back, size] of far) {
         const [w, hh] = size || CAMP_KIT[kind], camp = !!CAMP_KIT[kind];
         const b = Object.assign(at(u, -(S.runway[1] / 2 + S.gap + back)), { w, h: hh, a, kind, s: rnd(0, 1) });
