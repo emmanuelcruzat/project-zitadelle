@@ -59,20 +59,21 @@ const BRIDGE_HW = 65;   // a bridge deck's half width: two lanes, room for the b
 // the rear camps' structures, [length, width] (the camps below, and a site's kit)
 const CAMP_KIT = { command: [124, 78], tent: [84, 56], crates: [78, 52], drums: [92, 42], sandbags: [190, 18] };
 const SITES = {
-  airfield: { runway: [2400, 120], apron: [960, 320], taxi: 160, hangars: 2, hangar: [200, 140], hut: [95, 64], radar: [110, 84], gap: 70,
+  airfield: { runway: [2700, 160], apron: [960, 320], taxi: 160, hangars: 2, hangar: [200, 140], hut: [95, 64], radar: [110, 84], gap: 70,
     // camp structures: [kind, u, v, turned], u along the runway, v across it ("back": that far behind the road behind the hangars)
     kit: [['tent', -320, 'back'], ['crates', -180, 'back'], ['command', 0, 'back'], ['tent', 180, 'back'], ['drums', 320, 'back'],
       ['sandbags', -1, 'apron', true], ['sandbags', 1, 'apron', true]],   // (beside the apron: u -1 / 1, just past the grid)
     // across the runway from the apron: [kind, u, how far back from the runway's edge, [length, width]]: fuel drums, a
     // small hangar facing the runway, and a hut
     // (inside the capture circle, west of the second runway)
-    far: [['drums', -390, 50], ['hangar', -215, 90, [170, 120]], ['hut', -25, 60, [80, 56]]],
-    farApron: 100,   // in front of them, the runway widened by this much (a small apron of its own)
-    farStreet: [-490, 260],   // a street on that side, [u, length] out from the runway's edge: roads from beyond it come in
-                            // down it and straight across the runway to the apron
+    far: [['drums', -390, 0], ['hangar', -215, 0, [170, 120]], ['hut', -25, 0, [80, 56]]],
+    west: { north: 900 },
+    stub: 220,   // the road behind the hangars carried on this far past the cross streets at each end   // the street past the apron's west end carried on north across the runway, this far beyond it
+    farApron: 100,
+    farGap: 40,   // the strip of grass between that apron and the buildings' fronts   // in front of them, the runway widened by this much (a small apron of its own)
     // a second runway: crossing the first at u = at, ang off it; shift moves the apron, its buildings, grid and kit
     // along the runway (to make room for it)
-    cross: { len: 1900, at: 500, ang: 0.87 }, shift: -300 },
+    cross: { len: 2150, at: 500, ang: 0.87, off: -300 }, shift: -300 },
 };
 
 // distance from p to segment ab
@@ -406,7 +407,9 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     const h = { x: p.x, y: p.y, a, len: S.runway[0], name: p.name, big: true, site: o.kind, streets: [], b0: BUILDINGS.length };
     if (o.kind === 'airfield') {
       PADS.push(Object.assign(at(0, 0), { w: S.runway[0], h: S.runway[1], a, kind: 'runway' }));
-      if (S.cross) PADS.push(Object.assign(at(S.cross.at, 0), { w: S.cross.len, h: S.runway[1], a: a + S.cross.ang, kind: 'runway' }));
+      // (slid along its own line by off, so it reaches further one way than the other)
+      if (S.cross) { const o = S.cross.off || 0, q = at(S.cross.at, 0), ca2 = Math.cos(a + S.cross.ang), sa2 = Math.sin(a + S.cross.ang);
+        PADS.push({ x: q.x + ca2 * o, y: q.y + sa2 * o, w: S.cross.len, h: S.runway[1], a: a + S.cross.ang, kind: 'runway' }); }
       const av = S.runway[1] / 2 + S.gap + S.apron[1] / 2;                    // the apron, beside the runway's middle
       PADS.push(Object.assign(atA(0, av), { w: S.apron[0], h: S.apron[1], a, kind: 'apron' }));
       const bv = av + S.apron[1] / 2 + S.hangar[1] / 2 + 12;                  // the hangars behind it, doors to the apron
@@ -419,13 +422,30 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
       // the taxiway: from the runway's edge to the apron, overlapping both a little
       if (S.taxi) PADS.push(Object.assign(atA(0, (S.runway[1] / 2 + av - S.apron[1] / 2) / 2), { w: S.taxi, h: S.gap + 20, a, kind: 'taxi' }));
       // the road grid (streets as segments: { x, y, a, l }): behind the hangars, and a road past each end of the apron
+      // (the west one, given S.west, carried on north across the runway)
       const U = S.apron[0] / 2 + S.gap + Math.max(S.hut[0], S.radar ? S.radar[0] : 0) + 60, vb = bv + S.hangar[1] / 2 + 60;
       const v0 = S.runway[1] / 2 + 40, v1 = vb + 300;
-      h.streets.push(Object.assign(atA(0, vb), { a, l: 2 * U }));
+      // (a line from (u0, v0) to (u1, v1) that stays out of the river, sampled every 40)
+      const dryLine = (u0, v0, u1, v1) => { const k = Math.ceil(Math.hypot(u1 - u0, v1 - v0) / 40); for (let i = 0; i <= k; i++) { const q = atA(u0 + (u1 - u0) * i / k, v0 + (v1 - v0) * i / k); if (!dry(q.x, q.y, 60)) return false; } return true; };
+      // (carried on past the cross streets at each end, as far as the river allows, so roads from either side come in
+      // along it to a free end)
+      let sw = S.stub || 0, se = S.stub || 0;
+      while (sw > 0 && !dryLine(-U - sw, vb, -U, vb)) sw -= 20;
+      while (se > 0 && !dryLine(U, vb, U + se, vb)) se -= 20;
+      h.streets.push(Object.assign(atA((se - sw) / 2, vb), { a, l: 2 * U + sw + se }));
+      h.heart = atA(0, vb);   // the heart of the grid: the middle of the road behind the hangars
+      // the west street carried on north, straight across the runway and this far beyond it (short of the river)
+      let north = 0;
+      if (S.west) {
+        north = S.runway[1] / 2 + S.west.north;
+        while (north > S.runway[1] && !dryLine(-U, -S.runway[1] / 2, -U, -north)) north -= 40;
+        if (north <= S.runway[1]) north = 0;
+      }
       for (const sg of [-1, 1]) {
         let e = v1;   // (stopping short of the river if it would run into it)
         while (e > vb + 60 && [0, 0.25, 0.5, 0.75, 1].some(t => { const q = atA(sg * U, v0 + (e - v0) * t); return !dry(q.x, q.y, 40); })) e -= 40;
-        h.streets.push(Object.assign(atA(sg * U, (v0 + e) / 2), { a: a + Math.PI / 2, l: e - v0 }));
+        const s0 = sg < 0 && north ? -north : v0;
+        h.streets.push(Object.assign(atA(sg * U, (s0 + e) / 2), { a: a + Math.PI / 2, l: e - s0 }));
       }
       // camp structures, in the colours of the rear that goes with this objective (if there is one)
       const ri = REARS.findIndex(r => r.goal >= 0 && CAP_POINTS[r.goal] === p);
@@ -444,10 +464,11 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
         const u0 = Math.min(...us.map(q => q[0])) - 40, u1 = Math.max(...us.map(q => q[1])) + 40;
         PADS.push(Object.assign(at((u0 + u1) / 2, -(S.runway[1] / 2 + S.farApron / 2 - 10)), { w: u1 - u0, h: S.farApron + 20, a, kind: 'apron' }));
       }
-      if (S.farStreet) { const [fu, fl] = S.farStreet; h.streets.push(Object.assign(at(fu, -(S.runway[1] / 2 + fl / 2)), { a: a + Math.PI / 2, l: fl })); }
       for (const [kind, u, back, size] of far) {
         const [w, hh] = size || CAMP_KIT[kind], camp = !!CAMP_KIT[kind];
-        const b = Object.assign(at(u, -(S.runway[1] / 2 + S.gap + back)), { w, h: hh, a, kind, s: rnd(0, 1) });
+        // (their fronts set back from the far apron's edge by farGap, as the hangars are from the apron, and back further)
+        const edge = S.runway[1] / 2 + (S.farApron || 0) + (S.farGap || 0);
+        const b = Object.assign(at(u, -(edge + hh / 2 + back)), { w, h: hh, a, kind, s: rnd(0, 1) });
         add(camp ? Object.assign(b, { camp: true, rear: ri }) : b);
       }
     }
@@ -603,6 +624,11 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     const dx = x - p.x, dy = y - p.y, c = Math.cos(p.a), s = Math.sin(p.a);
     return Math.abs(dx * c + dy * s) < p.w / 2 + m && Math.abs(-dx * s + dy * c) < p.h / 2 + m;
   });
+  // or within m of one of a site's grid streets (segments { x, y, a, l })
+  const onSiteStreet = (x, y, m) => HAMLETS.some(h => h.site && h.streets.some(st => {
+    const dx = x - st.x, dy = y - st.y, c = Math.cos(st.a), s = Math.sin(st.a);
+    return Math.abs(dx * c + dy * s) < st.l / 2 + m && Math.abs(-dx * s + dy * c) < m;
+  }));
   // ---------- camps: the rear areas' tents and stores ----------
   // Round the edge of each rear area, clear of the middle (where vehicles come in) and of the roads leading out of
   // it: real structures, solid to vehicles and shells like any building. kind: tent / command (a bigger tent with
@@ -631,7 +657,7 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
         if (outs.some(o => Math.abs(Math.atan2(Math.sin(a - o), Math.cos(a - o))) < 0.42)) return;   // on the road out
         const [w, h] = KIT[kind], b = { x: r.x + Math.cos(a) * d, y: r.y + Math.sin(a) * d, w, h, a: a + Math.PI / 2 + crnd(-0.15, 0.15), kind, s: crnd(0, 1), camp: true, rear: ri };
         b.br = Math.hypot(w, h) / 2;
-        if (b.x < 120 || b.y < 120 || b.x > WORLD - 120 || b.y > WORLD - 120 || !dry(b.x, b.y, b.br) || inCity(b.x, b.y, 0) || onPad(b.x, b.y, b.br + 30)) return;
+        if (b.x < 120 || b.y < 120 || b.x > WORLD - 120 || b.y > WORLD - 120 || !dry(b.x, b.y, b.br) || inCity(b.x, b.y, 0) || onPad(b.x, b.y, b.br + 30) || onSiteStreet(b.x, b.y, b.br + 40)) return;
         add(b);
       });
     });

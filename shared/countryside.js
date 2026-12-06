@@ -98,7 +98,8 @@ function makeCountryside(d) {
     }
     return best;
   };
-  // How a road meets a village: at the end of whichever of its streets points the right way, carrying on out along
+  // How a road meets a village: at the end of whichever of its streets points the right way (and, as a rule, one
+  // that runs through the heart of the place), carrying on out along
   // it before bending off, so the street takes it through the houses and it never cuts across them. (A village
   // with no streets is met in the middle; an airfield's streets are its road grid.)
   const villageAt = (x, y) => HAMLETS.find(h => Math.abs(h.x - x) < 1 && Math.abs(h.y - y) < 1);
@@ -117,6 +118,20 @@ function makeCountryside(d) {
     for (let d = 0; d <= len; d += 40) { const dx = x + tx * d - p.x, dy = y + ty * d - p.y; if (Math.abs(dx * c + dy * sn) < p.w / 2 && Math.abs(-dx * sn + dy * c) < p.h / 2) return true; }
     return false;
   });
+  // is (x, y) within m of street s of village h?
+  const onSeg = (x, y, h, s, m) => {
+    const [p0, p1] = streetEnds(h, s), sx = p1.x - p0.x, sy = p1.y - p0.y, t = Math.max(0, Math.min(1, ((x - p0.x) * sx + (y - p0.y) * sy) / (sx * sx + sy * sy || 1)));
+    return Math.hypot(p0.x + sx * t - x, p0.y + sy * t - y) < m;
+  };
+  // does road r slant over a runway anywhere (the rule: only ever straight across)?
+  const slantsOver = r => {
+    for (let k = 0; k < 40; k++) {
+      const [x, y] = bezAt(r, k / 40), [x2, y2] = bezAt(r, (k + 1) / 40), tl = Math.hypot(x2 - x, y2 - y) || 1;
+      if (runways.some(p => { const c = Math.cos(p.a), sn = Math.sin(p.a), dx = x - p.x, dy = y - p.y;
+        return Math.abs(dx * c + dy * sn) < p.w / 2 + 30 && Math.abs(-dx * sn + dy * c) < p.h / 2 + 30 && Math.abs(((x2 - x) * c + (y2 - y) * sn) / tl) > Math.cos(Math.PI / 2 - 0.44); })) return true;
+    }
+    return false;
+  };
   const meet = (h, ux, uy) => {
     let best = null, bd = -Infinity;
     h.streets.forEach((s, si) => {
@@ -124,7 +139,16 @@ function makeCountryside(d) {
         // the end pointing the right way, and (on a grid) lying on the right side; not one whose way out, bending
         // toward where the road's going, would slant over a runway
         const ox = e.x - h.x, oy = e.y - h.y, mx = e.t[0] + ux, my = e.t[1] + uy, ml = Math.hypot(mx, my) || 1;
-        const d = e.t[0] * ux + e.t[1] * uy + 0.5 * (ox * ux + oy * uy) / (Math.hypot(ox, oy) || 1)
+        // and, as a rule, a street that runs through the heart of the place (a village's middle); on a site's grid,
+        // where every street leads to the heart, a free end (not one where the street meets another) instead
+        let pull = 0;
+        if (h.site) pull = h.streets.some((o, oi) => oi !== si && onSeg(e.x, e.y, h, o, 30)) ? -1 : 0.6;
+        else {
+          const H = h.heart || h, [p0, p1] = streetEnds(h, s), sx = p1.x - p0.x, sy = p1.y - p0.y;
+          const st = Math.max(0, Math.min(1, ((H.x - p0.x) * sx + (H.y - p0.y) * sy) / (sx * sx + sy * sy || 1)));
+          pull = -Math.min(1, Math.hypot(p0.x + sx * st - H.x, p0.y + sy * st - H.y) / 400);
+        }
+        const d = e.t[0] * ux + e.t[1] * uy + 0.5 * (ox * ux + oy * uy) / (Math.hypot(ox, oy) || 1) + pull
           - (runways.length && (slantsOut(e.x, e.y, e.t[0], e.t[1], 300) || slantsOut(e.x, e.y, mx / ml, my / ml, 900)) ? 3 : 0);
         if (d > bd) { bd = d; best = Object.assign({ si }, e); }
       }
@@ -136,8 +160,13 @@ function makeCountryside(d) {
   const makeRoad = (a, b, j, ta, tb, paved) => {
     let A = { x: a.x, y: a.y }, B = { x: b.x, y: b.y };
     const ha = villageAt(a.x, a.y), hb = villageAt(b.x, b.y), dx0 = b.x - a.x, dy0 = b.y - a.y, L0 = Math.hypot(dx0, dy0) || 1;
-    if (ha && ha.streets.length) { const m = meet(ha, dx0 / L0, dy0 / L0); A = m; ta = m.t; if (paved) paveStreet.add(HAMLETS.indexOf(ha) + ',' + m.si); }
-    if (hb && hb.streets.length) { const m = meet(hb, -dx0 / L0, -dy0 / L0); B = m; tb = m.t; if (paved) paveStreet.add(HAMLETS.indexOf(hb) + ',' + m.si); }
+    // (each end picked aiming at where the other one actually joins, not just at the middle of its village)
+    const toward = (p, q) => { const l = Math.hypot(q.x - p.x, q.y - p.y) || 1; return [(q.x - p.x) / l, (q.y - p.y) / l]; };
+    let mb = hb && hb.streets.length ? meet(hb, -dx0 / L0, -dy0 / L0) : null;
+    const ma = ha && ha.streets.length ? meet(ha, ...toward(a, mb || b)) : null;
+    if (mb) mb = meet(hb, ...toward(b, ma || a));
+    if (ma) { A = ma; ta = ma.t; if (paved) paveStreet.add(HAMLETS.indexOf(ha) + ',' + ma.si); }
+    if (mb) { B = mb; tb = mb.t; if (paved) paveStreet.add(HAMLETS.indexOf(hb) + ',' + mb.si); }
     const dx = B.x - A.x, dy = B.y - A.y, L = Math.hypot(dx, dy) || 1, R = L * 0.35;
     const c1 = ta ? [A.x + ta[0] * R - ta[1] * j[0] * 0.3, A.y + ta[1] * R + ta[0] * j[0] * 0.3] : [A.x + dx * 0.33 + j[0], A.y + dy * 0.33 + j[1]];
     const c2 = tb ? [B.x + tb[0] * R - tb[1] * j[2] * 0.3, B.y + tb[1] * R + tb[0] * j[2] * 0.3] : [A.x + dx * 0.66 + j[2], A.y + dy * 0.66 + j[3]];
@@ -145,24 +174,35 @@ function makeCountryside(d) {
     r.lock = [!!ta, !!tb];   // a bend that sets the way out of a village or onto a bridge only stretches, never turns
     return r;
   };
-  for (const nodes of chains) for (let i = 0; i < nodes.length - 1; i++) {
-    const a = nodes[i], b = nodes[i + 1], dx = b.x - a.x, dy = b.y - a.y;
-    const j = [rnd(-200, 200), rnd(-200, 200), rnd(-200, 200), rnd(-200, 200)];
-    const br = bridgeOn(a, b);
-    if (!br) { out.roads.push(makeRoad(a, b, j, null, null, true)); continue; }
-    // over a bridge: up to the near end of its deck, straight across, and on from the far end, meeting the deck
-    // square so the road runs onto it
+  // a bridge's two ends, the near one (e1) first for a road heading (dx, dy), and the way across it (ux, uy)
+  const deckEnds = (br, dx, dy) => {
     const tx = Math.cos(br.a), ty = Math.sin(br.a), sk = br.sk || 0, half = rv.hw + 35;
     let ux = -ty + tx * sk, uy = tx + ty * sk;                             // across the deck (skewed with it)
     if (ux * dx + uy * dy < 0) { ux = -ux; uy = -uy; }                     // pointing from a to b
-    const e1 = [br.x - ux * half, br.y - uy * half], e2 = [br.x + ux * half, br.y + uy * half], ul = Math.hypot(ux, uy);
-    out.roads.push(makeRoad(a, { x: e1[0], y: e1[1] }, [j[0], j[1], 0, 0], null, [-ux / ul, -uy / ul], true));
+    return { e1: [br.x - ux * half, br.y - uy * half], e2: [br.x + ux * half, br.y + uy * half], ux, uy, ul: Math.hypot(ux, uy) };
+  };
+  // a line's road is paved from its point numbered pavedFrom in (X3, by default) to its objective; out past that,
+  // to the line's far points and its rear, it's a dirt road
+  const pavedFrom = MAP.pavedFrom != null ? MAP.pavedFrom : 3;
+  const dirtTo = p => p && p.line != null && p.k != null && NPT - p.k >= pavedFrom;
+  for (const nodes of chains) for (let i = 0; i < nodes.length - 1; i++) {
+    const a = nodes[i], b = nodes[i + 1], dx = b.x - a.x, dy = b.y - a.y;
+    const j = [rnd(-200, 200), rnd(-200, 200), rnd(-200, 200), rnd(-200, 200)];
+    // (and a road to an assembly area is a dirt road too)
+    const br = bridgeOn(a, b), n0 = out.roads.length;
+    const pv = !REARS.includes(a) && !REARS.includes(b) && (!dirtTo(b) || (a.line != null && a.k != null && !dirtTo(a)));
+    const mark = () => { for (let k = n0; k < out.roads.length; k++) { out.roads[k].paved = pv; out.roads[k].keep = true; } };
+    if (!br) { out.roads.push(makeRoad(a, b, j, null, null, pv)); mark(); continue; }
+    // over a bridge: up to the near end of its deck, straight across, and on from the far end, meeting the deck
+    // square so the road runs onto it
+    const { e1, e2, ux, uy, ul } = deckEnds(br, dx, dy);
+    out.roads.push(makeRoad(a, { x: e1[0], y: e1[1] }, [j[0], j[1], 0, 0], null, [-ux / ul, -uy / ul], pv));
     const deck = [e1[0], e1[1], e1[0] + (e2[0] - e1[0]) / 3, e1[1] + (e2[1] - e1[1]) / 3, e1[0] + (e2[0] - e1[0]) * 2 / 3, e1[1] + (e2[1] - e1[1]) * 2 / 3, e2[0], e2[1]];
     deck.fixed = true; out.roads.push(deck);
-    out.roads.push(makeRoad({ x: e2[0], y: e2[1] }, b, [0, 0, j[2], j[3]], [ux / ul, uy / ul], null, true));
+    out.roads.push(makeRoad({ x: e2[0], y: e2[1] }, b, [0, 0, j[2], j[3]], [ux / ul, uy / ul], null, pv));
+    mark();
   }
-  const mainRoads = out.roads.length;   // the main roads are paved (and get bridges where they cross the river)
-  for (const r of out.roads) r.paved = true;
+  const mainRoads = out.roads.length;   // the main roads (bridged where they cross the river; paved but for lines' far ends)
   const bezAt = (r, t) => { const u = 1 - t; return [u * u * u * r[0] + 3 * u * u * t * r[2] + 3 * u * t * t * r[4] + t * t * t * r[6], u * u * u * r[1] + 3 * u * u * t * r[3] + 3 * u * t * t * r[5] + t * t * t * r[7]]; };
   // a track that would run alongside a road already there (most of its length within 260 of it) is left out
   const alongside = r => {
@@ -181,7 +221,8 @@ function makeCountryside(d) {
     h.streets.forEach((s, si) => {
       const [p, q] = streetEnds(h, s), ex = q.x - p.x, ey = q.y - p.y;
       const st = [p.x, p.y, p.x + ex / 3, p.y + ey / 3, p.x + ex * 2 / 3, p.y + ey * 2 / 3, q.x, q.y];
-      st.fixed = true; st.paved = paveStreet.has(HAMLETS.indexOf(h) + ',' + si);
+      // (a site's grid is all paved once a main road comes into it, so the main roads meet on paved road)
+      st.fixed = true; st.paved = paveStreet.has(HAMLETS.indexOf(h) + ',' + si) || (!!h.site && h.streets.some((_, j) => paveStreet.has(HAMLETS.indexOf(h) + ',' + j)));
       out.roads.push(st);
     });
     if (MAP.lanes) continue;   // (the map's own lane network, below)
@@ -208,7 +249,7 @@ function makeCountryside(d) {
         if (done.has(key)) continue;
         done.add(key);
         const r = lane(h, nb);
-        if (!alongside(r) && !wet(r)) { out.roads.push(r); join(h, nb); }
+        if (!alongside(r) && !wet(r) && !slantsOver(r)) { out.roads.push(r); join(h, nb); }
       }
     }
     // then every farm still cut off from the main roads gets a track to the nearest village that isn't (dry ones
@@ -222,10 +263,68 @@ function makeCountryside(d) {
         const d = Math.hypot(o.x - h.x, o.y - h.y);
         if (best && d >= best.d) continue;
         const r = lane(h, o, 150);
-        if (!wet(r)) best = { h, o, d, r };
+        if (!wet(r) && !slantsOver(r)) best = { h, o, d, r };
       }
       if (!best) break;
       best.r.keep = true; out.roads.push(best.r); join(best.h, best.o);   // (kept even if it can't miss every house)
+    }
+  }
+  // each assembly area joined to its side's nearest other one by a dirt road (if it's within reach and the way is
+  // dry: no ford over the river)
+  {
+    const reach = MAP.rearLinks != null ? MAP.rearLinks : WORLD * 0.45, done = new Set();
+    for (const r of REARS) {
+      const o = REARS.filter(q => q !== r && q.team === r.team).sort((p, q) => Math.hypot(p.x - r.x, p.y - r.y) - Math.hypot(q.x - r.x, q.y - r.y))[0];
+      if (!o || Math.hypot(o.x - r.x, o.y - r.y) > reach) continue;
+      const key = [REARS.indexOf(r), REARS.indexOf(o)].sort((p, q) => p - q).join(',');
+      if (done.has(key)) continue;
+      done.add(key);
+      const w = 250, j = [rnd(-w, w), rnd(-w, w), rnd(-w, w), rnd(-w, w)], t = makeRoad(r, o, j);
+      if (!wet(t)) { t.keep = true; out.roads.push(t); continue; }
+      // over the river by whichever bridge makes the shorter way (onto its deck square, as the main roads do)
+      let best = null;
+      for (const br of rv ? rv.bridges : []) {
+        const { e1, e2, ux, uy, ul } = deckEnds(br, o.x - r.x, o.y - r.y);
+        if (Math.hypot(e1[0] - r.x, e1[1] - r.y) > Math.hypot(e2[0] - r.x, e2[1] - r.y)) continue;   // (it'd double back)
+        const t1 = makeRoad(r, { x: e1[0], y: e1[1] }, [j[0], j[1], 0, 0], null, [-ux / ul, -uy / ul]);
+        const t2 = makeRoad({ x: e2[0], y: e2[1] }, o, [0, 0, j[2], j[3]], [ux / ul, uy / ul], null);
+        if (wet(t1) || wet(t2)) continue;
+        const len = Math.hypot(e1[0] - r.x, e1[1] - r.y) + Math.hypot(o.x - e2[0], o.y - e2[1]);
+        if (!best || len < best.len) best = { len, t1, t2 };
+      }
+      if (best && best.len < reach * 1.5) { best.t1.keep = best.t2.keep = true; out.roads.push(best.t1, best.t2); }
+    }
+  }
+  // side tracks: dirt tracks branching off the paved roads into the fields, some running on to meet another road,
+  // most just stopping at a field (their own seed, so the scenery above doesn't move)
+  {
+    let sd = 52711;
+    const srnd = (a, b) => { sd = (sd * 16807) % 2147483647; return a + (sd / 2147483647) * (b - a); };
+    const want = MAP.sideTracks != null ? MAP.sideTracks : Math.round(6 * area), CELL = 200, g = new Map();
+    const addPts = (r, id) => { for (let k = 0; k <= 60; k++) { const [x, y] = bezAt(r, k / 60), key = Math.floor(x / CELL) + ',' + Math.floor(y / CELL); if (!g.has(key)) g.set(key, []); g.get(key).push([x, y, id]); } };
+    out.roads.forEach(addPts);
+    // the road nearest (x, y) within m, other than the one it leaves from (or -1)
+    const roadNear = (x, y, m, not) => { for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const [px, py, id] of g.get((Math.floor(x / CELL) + i) + ',' + (Math.floor(y / CELL) + j)) || []) if (id !== not && (px - x) ** 2 + (py - y) ** 2 < m * m) return id; return -1; };
+    const paved = out.roads.map((r, i) => i).filter(i => out.roads[i].paved && !out.roads[i].fixed);
+    let made = 0;
+    for (let tries = 0; tries < want * 12 && made < want && paved.length; tries++) {
+      const from = paved[Math.floor(srnd(0, paved.length))], r = out.roads[from], t = srnd(0.15, 0.85);
+      const [px, py] = bezAt(r, t), [qx, qy] = bezAt(r, t + 0.01), tl = Math.hypot(qx - px, qy - py) || 1;
+      const side = srnd(0, 1) < 0.5 ? 1 : -1, nx = -(qy - py) / tl * side, ny = (qx - px) / tl * side, th = srnd(-0.6, 0.6);
+      const L = srnd(500, 1300), ex = px + (nx * Math.cos(th) + (qx - px) / tl * Math.sin(th)) * L, ey = py + (ny * Math.cos(th) + (qy - py) / tl * Math.sin(th)) * L;
+      if (ex < 150 || ey < 150 || ex > WORLD - 150 || ey > WORLD - 150) continue;
+      // leaving the road square, bending off toward its end
+      const tr = [px, py, px + nx * L * 0.35, py + ny * L * 0.35, ex + srnd(-120, 120) - (ex - px) * 0.3, ey + srnd(-120, 120) - (ey - py) * 0.3, ex, ey];
+      // clear of the town, the woods, the airfields, the river and the houses; not alongside or across another road
+      // (bar where it ends on one)
+      let bad = inTown(ex, ey, 200) || wet(tr) || alongside(tr), end = -1;
+      for (let k = 2; k <= 30 && !bad; k++) {
+        const [x, y] = bezAt(tr, k / 30);
+        if (WOODS.inside(x, y) || onPad(PADS, x, y, 60) || nearHouse(x, y, 50)) bad = true;
+        else { const o = roadNear(x, y, 90, from); if (o >= 0) { if (k >= 24) { end = o; break; } bad = true; } }
+      }
+      if (bad || (end < 0 && roadNear(ex, ey, 250, from) >= 0)) continue;   // (an end just short of a road looks lost)
+      out.roads.push(tr); addPts(tr, out.roads.length - 1); made++;
     }
   }
   // no country lane or village street runs into the river (except over a bridge)
@@ -284,10 +383,49 @@ function unclip(roads, { BUILDINGS, WATER, bezAt, PADS = [] }) {
     }
     return hits + wet * 1000;
   };
+  const blen = r => Math.hypot(r[2] - r[0], r[3] - r[1]) + Math.hypot(r[4] - r[2], r[5] - r[3]) + Math.hypot(r[6] - r[4], r[7] - r[5]);
+  // Round a runway's end: the road in two, through a point just past one end of a runway it slants over, crossing
+  // the runway's line there square-on; the shorter way that's clear (or null).
+  const roundEnd = r => {
+    const n = 40, hit = new Set();
+    for (let k = 0; k < n; k++) {
+      const [x, y] = bezAt(r, k / n), [x2, y2] = bezAt(r, (k + 1) / n), tl = Math.hypot(x2 - x, y2 - y) || 1;
+      for (const p of runways) if (Math.abs((x2 - x) / tl * p.c + (y2 - y) / tl * p.s) > SQUARE && Math.abs(-(x - p.x) * p.s + (y - p.y) * p.c) < p.h / 2 + HW && Math.abs((x - p.x) * p.c + (y - p.y) * p.s) < p.w / 2 + HW) hit.add(p);
+    }
+    const dx = r[6] - r[0], dy = r[7] - r[1];
+    const unit = (x, y) => { const l = Math.hypot(x, y) || 1; return [x / l, y / l]; };
+    const t0 = unit(r[2] - r[0], r[3] - r[1]), t1 = unit(r[6] - r[4], r[7] - r[5]);
+    let best = null;
+    const lk = r.lock || [false, false];
+    for (const p of hit) for (const e of [-1, 1]) {
+      const d = p.w / 2 + HW + 140, wx = p.x + p.c * d * e, wy = p.y + p.s * d * e;
+      let T = [-p.s, p.c]; if (T[0] * dx + T[1] * dy < 0) T = [p.s, -p.c];   // (across the runway's line, the way the road's going)
+      const l1 = Math.hypot(wx - r[0], wy - r[1]) / 3, l2 = Math.hypot(r[6] - wx, r[7] - wy) / 3;
+      // (each half the first that's clear of: leaving its end the way the road did, turning sooner and sooner; or, as a
+      // last resort, heading straight off for the waypoint)
+      let a = null, b = null;
+      for (const k of [1, 0.5, 0.25, 0]) {
+        const t = k ? t0 : unit(wx - r[0], wy - r[1]);
+        const v = [r[0], r[1], r[0] + t[0] * l1 * (k || 1), r[1] + t[1] * l1 * (k || 1), wx - T[0] * l1, wy - T[1] * l1, wx, wy];
+        if (!score(v)) { a = v; break; }
+      }
+      for (const k of [1, 0.5, 0.25, 0]) {
+        const t = k ? t1 : unit(r[6] - wx, r[7] - wy);
+        const v = [wx, wy, wx + T[0] * l2, wy + T[1] * l2, r[6] - t[0] * l2 * (k || 1), r[7] - t[1] * l2 * (k || 1), r[6], r[7]];
+        if (!score(v)) { b = v; break; }
+      }
+      if (!a || !b) continue;
+      const len = blen(a) + blen(b);
+      if (!best || len < best.len) best = { len, a, b };
+    }
+    if (!best || (!r.paved && best.len > blen(r) * 1.5)) return null;   // (a track doesn't go far out of its way)
+    return [Object.assign(best.a, { paved: r.paved, keep: r.keep, lock: [lk[0], false] }), Object.assign(best.b, { paved: r.paved, keep: r.keep, lock: [false, lk[1]] })];
+  };
   const out = [];
   for (const r of roads) {
     if (r.fixed) { out.push(r); continue; }
     let best = r, bs = score(r);
+    if (bs > 0 && runways.length) { const two = roundEnd(r); if (two) { out.push(...two); continue; } }
     // (then, if it's still stuck, with the way out of a village or onto a bridge free to turn too: what an end that
     // leaves along a street toward a runway needs)
     for (let t = 0; t < 72 && bs > 0; t++) {

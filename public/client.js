@@ -2720,7 +2720,6 @@ function addMarks(t) {
 const PALETTE = Object.assign({
   ground: '#b8ae79', fields: ['#c3b679', '#aeab6d', '#bfae6a', '#b3a76b', '#c9bc84'], fieldRows: 'rgba(80,65,30,0.08)',
   road: '#a99a6b', roadW: 54, roadFade: 190, paved: '#8b877b', pavedW: 60, grid: 'rgba(70,58,25,0.07)',
-  roadWear: 0.45,   // how patchy a dirt track gets along its length: its opacity wanders between 1 and 1 - roadWear
   forestFloor: 'rgba(78,86,46,0.75)', forestTrees: ['#4d5c2c', '#56662f', '#465428', '#5d6b35', '#3f4c24'],
   trees: ['#5d6b35', '#66733a', '#56632f'], bushes: '#6d7440', hedgeShrubs: ['#56652f', '#4e5d2b', '#5f6d34', '#485526'], hedgeTree: '#45532a', hedgeFloor: 'rgba(84,90,48,0.55)', gardens: ['#8e8f4f', '#9c9156', '#7f8748'], lawn: 'rgba(112,128,70,0.85)',
   craterA: 'rgba(95,80,45,0.35)', craterB: 'rgba(60,50,28,0.35)',
@@ -3163,7 +3162,7 @@ function drawTrusses(c) {
 }
 // Country roads, ready to draw: each Bézier as a polyline, and whether each end fades out. A road ends in a fade
 // unless it runs into another road there (a junction, or a village where lanes meet), so tracks peter out into the
-// fields instead of stopping in a rounded stub.
+// fields instead of stopping in a rounded stub. A dirt track always fades at both ends.
 function roadShapes(roads) {
   const bez = (r, t) => { const u = 1 - t; return [u * u * u * r[0] + 3 * u * u * t * r[2] + 3 * u * t * t * r[4] + t * t * t * r[6], u * u * u * r[1] + 3 * u * u * t * r[3] + 3 * u * t * t * r[5] + t * t * t * r[7]]; };
   const shapes = roads.map((r, i) => {
@@ -3171,15 +3170,14 @@ function roadShapes(roads) {
     const n = Math.max(4, Math.ceil(len / 40)), pts = [];
     for (let i = 0; i <= n; i++) pts.push(bez(r, i / n));
     const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
-    // where a dirt track's wear wanders along it (each its own): phases for two waves of different lengths
-    const h = k => Math.abs(Math.sin(i * 12.9898 + k * 78.233) * 43758.5453) % 1;
-    return { pts, paved: !!r.paved, ph: [h(1) * TAU, h(2) * TAU], bb: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] };
+    return { pts, paved: !!r.paved, bb: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] };
   });
   // (a paved road only counts as joined to another paved one: where it meets a track it still fades)
   const joined = (me, x, y) => shapes.some(o => o !== me && (o.paved || !me.paved) && x > o.bb[0] - 60 && x < o.bb[2] + 60 && y > o.bb[1] - 60 && y < o.bb[3] + 60
     && o.pts.some(p => Math.hypot(p[0] - x, p[1] - y) < 40));
   for (const sh of shapes) {
     const a = sh.pts[0], b = sh.pts[sh.pts.length - 1];
+    if (!sh.paved) { sh.fade0 = sh.fade1 = true; continue; }   // (a dirt track always fades out at both ends)
     sh.fade0 = !joined(sh, a[0], a[1]); sh.fade1 = !joined(sh, b[0], b[1]);
   }
   return shapes;
@@ -3187,21 +3185,15 @@ function roadShapes(roads) {
 // one road: solid where it's joined up, with a gradient into the ground over the last stretch where it isn't. The
 // road is opaque and has no verge, so crossings and overlaps merge into one surface.
 // One road, in short pieces, each shaded by a gradient between the opacities at its two ends, so the opacity changes
-// smoothly along the road: it fades out over the last stretch where the road ends on its own, and a dirt track is
-// patchy all along, worn bare in places and half grown over in others. Opaque and without a verge otherwise, so
-// crossings merge into one surface. Pieces meet with flat ends (nothing painted twice); a joined end gets a
+// smoothly along the road: it fades out over the last stretch where the road ends on its own (a dirt track at both
+// ends always). Opaque and without a verge otherwise, so crossings merge into one surface. Pieces meet with flat ends (nothing painted twice); a joined end gets a
 // half-disc cap.
 const rgbOf = hex => { const v = parseInt(hex.slice(1), 16); return [v >> 16, (v >> 8) & 255, v & 255]; };
 function drawRoad(c, sh) {
   const P = sh.pts, n = P.length - 1, S = [0];
   for (let i = 1; i <= n; i++) S.push(S[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
   const total = S[n], f = Math.min(PALETTE.roadFade, total / (sh.fade0 && sh.fade1 ? 2.2 : 1.2));
-  const W = sh.paved ? 0 : PALETTE.roadWear, [p1, p2] = sh.ph;
-  const alpha = s => {
-    const env = Math.min(1, sh.fade0 ? s / f : 1, sh.fade1 ? (total - s) / f : 1);
-    const wave = 0.5 + 0.3 * Math.sin(s / 160 + p1) + 0.2 * Math.sin(s / 61 + p2);   // 0..1
-    return clamp(env * (1 - W * wave), 0, 1);
-  };
+  const alpha = s => clamp(Math.min(1, sh.fade0 ? s / f : 1, sh.fade1 ? (total - s) / f : 1), 0, 1);
   const [r, g, b] = rgbOf(sh.paved ? PALETTE.paved : PALETTE.road), rgba = a => `rgba(${r},${g},${b},${a.toFixed(3)})`;
   c.lineWidth = sh.paved ? PALETTE.pavedW : PALETTE.roadW; c.lineCap = 'butt'; c.lineJoin = 'round';
   // pieces of ~120 or more, split only where the road runs straight (a bend is drawn inside one piece, joined
@@ -3219,7 +3211,7 @@ function drawRoad(c, sh) {
     c.stroke();
   }
   for (const [e, o] of [[0, 1], [n, n - 1]]) {
-    if (e === 0 ? sh.fade0 : sh.fade1) continue;
+    if (!sh.paved || (e === 0 ? sh.fade0 : sh.fade1)) continue;   // (a dirt track never ends in a rounded cap)
     const a = Math.atan2(P[e][1] - P[o][1], P[e][0] - P[o][0]);
     c.fillStyle = rgba(alpha(S[e])); c.beginPath(); c.arc(P[e][0], P[e][1], c.lineWidth / 2, a - Math.PI / 2, a + Math.PI / 2); c.fill();
   }
@@ -4208,7 +4200,6 @@ function drawGunLabel(o) {
 }
 
 function updateCamera(dt) {
-  if (window.__camTo) { cam.x = window.__camTo[0]; cam.y = window.__camTo[1]; cam.scale = window.__camTo[2]; return; }   // TEMP-HOOK
   if (state === 'dead' && dmap.open) {
     // whole battlefield; or swooping down onto the chosen point (centred in the space left of the
     // vehicle panel on the right)
