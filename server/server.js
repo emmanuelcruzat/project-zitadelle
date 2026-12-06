@@ -48,6 +48,15 @@ const FILES = {
 // its WebSocket connects to /range). It never changes map. It only runs while someone is connected to it.
 const RANGE_PREFIX = '/range';
 let RANGE = null;   // { id, script, game }
+// The season a map is loaded in (shared/conditions.js SEASONS): the front's and the map's odds, or ZITADELLE_SEASON
+// (testing); the test range is always summer. Picked once per load: the page bakes its colours into the scenery.
+function pickSeasonFor(MAP) {
+  const COND = require('../shared/conditions.js'), forced = process.env.ZITADELLE_SEASON;
+  if (MAP.mode === 'range') return 'summer';
+  if (forced && COND.SEASONS[forced]) return forced;
+  const front = (require('../shared/fronts.js').FRONTS.find(f => f.id === MAP.front) || {}).conditions || {};
+  return COND.pickSeason(Object.assign({}, front.season, (MAP.conditions || {}).season));
+}
 function mapScript(MAPS, MAP, MAP_ID, MAP_SIG, MAP_BUILT, rot) {
   // /map.js: the map definition file as written, plus the finished layout. Coordinates are rounded to a
   // hundredth for size; the page only draws them, the server keeps full precision for collisions.
@@ -55,9 +64,11 @@ function mapScript(MAPS, MAP, MAP_ID, MAP_SIG, MAP_BUILT, rot) {
   const built = JSON.stringify(MAP_BUILT, (k, v) => (typeof v === 'number' && !Number.isInteger(v) ? Math.round(v * 100) / 100 : v));
   return `${src}
 self.ZITADELLE_MAP = ${JSON.stringify(MAP_ID)};
+self.ZSIDES = ${JSON.stringify(MAP.swapped ? 'swap' : null)};
 self.ZMAP_SIG = ${JSON.stringify(MAP_SIG)};
 self.ZMAP_BUILT = ${built};
 self.ZFRONT = ${JSON.stringify(MAP.front || null)};
+self.ZSEASON = ${JSON.stringify(pickSeasonFor(MAP))};
 self.ZROTATION = ${JSON.stringify(rot.map(id => ({ id, name: MAPS[id].name || id })))};
 self.ZFRONT_MAPS = ${JSON.stringify(Object.values(MAPS).reduce((o, m) => { if (m.front && m.enabled !== false) (o[m.front] = o[m.front] || []).push(m.name || m.id); return o; }, {}))};
 `;
@@ -85,13 +96,15 @@ function loadRange() {
 // The battle in progress runs to its end on the old map; the new one starts when the break between battles ends.
 let MAPS, MAP, MAP_ID, MAP_SIG, MAP_BUILT, MAP_SCRIPT, game;
 const SHARED_DIR = path.join(ROOT, 'shared') + path.sep, GAME_FILE = path.join(__dirname, 'game.js');
-function loadMap(id) {
+// swap: fight it the other way round (a map with swapSides: shared.js); left out, as ZITADELLE_SIDES says
+function loadMap(id, swap) {
   for (const k of Object.keys(require.cache)) if (k.startsWith(SHARED_DIR) || k === GAME_FILE) delete require.cache[k];
   if (id) process.env.ZITADELLE_MAP = id;
+  if (swap != null) process.env.ZITADELLE_SIDES = swap ? 'swap' : '';
   MAPS = require('../shared/maps');                       // re-read too, so a map added since startup joins the rotation
   ({ MAP, MAP_ID, MAP_SIG, MAP_BUILT } = require('../shared/shared.js'));
   MAP_SCRIPT = mapScript(MAPS, MAP, MAP_ID, MAP_SIG, MAP_BUILT, rotation());
-  game = require('./game.js').createGame({ dev: DEV, pickNext: pickNextMap, onSwitch: id => { pendingMap = id; } });
+  game = require('./game.js').createGame({ dev: DEV, pickNext: pickNextMap, chooseNext, onSwitch: id => { pendingMap = id; } });
   // anything wrong with the map's layout (the editor at /editor shows the same checks while you design)
   for (const it of checkMap(MAP, MAP_BUILT)) console.log(`  map ${it.level}: ${it.msg}`);
 }
@@ -100,11 +113,25 @@ function loadMap(id) {
 // started with ZITADELLE_MAP and just plays again and again.
 // (a map with enabled: false is left out of every rotation; it can still be started with ZITADELLE_MAP)
 const rotation = () => (MAP.front ? Object.keys(MAPS).filter(id => MAPS[id].front === MAP.front && (MAPS[id].enabled !== false || id === MAP_ID)) : [MAP_ID]);
-// the next battle's map: another map of the front at random; with nothing else to pick, the same map again
+// the next battle's map: another map of the front at random; with nothing else to pick, the same map again. Battle
+// by battle the sides take turns attacking (on maps that can be fought either way round: swapSides): whichever way
+// round this one is, the next is the other.
+let nextSwap = false, forcedNext = null;
 function pickNextMap() {
   const ids = rotation().filter(id => id !== MAP_ID);
-  const id = ids.length ? ids[Math.floor(Math.random() * ids.length)] : MAP_ID;
-  return { id, name: MAPS[id].name || id };
+  const id = forcedNext ? forcedNext.id : ids.length ? ids[Math.floor(Math.random() * ids.length)] : MAP_ID;
+  nextSwap = !!MAPS[id].swapSides && (forcedNext && forcedNext.swap != null ? forcedNext.swap : !MAP.swapped);
+  forcedNext = null;
+  return { id, name: MAPS[id].name || id, reload: nextSwap !== !!MAP.swapped };
+}
+// the test command /next (or /map): the next battle on this map (an id or a name), and which way round (swap: true /
+// false; null: as the rotation would have it). Returns { name } or { error }.
+function chooseNext(want, swap) {
+  const w = String(want).toLowerCase(), id = Object.keys(MAPS).find(k => k === w || (MAPS[k].name || '').toLowerCase() === w);
+  if (!id || MAPS[id].mode === 'range') return { error: `No map "${want}". Maps: ${Object.keys(MAPS).filter(k => MAPS[k].mode !== 'range').join(', ')}` };
+  if (swap && !MAPS[id].swapSides) return { error: `${MAPS[id].name || id} can't be fought the other way round.` };
+  forcedNext = { id, swap };
+  return { name: (MAPS[id].name || id) + (swap ? ' (sides swapped)' : swap === false ? ' (usual sides)' : '') };
 }
 // Switch between ticks, never inside one. Every connected page is told and reloads to fetch the new map
 // (its map is fixed when it loads too); players in the battle rejoin straight onto the deploy map.
@@ -118,10 +145,16 @@ function switchMap(id) {
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: 'map', id, name: next }));
     ws.close(4000, 'map change');
   }
-  loadMap(id);
+  loadMap(id, nextSwap);
 }
 loadRange();
-loadMap();
+// a plain start (no ZITADELLE_MAP, or one that doesn't exist) opens the default map's front on one of its maps at random
+(() => {
+  const maps = require('../shared/maps'), { DEFAULT_MAP } = require('../shared/shared.js');
+  if (maps[process.env.ZITADELLE_MAP] || !maps[DEFAULT_MAP]) return loadMap();
+  const front = maps[DEFAULT_MAP].front, ids = Object.keys(maps).filter(id => front && maps[id].front === front && maps[id].enabled !== false);
+  loadMap(ids.length ? ids[Math.floor(Math.random() * ids.length)] : DEFAULT_MAP);
+})();
 
 // Music in public/music/. Each slot lists one or more file names there (the client picks one at random);
 // only these files are ever served.
@@ -197,7 +230,9 @@ const server = http.createServer((req, res) => {
   });
 });
 
-const wss = new WebSocketServer({ server, maxPayload: 4 * 1024 });
+// snapshots are repetitive JSON, so they're compressed (browsers all support it); level 3 is cheap on the CPU, and
+// small messages (pongs, inputs) aren't worth it
+const wss = new WebSocketServer({ server, maxPayload: 4 * 1024, perMessageDeflate: { zlibDeflateOptions: { level: 3 }, threshold: 256 } });
 const clientOf = new WeakMap(); // ws -> client record
 
 wss.on('connection', (ws, req) => {

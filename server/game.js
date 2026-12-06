@@ -7,7 +7,7 @@ const {
   CLASSES, CLASS_IDS, START_CLASS, OB, OB_TYPES, TEAM_IDS, KINDS,
   RANKS, rankForScore, ATTACKER, DEFENDER, CAP_R, CAP_POINTS, GOALS, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, HOLD, RANGE, TICKETS, TICKET_DRAIN, CATS, RESERVES,
   RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, HULL_TRAVERSE_MULT, SPEED_PER_KPH, SPEED_MULT, UNITS_PER_M, CASEMATE_ARC, WATER, OPEN_LINES, WOODS, HEDGES,
-  SIDE_NATIONS, LINE_NATIONS, nationsAt, sideName, classOk, startClass,
+  SIDE_NATIONS, LINE_NATIONS, LINE_GROUPS, setLineGroups, nationsAt, rearTeam, sideName, classOk, startClass,
 } = Z;
 // armour / penetration data lives in its own file, keyed by vehicle id
 const ARMOR = require('../shared/armor.js');
@@ -107,6 +107,20 @@ function createGame(opts = {}) {
     const order = LINES.slice();
     for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
     for (const L of LINES) lineClosed[L] = !order.slice(0, n).includes(L);
+    dealLineGroups(order.slice(0, n));
+  }
+  // which of the map's nation groups (Z.LINE_GROUPS) attacks down each line this battle: every group on at least one
+  // open line (as far as there are enough), the rest of the lines any group; lineGroup[i] for LINES' order
+  let lineGroup = LINES.map(() => 0);
+  function dealLineGroups(open) {
+    if (!LINE_GROUPS) return;
+    const G = LINE_GROUPS.length, by = {};
+    const gs = [...Array(G).keys()];
+    for (let i = gs.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [gs[i], gs[j]] = [gs[j], gs[i]]; }
+    open.forEach((L, k) => { by[L] = k < G ? gs[k] : Math.floor(Math.random() * G); });          // (open is shuffled)
+    for (const L of LINES) if (by[L] == null) by[L] = Math.floor(Math.random() * G);
+    lineGroup = LINES.map(L => by[L]);
+    setLineGroups(lineGroup);
   }
   const goalOpen = i => points[i].prev.some(j => !lineClosed[points[j].line]);
   // Reserve pools. The attacker has one per open attack line (its RESERVES split evenly); a defeated line's
@@ -174,7 +188,8 @@ function createGame(opts = {}) {
     updateAccess();
   }
   const reserveLeft = team => poolSum(reserveTotal(team));
-  const rearOk = (k, team) => { const r = REARS[k]; return !!r && r.team === team && !(r.line && lineDead[r.line]); };
+  const rearSide = r => rearTeam(r, r.goal >= 0 ? points[r.goal].owner : null);   // (an objective's rear: whoever holds it)
+  const rearOk = (k, team) => { const r = REARS[k]; return !!r && rearSide(r) === team && !(r.line && lineDead[r.line]); };
   const rearsOf = team => REARS.map((r, k) => k).filter(k => rearOk(k, team));
   // Logistics load (costs and limit in armor.js), stored as the time it drains to zero. Players keep it on
   // their connection so leaving and rejoining doesn't clear it; bots keep it on the tank.
@@ -255,7 +270,7 @@ function createGame(opts = {}) {
       if (!p && !rearOk(rk, this.team)) {
         // no rear given: one of the side's live rears where this vehicle's nation fights (Elbe: its own line's)
         const ok = rearsOf(this.team), mine = this.cls ? ok.filter(k => nationsAt(this.team, -1 - k).includes(this.cls.faction)) : ok;
-        rk = mine.length ? pick(mine) : ok.length ? pick(ok) : REARS.findIndex(r => r.team === this.team);
+        rk = mine.length ? pick(mine) : ok.length ? pick(ok) : REARS.findIndex(r => rearSide(r) === this.team || r.team === this.team);
       }
       const hq = this.spawnHq;   // deploying at a forward HQ: round it, clear of it and anything else built there
       const c = hq || p || REARS[rk], spread = hq ? hq.W.spread : p ? p.r * 0.6 : 320;
@@ -747,7 +762,7 @@ function createGame(opts = {}) {
         else if (!holds) forceWin(DEFENDER, suddenDeath ? 2 : 1);
       }
     } else if (time >= phaseEnd) {
-      if (nextMap && nextMap.id !== Z.MAP_ID && opts.onSwitch) {
+      if (nextMap && (nextMap.id !== Z.MAP_ID || nextMap.reload) && opts.onSwitch) {
         if (!switching) { switching = true; opts.onSwitch(nextMap.id); }
         return;
       }
@@ -887,7 +902,7 @@ function createGame(opts = {}) {
         // vehicles are in stock, but the logistics load won't allow any of them yet
         const loaded = CLASS_IDS.some(inStock);
         t.alive = false; t.hp = 0; t.deathTime = time;
-        if (t.x === undefined) { const rr = REARS.find(q => q.team === t.team); t.x = rr.x; t.y = rr.y; }
+        if (t.x === undefined) { const rr = REARS.find(q => rearSide(q) === t.team) || REARS.find(q => q.team === t.team); t.x = rr.x; t.y = rr.y; }
         t.deathX = t.x; t.deathY = t.y;
         if (t.client) pev(t, { e: 'die', kn: loaded ? 'Logistics overloaded' : 'No reserves left', kt: null, kc: '', score: t.score, kills: t.kills, deaths: t.deaths, secs: 0 });
         return false;
@@ -2156,6 +2171,87 @@ function createGame(opts = {}) {
     clients.delete(client);
   }
 
+  // ---------- test commands (dev only: npm run dev) ----------
+  // Typed into the chat: /help lists them. Each returns the line (or lines) the sender sees.
+  const sideArg = (s, t) => (/^(ax|de|ger)/i.test(s || '') ? 'axis' : /^(al|us|gb|uk|su|sov)/i.test(s || '') ? 'allies' : null) || (t ? t.team : null);
+  const pointArg = s => points.find(p => p.id.toLowerCase() === String(s || '').toLowerCase());
+  // a point straight to a side (or neutral), with the events and consequences of a capture, but no score
+  function setPoint(p, side) {
+    if (p.owner && p.owner !== side) { const by = enemyOf(p.owner); p.owner = null; ev({ e: 'cp', i: p.i, t: by, n: 1 }); if (!p.line && by === ATTACKER) cutOff(p); }
+    p.prog = side ? sgn(side) : 0; p.contested = false;
+    if (side && p.owner !== side) {
+      p.owner = side; ev({ e: 'cp', i: p.i, t: side, n: 0 });
+      if (p.line && p.k === 0 && side === DEFENDER && !lineDead[p.line]) { lineDead[p.line] = true; ev({ e: 'ld', l: p.line }); }
+      if (!p.line && side === ATTACKER) cutOff(p);
+    }
+    updateAccess();
+  }
+  const TEST_HELP = [
+    '/win [axis|allies] - end the battle, that side winning (default yours)',
+    '/time <s> - the battle clock to s seconds left',
+    '/break <s> - between battles: the break to s seconds left (0: on to the next now)',
+    '/next <map> [swap|normal] - the next battle\'s map, and which way round',
+    '/map <map> [swap|normal] - that map now: ends this battle and skips the break',
+    '/cap <point|all> [axis|allies|none] - give a point (or every objective) to a side',
+    '/lines - which lines are open and who attacks down each',
+    '/tp <point>|<x> <y> - move your tank there',
+    '/die - knock out your own tank',
+  ];
+  function testCommand(client, text) {
+    if (!opts.dev) return 'Test commands need the server in dev mode (npm run dev).';
+    const [cmd, ...a] = text.slice(1).split(/\s+/), t = client.tank;
+    switch ((cmd || '').toLowerCase()) {
+      case 'help': case '?': return TEST_HELP;
+      case 'win': {
+        if (phase !== 'play') return 'No battle on.';
+        const w = sideArg(a[0], t) || ATTACKER; forceWin(w); return `Battle ended: ${w} wins.`;
+      }
+      case 'time': {
+        const s = Number(a[0]);
+        if (phase !== 'play' || !Number.isFinite(s)) return 'Usage: /time <seconds> (during a battle)';
+        battleEnd = time + Math.max(0, s); return `${Math.max(0, s)} s left on the clock.`;
+      }
+      case 'break': {
+        const s = Number(a[0] || 0);
+        if (phase !== 'end' || !Number.isFinite(s)) return 'Usage: /break <seconds> (between battles)';
+        phaseEnd = time + Math.max(0, s); return `Next battle in ${Math.max(0, s)} s.`;
+      }
+      case 'next': case 'map': {
+        if (!a[0] || !opts.chooseNext) return 'Usage: /' + cmd + ' <map> [swap|normal]';
+        const { name: r, error } = opts.chooseNext(a[0], a[1] ? /^swap/i.test(a[1]) : null);
+        if (error) return error;
+        if (phase === 'end') nextMap = opts.pickNext();
+        if (cmd.toLowerCase() === 'map') {
+          if (phase === 'play') forceWin(ATTACKER);
+          phaseEnd = time;
+          return `Switching to ${r}.`;
+        }
+        return `Next battle: ${r}.`;
+      }
+      case 'cap': {
+        const side = /^(none|neutral|n)$/i.test(a[1] || '') ? null : sideArg(a[1], t);
+        const ps = /^all$/i.test(a[0] || '') ? GOALS.map(i => points[i]) : [pointArg(a[0])].filter(Boolean);
+        if (!ps.length || phase !== 'play') return 'Usage: /cap <point id|all> [axis|allies|none] (during a battle)';
+        for (const p of ps) setPoint(p, side);
+        return `${ps.map(p => p.id).join(', ')} now ${side || 'neutral'}.`;
+      }
+      case 'lines':
+        return LINES.map(L => `${L}: ${lineClosed[L] ? 'closed' : lineDead[L] ? 'defeated' : 'open'}, ${(LINE_NATIONS[L] || []).join('+')}`).join(' | ') + ` | attacker: ${ATTACKER}`;
+      case 'tp': {
+        if (!t || !t.alive) return 'You need a tank in the battle.';
+        const p = pointArg(a[0]), x = p ? p.x : Number(a[0]), y = p ? p.y + 120 : Number(a[1]);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return 'Usage: /tp <point id> or /tp <x> <y>';
+        t.x = clamp(x, 60, WORLD - 60); t.y = clamp(y, 60, WORLD - 60); t.vx = t.vy = 0;
+        return `Moved to ${Math.round(t.x)}, ${Math.round(t.y)}.`;
+      }
+      case 'die': {
+        if (!t || !t.alive) return 'You need a tank in the battle.';
+        killTank(t, null); return 'Knocked out.';
+      }
+      default: return `Unknown command /${cmd}. Try /help.`;
+    }
+  }
+
   function handle(client, m) {
     if (!m || typeof m !== 'object') return;
     const t = client.tank;
@@ -2226,8 +2322,10 @@ function createGame(opts = {}) {
       // spot an enemy: tell everyone on your side (at most one mark a second per player)
       // chat: to everyone, or (tm) only your own side; plain text, short, at most one message every 0.6 s
       case 'chat': {
-        if (!t) break;
         const text = String(m.x || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120);
+        // a line starting with / is a test command (dev only), answered to you alone
+        if (text[0] === '/') { for (const x of [].concat(testCommand(client, text))) client.pending.push({ e: 'chat', n: 'Test', t: -1, tm: 0, x }); break; }
+        if (!t) break;
         if (!text || time - (client.chatT ?? -9) < 0.6) break;
         client.chatT = time;
         const msg = { e: 'chat', n: t.name, t: TEAM_IDS.indexOf(t.team), tm: m.tm ? 1 : 0, x: text };
@@ -2235,11 +2333,13 @@ function createGame(opts = {}) {
         break;
       }
       case 'mark':
-        if (t && t.alive && phase === 'play' && Number.isInteger(m.c) && m.c >= 0 && m.c < CATS.length && time - (client.lastMark ?? -9) >= 1) {
+        // (c -1: a quick mark, a plain ping with no vehicle type)
+        if (t && t.alive && phase === 'play' && Number.isInteger(m.c) && m.c >= -1 && m.c < CATS.length && time - (client.lastMark ?? -9) >= 1) {
           client.lastMark = time;
           const mk = { e: 'mk', x: r1(num(m.x, 0, WORLD, t.x)), y: r1(num(m.y, 0, WORLD, t.y)), c: m.c, by: t.name };
           for (const k of tanks) if (k.client && k.team === t.team) pev(k, mk);
-          // a mark that really is on an enemy earns a ribbon (each enemy once every so often)
+          // a mark that really is on an enemy earns a ribbon (each enemy once every so often; not a plain ping)
+          if (m.c < 0) break;
           let near = null, nd = SPOT_RIBBON_R;
           for (const k of tanks) {
             if (!k.alive || k.team === t.team || k.dummy) continue;
@@ -2346,6 +2446,7 @@ function createGame(opts = {}) {
     // conquest state is tiny, so it goes out every snapshot
     snap.cp = points.map(p => [r2(p.prog), p.owner === 'axis' ? 1 : p.owner === 'allies' ? 2 : 0, p.contested ? 1 : 0, p.active ? 1 : 0, p.nd, p.ns, p.canAtt ? 1 : 0, p.canDef ? 1 : 0, p.svd || 0, p.svs || 0]);
     snap.ln = LINES.map(L => (lineClosed[L] ? 2 : lineDead[L] ? 1 : 0));   // 2 = closed this battle, 1 = defeated
+    if (LINE_GROUPS) snap.lng = lineGroup;   // which nations attack down each line this battle (Z.setLineGroups)
     snap.rs = [reserveTotal('axis'), reserveTotal('allies')];
     snap.wx = [cond.t, cond.w];   // time of day, weather
     snap.rl = LINES.map(L => (lineDead[L] ? null : reserves[ATTACKER][L]));
