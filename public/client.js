@@ -3124,12 +3124,85 @@ function drawTown(c) {
 // in the dirt roads' colour.
 function drawPads(c) {
   for (const p of PADS) {
-    if (p.kind === 'town' || p.kind === 'park') continue;   // (a town's ground and its riverside park: drawTownGround)
+    if (p.kind === 'town' || p.kind === 'park' || p.kind === 'rail' || p.kind === 'platform') continue;   // (drawTownGround, drawRailBed)
     if (!inView(p.x, p.y, Math.max(p.w, p.h) / 2 + 20)) continue;
     const hw = p.w / 2, hh = p.h / 2;
     c.save(); c.translate(p.x, p.y); c.rotate(p.a);
     // all of it plain packed dirt in the dirt roads' colour (whatever the front's palette makes it)
     c.fillStyle = PALETTE.road; c.fillRect(-hw, -hh, p.w, p.h);
+    c.restore();
+  }
+}
+// a station's railway (shared/mapgen.js SITES.station), under the roads: each track's ballast and sleepers (the rails
+// go over the roads, drawRailSteel, so a road crosses on a level crossing), the sidings' turnouts off the main line,
+// and the platform with its canopy. A line that stops short of the map's edge fades out (p.fade).
+const railFade = (p, u) => {   // (0..1: how solid the line is at u along it)
+  const f = p.fade || [false, false], hw = p.w / 2, L = 500;
+  return Math.min(f[0] ? clamp((u + hw) / L, 0, 1) : 1, f[1] ? clamp((hw - u) / L, 0, 1) : 1);
+};
+const railTracks = p => Array.from({ length: p.tracks }, (_, k) => (k - (p.tracks - 1) / 2) * p.gauge);
+// each siding's turnout at each end: from its end out to the main line (ladder: how far off that is, + across)
+const railTurnouts = p => !p.ladder ? [] : railTracks(p).flatMap(v => [-1, 1].map(sg => {
+  const dv = p.ladder + (railTracks(p).slice(-1)[0] - v);
+  return [sg * p.w / 2, v, sg * (p.w / 2 + dv * 2.6), v + dv];
+}));
+function drawRailBed(c) {
+  for (const p of PADS) {
+    if ((p.kind !== 'rail' && p.kind !== 'platform') || !inView(p.x, p.y, Math.max(p.w, p.h) / 2 + 400)) continue;
+    c.save(); c.translate(p.x, p.y); c.rotate(p.a);
+    const hw = p.w / 2, hh = p.h / 2;
+    if (p.kind === 'platform') {
+      // concrete, a white line along its edge, and a long canopy down the middle on its posts
+      c.fillStyle = '#b6ae9c'; c.fillRect(-hw, -hh, p.w, p.h);
+      c.strokeStyle = 'rgba(240,236,222,0.8)'; c.lineWidth = 2; c.beginPath(); c.moveTo(-hw + 6, -hh + 4); c.lineTo(hw - 6, -hh + 4); c.stroke();
+      c.fillStyle = '#5c5a55'; c.fillRect(-hw * 0.72, -hh + 9, p.w * 0.72, p.h - 18);
+      c.strokeStyle = 'rgba(255,255,255,0.12)'; c.lineWidth = 1.5; c.beginPath();
+      for (let x = -hw * 0.72 + 30; x < hw * 0.72; x += 30) { c.moveTo(x, -hh + 9); c.lineTo(x, hh - 9); }
+      c.stroke();
+      c.strokeStyle = 'rgba(30,28,22,0.5)'; c.lineWidth = 1.5; c.strokeRect(-hw, -hh, p.w, p.h);
+      c.restore(); continue;
+    }
+    // the ballast, in pieces (only those in view; each as solid as the line is there)
+    const step = 160;
+    for (let u = -hw; u < hw; u += step) {
+      const u1 = Math.min(hw, u + step), m = (u + u1) / 2, ca = Math.cos(p.a), sa = Math.sin(p.a);
+      if (!inView(p.x + ca * m, p.y + sa * m, step + p.h)) continue;
+      const al = railFade(p, m);
+      if (al <= 0) continue;
+      c.globalAlpha = al;
+      c.fillStyle = '#8f887a'; c.fillRect(u, -hh + 6, u1 - u + 0.5, p.h - 12);
+      // the sleepers under each track
+      c.fillStyle = '#5a4a3a';
+      for (const v of railTracks(p)) for (let x = Math.ceil(u / 13) * 13; x < u1; x += 13) c.fillRect(x, v - 13, 5, 26);
+    }
+    c.globalAlpha = 1;
+    // the turnouts' ballast
+    c.strokeStyle = '#8f887a'; c.lineWidth = 34; c.lineCap = 'round';
+    for (const [x0, y0, x1, y1] of railTurnouts(p)) { c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); }
+    c.lineCap = 'butt';
+    c.restore();
+  }
+}
+function drawRailSteel(c) {
+  for (const p of PADS) {
+    if (p.kind !== 'rail' || !inView(p.x, p.y, p.w / 2 + 400)) continue;
+    c.save(); c.translate(p.x, p.y); c.rotate(p.a);
+    const hw = p.w / 2, step = 160, ca = Math.cos(p.a), sa = Math.sin(p.a);
+    for (const [col, lw] of [['#4c4842', 3.5], ['#a6a299', 1.2]]) {
+      c.strokeStyle = col; c.lineWidth = lw;
+      for (let u = -hw; u < hw; u += step) {
+        const u1 = Math.min(hw, u + step), m = (u + u1) / 2;
+        if (!inView(p.x + ca * m, p.y + sa * m, step + p.h)) continue;
+        const al = railFade(p, m);
+        if (al <= 0) continue;
+        c.globalAlpha = al; c.beginPath();
+        for (const v of railTracks(p)) for (const r of [-9, 9]) { c.moveTo(u, v + r); c.lineTo(u1, v + r); }
+        c.stroke();
+      }
+      c.globalAlpha = 1; c.beginPath();
+      for (const [x0, y0, x1, y1] of railTurnouts(p)) for (const r of [-9, 9]) { c.moveTo(x0, y0 + r); c.lineTo(x1, y1 + r); }
+      c.stroke();
+    }
     c.restore();
   }
 }
@@ -3374,9 +3447,11 @@ function drawGroundStatic(c) {
     c.strokeRect(-g.w / 2, -g.h / 2, g.w, g.h); c.setLineDash([]);
     c.restore();
   }
+  drawRailBed(c);
   drawTownGround(c);
   drawRoads(c);   // under the river: a road goes into the water, and over on a bridge's deck
   drawCars(c);
+  drawRailSteel(c);
   drawRiver(c);
 
   c.lineCap = 'butt';
@@ -3618,7 +3693,7 @@ const ROOFS = { hangar: [['#7f8578', '#656b60'], ['#868a7a', '#6b6f61']], hut: [
   block: [['#a0624c', '#83503e'], ['#8f8a80', '#76716a'], ['#a87a5a', '#8a6248'], ['#7e6f62', '#665a50']],   // town: tiled and slate roofs
   // a grid town's (shared/mapgen.js SITES.town) terraces: red tile, brown tile and slate, mixed along a street
   townhouse: [['#a8604a', '#8a4d3b'], ['#b26d50', '#93573f'], ['#7d7a74', '#64615c'], ['#9a6a4e', '#7d543d'], ['#8b8378', '#706960']],
-  townhall: [['#7a7f86', '#61666c']] };
+  townhall: [['#7a7f86', '#61666c']], signalbox: [['#8a4e3a', '#6f3e2e']] };
 function drawBuilding(c, b) {
   const hw = b.w / 2, hh = b.h / 2;
   c.save(); c.translate(b.x + 9, b.y + 11); c.rotate(b.a);
@@ -3639,19 +3714,69 @@ function drawBuilding(c, b) {
     c.strokeStyle = 'rgba(0,0,0,0.35)'; c.lineWidth = 1.5; c.strokeRect(-hw, -hh, b.w, b.h);
     c.restore(); return;
   }
+  const hip = (x0, y0, w, h, lt, md, dk) => {   // a hipped roof over the rectangle: its four faces
+    const r = Math.min(w, h) / 2, xa = x0 + r, xb = x0 + w - r, ym = y0 + h / 2;
+    c.fillStyle = lt; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x0 + w, y0); c.lineTo(xb, ym); c.lineTo(xa, ym); c.closePath(); c.fill();
+    c.fillStyle = dk; c.beginPath(); c.moveTo(x0, y0 + h); c.lineTo(x0 + w, y0 + h); c.lineTo(xb, ym); c.lineTo(xa, ym); c.closePath(); c.fill();
+    c.fillStyle = md; c.beginPath(); c.moveTo(x0, y0); c.lineTo(xa, ym); c.lineTo(x0, y0 + h); c.closePath(); c.fill();
+    c.beginPath(); c.moveTo(x0 + w, y0); c.lineTo(xb, ym); c.lineTo(x0 + w, y0 + h); c.closePath(); c.fill();
+    c.strokeStyle = 'rgba(20,22,26,0.45)'; c.lineWidth = 1.5; c.beginPath();
+    c.moveTo(x0, y0); c.lineTo(xa, ym); c.lineTo(x0, y0 + h); c.moveTo(x0 + w, y0); c.lineTo(xb, ym); c.lineTo(x0 + w, y0 + h); c.moveTo(xa, ym); c.lineTo(xb, ym); c.stroke();
+    c.strokeStyle = 'rgba(20,18,12,0.6)'; c.lineWidth = 2; c.strokeRect(x0, y0, w, h);
+  };
+  if (b.kind === 'station') {
+    // a station building (shared/mapgen.js SITES.station), its front (+y) to the forecourt: a tall booking hall in the
+    // middle under a red tile hipped roof, lower slate wings either side, a canopy over the entrance and the clock
+    c.fillStyle = '#d6cdb6'; c.fillRect(-hw, -hh, b.w, b.h);
+    const mw = b.w * 0.38;
+    for (const x of [-hw, mw / 2]) hip(x, -hh + 10, hw - mw / 2, b.h - 20, '#80868c', '#6e747a', '#5f6469');
+    hip(-mw / 2, -hh, mw, b.h, '#b06a50', '#9a5a43', '#874d39');
+    c.fillStyle = '#4f4d48'; c.fillRect(-mw * 0.4, hh, mw * 0.8, 12);   // (the entrance canopy)
+    c.fillStyle = '#efe9da'; c.beginPath(); c.arc(0, hh - 14, 7, 0, TAU); c.fill();
+    c.strokeStyle = 'rgba(30,25,15,0.7)'; c.lineWidth = 1.5; c.stroke();
+    c.beginPath(); c.moveTo(0, hh - 14); c.lineTo(0, hh - 19); c.moveTo(0, hh - 14); c.lineTo(4, hh - 14); c.stroke();
+    c.strokeStyle = 'rgba(30,22,10,0.55)'; c.lineWidth = 2; c.strokeRect(-hw, -hh, b.w, b.h);
+    c.restore(); return;
+  }
+  if (b.kind === 'wagon') {
+    // a goods wagon: a box van, its curved roof lighter along the middle, the ends marked
+    const cols = ['#6e3b2c', '#5b4a3a', '#5e6158', '#7a4a34'], col = cols[Math.floor(b.s * cols.length) % cols.length];
+    c.fillStyle = col; c.fillRect(-hw, -hh, b.w, b.h);
+    c.fillStyle = 'rgba(255,255,255,0.14)'; c.fillRect(-hw + 3, -hh * 0.35, b.w - 6, b.h * 0.35);
+    c.strokeStyle = 'rgba(0,0,0,0.35)'; c.lineWidth = 1.5; c.beginPath();
+    for (const x of [-hw + 5, hw - 5, -b.w * 0.12, b.w * 0.12]) { c.moveTo(x, -hh); c.lineTo(x, hh); }
+    c.stroke();
+    c.strokeStyle = 'rgba(20,15,10,0.7)'; c.lineWidth = 2; c.strokeRect(-hw, -hh, b.w, b.h);
+    c.restore(); return;
+  }
+  if (b.kind === 'watertower') {
+    // a water tower: the round tank seen from above, its roof a shallow cone with a vent
+    const r = Math.min(hw, hh);
+    c.fillStyle = '#6f6b62'; c.beginPath(); c.arc(0, 0, r, 0, TAU); c.fill();
+    c.fillStyle = '#858077'; c.beginPath(); c.arc(-r * 0.15, -r * 0.15, r * 0.72, 0, TAU); c.fill();
+    c.strokeStyle = 'rgba(30,28,22,0.45)'; c.lineWidth = 1.5; c.beginPath();
+    for (let k = 0; k < 8; k++) { const t = k / 8 * TAU; c.moveTo(0, 0); c.lineTo(Math.cos(t) * r, Math.sin(t) * r); }
+    c.stroke();
+    c.fillStyle = '#4a4741'; c.beginPath(); c.arc(0, 0, 5, 0, TAU); c.fill();
+    c.strokeStyle = 'rgba(20,18,12,0.7)'; c.lineWidth = 2; c.beginPath(); c.arc(0, 0, r, 0, TAU); c.stroke();
+    c.restore(); return;
+  }
+  if (b.kind === 'goodsshed') {
+    // a goods shed: a long pitched roof in corrugated iron, a covered loading dock along its front (+y)
+    c.fillStyle = '#8a8274'; c.fillRect(-hw, -hh, b.w, b.h);
+    c.fillStyle = '#7d7a72'; c.fillRect(-hw + 3, -hh + 3, b.w - 6, hh - 3);
+    c.fillStyle = '#69665f'; c.fillRect(-hw + 3, 0, b.w - 6, hh - 14);
+    c.fillStyle = '#5a5751'; c.fillRect(-hw + 3, hh - 14, b.w - 6, 11);
+    c.strokeStyle = 'rgba(0,0,0,0.16)'; c.lineWidth = 1.5; c.beginPath();
+    for (let x = -hw + 10; x < hw - 3; x += 7) { c.moveTo(x, -hh + 3); c.lineTo(x, hh - 14); }
+    c.stroke();
+    c.strokeStyle = 'rgba(40,30,15,0.6)'; c.lineWidth = 3; c.beginPath(); c.moveTo(-hw + 3, 0); c.lineTo(hw - 3, 0); c.stroke();
+    c.strokeStyle = 'rgba(30,22,10,0.55)'; c.lineWidth = 2; c.strokeRect(-hw, -hh, b.w, b.h);
+    c.restore(); return;
+  }
   if (b.kind === 'townhall') {
     // a town hall (shared/mapgen.js SITES.town), its front (+y) to its forecourt: a slate hipped roof, a pavilion at
     // each end with its own pyramid roof, a clock tower over the middle, and a columned portico across the front
-    const hip = (x0, y0, w, h, lt, md, dk) => {   // a hipped roof over the rectangle: its four faces
-      const r = Math.min(w, h) / 2, xa = x0 + r, xb = x0 + w - r, ym = y0 + h / 2;
-      c.fillStyle = lt; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x0 + w, y0); c.lineTo(xb, ym); c.lineTo(xa, ym); c.closePath(); c.fill();
-      c.fillStyle = dk; c.beginPath(); c.moveTo(x0, y0 + h); c.lineTo(x0 + w, y0 + h); c.lineTo(xb, ym); c.lineTo(xa, ym); c.closePath(); c.fill();
-      c.fillStyle = md; c.beginPath(); c.moveTo(x0, y0); c.lineTo(xa, ym); c.lineTo(x0, y0 + h); c.closePath(); c.fill();
-      c.beginPath(); c.moveTo(x0 + w, y0); c.lineTo(xb, ym); c.lineTo(x0 + w, y0 + h); c.closePath(); c.fill();
-      c.strokeStyle = 'rgba(20,22,26,0.45)'; c.lineWidth = 1.5; c.beginPath();
-      c.moveTo(x0, y0); c.lineTo(xa, ym); c.lineTo(x0, y0 + h); c.moveTo(x0 + w, y0); c.lineTo(xb, ym); c.lineTo(x0 + w, y0 + h); c.moveTo(xa, ym); c.lineTo(xb, ym); c.stroke();
-      c.strokeStyle = 'rgba(20,18,12,0.6)'; c.lineWidth = 2; c.strokeRect(x0, y0, w, h);
-    };
     const pv = Math.min(b.h, b.w * 0.24), inset = 10;
     c.fillStyle = '#cfc6b0'; c.fillRect(-hw, -hh, b.w, b.h);   // (stone walls under the eaves)
     hip(-hw + pv - 4, -hh + inset, b.w - 2 * pv + 8, b.h - 2 * inset, '#7d838a', '#6c7279', '#5d6268');   // the main range

@@ -45,6 +45,9 @@ function makeCountryside(d) {
   const nearHouse = (x, y, m) => BUILDINGS.some(b => Math.hypot(b.x - x, b.y - y) < b.br + m);
   const city = MAP.city, inTown = (x, y, m = 0) => !!city && Math.hypot(x - city.x, y - city.y) < city.r + m;
   const area = (WORLD / 8000) ** 2;   // scenery counts scale with the size of the map
+  // the lane network, every map alike (Bocage's standard): each village and farm to its nearest neighbour, unless the
+  // map says otherwise (lanes: n)
+  const LANES = MAP.lanes != null ? MAP.lanes : 1;
   const out = { fields: [], craters: [], bushes: [], roads: [], hedges: [] };
   const FD = MAP.fields || {}, fw = FD.w || [300, 700], fh = FD.h || [220, 560], fieldCount = Math.round(FD.count || 110 * area);
   // farmland stops at the town, the river, the woods and the airfields (fitted round the roads further down)
@@ -85,7 +88,9 @@ function makeCountryside(d) {
       .map(r => [GOALS.map(i => CAP_POINTS[i]).reduce((a, b) => (Math.hypot(b.x - r.x, b.y - r.y) < Math.hypot(a.x - r.x, a.y - r.y) ? b : a)), r]))
     // roads joining objectives side by side (the map's links and connections)
     .concat((MAP.links || []).concat(MAP.connect || []).map(ids => ids.map(id => GOALS.map(i => CAP_POINTS[i]).find(p => p.id === id))).filter(([a, b]) => a && b))
-    .map(nodes => nodes.filter((p, k) => !(k && inTown(p.x, p.y) && inTown(nodes[k - 1].x, nodes[k - 1].y))));   // in town the streets do it
+    .map(nodes => nodes.filter((p, k) => !(k && inTown(p.x, p.y) && inTown(nodes[k - 1].x, nodes[k - 1].y))))   // in town the streets do it
+    // (two objectives with their squares in the same grid town: its own streets join them)
+    .filter(nodes => !(nodes.length === 2 && HAMLETS.some(h => h.pts && nodes.every(q => h.pts.some(t => Math.abs(t.x - q.x) < 1 && Math.abs(t.y - q.y) < 1)))));
   // the bridge a main road from a to b goes over, if it crosses the river (the one mapgen put on its crossing)
   const rv = WATER.river;
   const bridgeOn = (a, b) => {
@@ -102,7 +107,8 @@ function makeCountryside(d) {
   // that runs through the heart of the place), carrying on out along
   // it before bending off, so the street takes it through the houses and it never cuts across them. (A village
   // with no streets is met in the middle; an airfield's streets are its road grid.)
-  const villageAt = (x, y) => HAMLETS.find(h => Math.abs(h.x - x) < 1 && Math.abs(h.y - y) < 1);
+  // (a town with several objectives' squares is the village at each of them: h.pts)
+  const villageAt = (x, y) => HAMLETS.find(h => (h.pts || [h]).some(q => Math.abs(q.x - x) < 1 && Math.abs(q.y - y) < 1));
   const paveStreet = new Set();   // village streets a main road runs down: paved too ('village index,street index')
   // a street: an angle (through the village's middle, 1.2 len long) or a segment { x, y, a, l } (a site's grid);
   // its two ends, each with the way out of it
@@ -110,8 +116,8 @@ function makeCountryside(d) {
     const c = typeof s === 'number' ? { x: h.x, y: h.y, a: s, l: h.len * 1.2 } : s, ex = Math.cos(c.a) * c.l / 2, ey = Math.sin(c.a) * c.l / 2, n = Math.hypot(ex, ey) || 1;
     return [1, -1].map(sg => ({ x: c.x + ex * sg, y: c.y + ey * sg, t: [ex / n * sg, ey / n * sg] }));
   };
-  // would heading out from (x, y) along (tx, ty) for len slant over a runway (shared rule: unclip)?
-  const runways = PADS.filter(p => p.kind === 'runway');
+  // would heading out from (x, y) along (tx, ty) for len slant over a runway or a railway (shared rule: unclip)?
+  const runways = PADS.filter(p => p.kind === 'runway' || p.kind === 'rail');
   const slantsOut = (x, y, tx, ty, len) => runways.some(p => {
     const c = Math.cos(p.a), sn = Math.sin(p.a);
     if (Math.abs(tx * c + ty * sn) <= Math.cos(Math.PI / 2 - 0.44)) return false;   // straight across: fine
@@ -124,7 +130,7 @@ function makeCountryside(d) {
     return Math.hypot(p0.x + sx * t - x, p0.y + sy * t - y) < m;
   };
   // does road r slant over a runway (or along a riverside park) anywhere (the rule: only ever straight across)?
-  const flatPads = runways.concat(PADS.filter(p => p.kind === 'park'));
+  const flatPads = runways.concat(PADS.filter(p => p.kind === 'park'));   // (runways here: railways too)
   const slantsOver = r => {
     for (let k = 0; k < 40; k++) {
       const [x, y] = bezAt(r, k / 40), [x2, y2] = bezAt(r, (k + 1) / 40), tl = Math.hypot(x2 - x, y2 - y) || 1;
@@ -133,13 +139,16 @@ function makeCountryside(d) {
     }
     return false;
   };
-  const meet = (h, ux, uy) => {
+  // (C: which of a town's objectives the road is for, when it has several: its ends are judged from there)
+  const rails = PADS.filter(p => p.kind === 'rail');
+  // (far: how far the road has to go, so a railway beyond where it's going doesn't count)
+  const meet = (h, ux, uy, C = h, far = 2500) => {
     let best = null, bd = -Infinity;
     h.streets.forEach((s, si) => {
       for (const e of streetEnds(h, s)) {
         // the end pointing the right way, and (on a grid) lying on the right side; not one whose way out, bending
         // toward where the road's going, would slant over a runway
-        const ox = e.x - h.x, oy = e.y - h.y, mx = e.t[0] + ux, my = e.t[1] + uy, ml = Math.hypot(mx, my) || 1;
+        const ox = e.x - C.x, oy = e.y - C.y, mx = e.t[0] + ux, my = e.t[1] + uy, ml = Math.hypot(mx, my) || 1;
         // and, as a rule, a street that runs through the heart of the place (a village's middle); on a site's grid,
         // where every street leads to the heart, a free end (not one where the street meets another) instead
         let pull = 0;
@@ -150,7 +159,11 @@ function makeCountryside(d) {
           pull = -Math.min(1, Math.hypot(p0.x + sx * st - H.x, p0.y + sy * st - H.y) / 400);
         }
         const d = e.t[0] * ux + e.t[1] * uy + 0.5 * (ox * ux + oy * uy) / (Math.hypot(ox, oy) || 1) + pull
-          - (runways.length && (slantsOut(e.x, e.y, e.t[0], e.t[1], 300) || slantsOut(e.x, e.y, mx / ml, my / ml, 900)) ? 3 : 0);
+          - (runways.length && (slantsOut(e.x, e.y, e.t[0], e.t[1], 300) || slantsOut(e.x, e.y, mx / ml, my / ml, 900)) ? 3 : 0)
+          // (nor one that would leave the road slanting over a railway on its way: from the end that's across it)
+          - (rails.length && slantsOut(e.x, e.y, ux, uy, far) ? 2 : 0)
+          // (in a town with several objectives: the ends nearest this one)
+          - (h.pts ? Math.hypot(e.x - C.x, e.y - C.y) / 1500 : 0);
         if (d > bd) { bd = d; best = Object.assign({ si }, e); }
       }
     });
@@ -163,9 +176,9 @@ function makeCountryside(d) {
     const ha = villageAt(a.x, a.y), hb = villageAt(b.x, b.y), dx0 = b.x - a.x, dy0 = b.y - a.y, L0 = Math.hypot(dx0, dy0) || 1;
     // (each end picked aiming at where the other one actually joins, not just at the middle of its village)
     const toward = (p, q) => { const l = Math.hypot(q.x - p.x, q.y - p.y) || 1; return [(q.x - p.x) / l, (q.y - p.y) / l]; };
-    let mb = hb && hb.streets.length ? meet(hb, -dx0 / L0, -dy0 / L0) : null;
-    const ma = ha && ha.streets.length ? meet(ha, ...toward(a, mb || b)) : null;
-    if (mb) mb = meet(hb, ...toward(b, ma || a));
+    let mb = hb && hb.streets.length ? meet(hb, -dx0 / L0, -dy0 / L0, b, L0) : null;
+    const ma = ha && ha.streets.length ? meet(ha, ...toward(a, mb || b), a, Math.hypot((mb || b).x - a.x, (mb || b).y - a.y)) : null;
+    if (mb) mb = meet(hb, ...toward(b, ma || a), b, Math.hypot((ma || a).x - b.x, (ma || a).y - b.y));
     if (ma) { A = ma; ta = ma.t; if (paved) paveStreet.add(HAMLETS.indexOf(ha) + ',' + ma.si); }
     if (mb) { B = mb; tb = mb.t; if (paved) paveStreet.add(HAMLETS.indexOf(hb) + ',' + mb.si); }
     const dx = B.x - A.x, dy = B.y - A.y, L = Math.hypot(dx, dy) || 1, R = L * 0.35;
@@ -228,14 +241,14 @@ function makeCountryside(d) {
       st.fixed = true; st.paved = paveStreet.has(HAMLETS.indexOf(h) + ',' + si) || (!!h.site && h.streets.some((_, j) => paveStreet.has(HAMLETS.indexOf(h) + ',' + j)));
       out.roads.push(st);
     });
-    if (MAP.lanes) continue;   // (the map's own lane network, below)
+    if (LANES) continue;   // (the map's own lane network, below)
     let nb = null, nd = Infinity;
     for (const o of HAMLETS) { const dd = Math.hypot(o.x - h.x, o.y - h.y); if (o !== h && dd < nd) { nd = dd; nb = o; } }
     if (nb && !h.big) out.roads.push(makeRoad(h, nb, [rnd(-150, 150), rnd(-150, 150), rnd(-150, 150), rnd(-150, 150)]));
   }
   // a map with lanes: n links every village and farm, big ones too, to its n nearest neighbours (each pair once),
   // for a countryside criss-crossed by lanes
-  if (MAP.lanes) {
+  if (LANES) {
     const done = new Set();
     // which villages can be reached from the main roads (those on the points are on them), as lanes join them up
     const grp = HAMLETS.map((h, i) => i), find = i => (grp[i] === i ? i : (grp[i] = find(grp[i])));
@@ -246,7 +259,7 @@ function makeCountryside(d) {
     const onMain = h => find(HAMLETS.indexOf(h)) === find(MAIN);
     const lane = (h, nb, w = 200) => makeRoad(h, nb, [rnd(-w, w), rnd(-w, w), rnd(-w, w), rnd(-w, w)]);
     for (const h of HAMLETS) {
-      const near = HAMLETS.filter(o => o !== h).sort((a, b) => Math.hypot(a.x - h.x, a.y - h.y) - Math.hypot(b.x - h.x, b.y - h.y)).slice(0, MAP.lanes);
+      const near = HAMLETS.filter(o => o !== h).sort((a, b) => Math.hypot(a.x - h.x, a.y - h.y) - Math.hypot(b.x - h.x, b.y - h.y)).slice(0, LANES);
       for (const nb of near) {
         const key = [HAMLETS.indexOf(h), HAMLETS.indexOf(nb)].sort((a, b) => a - b).join(',');
         if (done.has(key)) continue;
@@ -303,7 +316,9 @@ function makeCountryside(d) {
   {
     let sd = 52711;
     const srnd = (a, b) => { sd = (sd * 16807) % 2147483647; return a + (sd / 2147483647) * (b - a); };
-    const want = MAP.sideTracks != null ? MAP.sideTracks : Math.round(6 * area), CELL = 200, g = new Map();
+    // (as many as the paved roads have length for: one per ~670 of it, the same on every map)
+    const pavedLen = out.roads.filter(r => r.paved && !r.fixed).reduce((a, r) => a + Math.hypot(r[2] - r[0], r[3] - r[1]) + Math.hypot(r[4] - r[2], r[5] - r[3]) + Math.hypot(r[6] - r[4], r[7] - r[5]), 0);
+    const want = MAP.sideTracks != null ? MAP.sideTracks : Math.round(pavedLen / 670), CELL = 200, g = new Map();
     const addPts = (r, id) => { for (let k = 0; k <= 60; k++) { const [x, y] = bezAt(r, k / 60), key = Math.floor(x / CELL) + ',' + Math.floor(y / CELL); if (!g.has(key)) g.set(key, []); g.get(key).push([x, y, id]); } };
     out.roads.forEach(addPts);
     // the road nearest (x, y) within m, other than the one it leaves from (or -1)
@@ -372,8 +387,9 @@ function unclip(roads, { BUILDINGS, WATER, bezAt, PADS = [] }) {
   const inTownPad = (x, y) => towns.some(p => { const dx = x - p.x, dy = y - p.y; return Math.abs(dx * p.c + dy * p.s) < p.w / 2 - 60 && Math.abs(-dx * p.s + dy * p.c) < p.h / 2 - 60; });
   const SQUARE = Math.cos(Math.PI / 2 - 0.44);   // |cos| between road and runway below this: straight across
   // (a riverside park the same: a road crosses it straight, never runs along it)
-  const flat = runways.concat(PADS.filter(p => p.kind === 'park').map(p => Object.assign({ c: Math.cos(p.a), s: Math.sin(p.a) }, p)));
-  // on a runway (or park) at (x, y), heading (tx, ty), and not straight across it
+  // (and a railway: crossed square-on, on a level crossing)
+  const flat = runways.concat(PADS.filter(p => p.kind === 'park' || p.kind === 'rail').map(p => Object.assign({ c: Math.cos(p.a), s: Math.sin(p.a) }, p)));
+  // on a runway (or park, or railway) at (x, y), heading (tx, ty), and not straight across it
   const slant = (x, y, tx, ty) => flat.some(p => {
     const dx = x - p.x, dy = y - p.y;
     if (Math.abs(dx * p.c + dy * p.s) > p.w / 2 + HW || Math.abs(-dx * p.s + dy * p.c) > p.h / 2 + HW) return false;

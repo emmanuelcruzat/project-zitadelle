@@ -28,6 +28,9 @@
      farmsteads               how many small farms to scatter along the lines
      villages?: { taper }     how much smaller the villages get down a line, away from its objective (default 0.55:
                               the point at the attacker's end has a bit over half the houses of the one by the objective)
+     railway?: { pts: [[x, y], ...], station? }   a railway line's course (smoothed), two tracks from edge to edge; station:
+                              the id of a goal built as a station (SITES.station), whose platform straight the line
+                              runs through (its points either side of the station lead in to that straight's ends)
      river?: { pts: [[x, y], ...], width, bridge? }   a river's course (smoothed), bridged wherever a route or main street crosses
                               (bridge: a deck's half width, default BRIDGE_HW; every other bridge is a steel truss)
      hedges?, fields?, lanes?  hedgerow rules, farmland size and the lane network for this map (see shared/countryside.js)
@@ -89,6 +92,20 @@ const SITES = {
     avenue: { w: 230, median: 54 },
     riverPark: { w: 220, reach: 500, step: 90 },   // a park along the river by the town: its width, how far past the town it runs   // the main avenue (the line south of the plaza): its width, and its median's
     house: [52, 88], depth: [46, 58], big: [110, 170], bigDeep: [15, 35], bigChance: 0.35, gaps: 0.04, yard: 0.6, ruins: 0.1, hall: [250, 112], hallRow: 270, church: [175, 100] },
+  // a railway station. The objective is its forecourt (court: a paved square, the capture flag in it), the station
+  // building (building) behind it, then the platform (platform) along the main line: two tracks (rails: how many,
+  // gauge apart) running on out of the station as far as track either way (stopping short of the river and the map's
+  // edge). Beyond the main line the goods yard: sidings (yard: length, where along, how many tracks) with goods wagons
+  // standing on them (wagons, solid like buildings) and goods sheds behind (sheds: [where along, [length, width]]);
+  // a water tower and a signal box (tower, signal: [u, v]). Its little road grid: a street across the front of the
+  // forecourt (stub past each cross street), and a cross street at each end (U out) running south (south) and on north
+  // over the main line on a level crossing, past the goods yard (north), for the roads from that side. The tracks and
+  // platform are PADS (kinds 'rail' and 'platform': flat, crossable, kept clear of fields, hedges, woods and farms;
+  // roads only cross them square-on). early: built before the villages, so they keep off its tracks.
+  station: { early: true, len: 1500, track: 9000, rails: 2, gauge: 46, platform: [620, 40], building: [300, 92], court: [440, 150],
+    street: 115, U: 430, stub: 240, south: 320, north: 300,
+    yard: { len: 1000, at: 1100, tracks: 3 }, sheds: [[170, [240, 92]], [540, [240, 92]]], wagons: 11,
+    tower: [-620, -372], signal: [-250, -358] },
 };
 
 // distance from p to segment ab
@@ -372,6 +389,8 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     return b;
   };
   const dry = (x, y, r) => riverDist(x, y) > (RIVER ? RIVER.hw : 0) + r + 40;
+  // is (x, y) within m of a railway (a station's tracks: PADS of kind 'rail')?
+  const onRail = (x, y, m) => PADS.some(p => p.kind === 'rail' && Math.abs((x - p.x) * Math.cos(p.a) + (y - p.y) * Math.sin(p.a)) < p.w / 2 + m && Math.abs(-(x - p.x) * Math.sin(p.a) + (y - p.y) * Math.cos(p.a)) < p.h / 2 + m);
   // keep at least a tank's width of driveable gap between any two village buildings
   const fits = b => BUILDINGS.every(o => Math.hypot(o.x - b.x, o.y - b.y) > o.br + b.br + 70);
 
@@ -405,7 +424,7 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
       const ca = Math.cos(sa), sn = Math.sin(sa);
       const b = { x: cx + ca * along - sn * off, y: cy + sn * along + ca * off, w, h: d, a: sa + rnd(-0.08, 0.08), kind, s: rnd(0, 1) };
       b.br = Math.hypot(w, d) / 2;
-      if (b.x < 200 || b.y < 200 || b.x > WORLD - 200 || b.y > WORLD - 200 || !fits(b) || inCity(b.x, b.y, 60) || !dry(b.x, b.y, b.br)) continue;
+      if (b.x < 200 || b.y < 200 || b.x > WORLD - 200 || b.y > WORLD - 200 || !fits(b) || inCity(b.x, b.y, 60) || !dry(b.x, b.y, b.br) || onRail(b.x, b.y, b.br + 30)) continue;
       if (onStreet(b, streets, len, cx, cy)) continue;   // (houses on one street keep off the other)
       add(b); placed++;
     }
@@ -419,32 +438,58 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     const a = o.a != null ? o.a : rnd(0, Math.PI), ca = Math.cos(a), sn = Math.sin(a);
     const at = (u, v) => ({ x: p.x + ca * u - sn * v, y: p.y + sn * u + ca * v });   // u along the runway, v across
     const atA = (u, v) => at(u + (S.shift || 0), v);   // the apron side's buildings, moved along the runway by shift
-    const h = { x: p.x, y: p.y, a, len: S.runway ? S.runway[0] : S.cols * (S.blockW[1] + S.street), name: p.name, big: true, site: o.kind, streets: [], b0: BUILDINGS.length };
+    const h = { x: p.x, y: p.y, a, len: S.runway ? S.runway[0] : S.cols ? S.cols * (S.blockW[1] + S.street) : S.len, name: p.name, big: true, site: o.kind, streets: [], b0: BUILDINGS.length };
     // (a line from (u0, v0) to (u1, v1) that stays out of the river, sampled every 40)
+    // (no house already there, a village's, within m of the line either)
+    const b00 = BUILDINGS.length;
+    const freeAt = (u0, v0, u1, v1, m = 70) => { const k = Math.max(1, Math.ceil(Math.hypot(u1 - u0, v1 - v0) / 40)); for (let i = 0; i <= k; i++) { const q = at(u0 + (u1 - u0) * i / k, v0 + (v1 - v0) * i / k); for (let n = 0; n < b00; n++) { const b = BUILDINGS[n]; if (Math.hypot(b.x - q.x, b.y - q.y) < b.br + m) return false; } } return true; };
     const dryAt = (u0, v0, u1, v1, m = 60) => { const k = Math.max(1, Math.ceil(Math.hypot(u1 - u0, v1 - v0) / 40)); for (let i = 0; i <= k; i++) { const q = at(u0 + (u1 - u0) * i / k, v0 + (v1 - v0) * i / k); if (!dry(q.x, q.y, m)) return false; } return true; };
     if (o.kind === 'town') {
       // columns (along u) and rows (along v) of blocks, each its own size, so the blocks are rectangles of all sizes;
       // the streets' lines between them, then shifted so the plaza block sits on the objective
       const nu = S.cols, nv = S.rows, G = S.street;
-      const pi = Math.floor(nu / 2), pj = Math.floor(nv / 2);   // the plaza
+      const [pi, pj] = S.plaza || [Math.floor(nu / 2), Math.floor(nv / 2)];   // the plaza
       // (the town hall's row deep enough for it and its forecourt: hallRow)
       const wu = Array.from({ length: nu }, () => rnd(S.blockW[0], S.blockW[1])), wv = Array.from({ length: nv }, (_, j) => (j === pj + 1 ? S.hallRow : rnd(S.blockH[0], S.blockH[1])));
       // the avenue: the row line just south of the plaza, wider than the other streets (S.avenue.w across)
       const kA = S.avenue ? pj + 1 : -1, gu = () => G, gv = k => (k === kA ? S.avenue.w : G);
       // each line's position (a street's middle): blocks w apart, plus half of each street either side
       const lines = (ws, gap) => ws.reduce((L, w, k) => (L.push(L[k] + gap(k) / 2 + w + gap(k + 1) / 2), L), [0]);
-      let uL = lines(wu, gu), vL = lines(wv, gv);
-      const bu0 = i => (uL[i] + gu(i) / 2 + uL[i + 1] - gu(i + 1) / 2) / 2, bv0 = j => (vL[j] + gv(j) / 2 + vL[j + 1] - gv(j + 1) / 2) / 2;
-      const ou = bu0(pi), ov = bv0(pj);
-      uL = uL.map(x => x - ou); vL = vL.map(x => x - ov);
+      let uL, vL;
       const bu = i => (uL[i] + gu(i) / 2 + uL[i + 1] - gu(i + 1) / 2) / 2, bv = j => (vL[j] + gv(j) / 2 + vL[j + 1] - gv(j + 1) / 2) / 2;   // a block's middle
+      const layout = () => {
+        uL = lines(wu, gu); vL = lines(wv, gv);
+        const ou = bu(pi), ov = bv(pj);
+        uL = uL.map(x => x - ou); vL = vL.map(x => x - ov);
+      };
+      layout();
+      // the other objectives in the town (also): each gets a square of its own, on the block nearest it, the blocks
+      // between stretched or squeezed so that block's middle lands right on the objective
+      const fitTo = (ws, mid, k0, target) => {
+        let k = 0;
+        for (let i = 0; i < ws.length; i++) if (Math.abs(mid(i) - target) < Math.abs(mid(k) - target)) k = i;
+        const between = [], d = (target - mid(k)) * Math.sign(k - k0);
+        for (let i = Math.min(k, k0) + 1; i < Math.max(k, k0); i++) between.push(i);
+        if (between.length) for (const i of between) ws[i] += d / between.length;
+        else if (k !== k0) ws[k] += 2 * d;
+        return k;
+      };
+      const extra = (S.also || []).map(id => def.goals.find(q => q.id === id)).filter(Boolean).map(q => {
+        const dx = q.x - p.x, dy = q.y - p.y, e = { g: q, u: dx * ca + dy * sn, v: -dx * sn + dy * ca };
+        e.i = fitTo(wu, bu, pi, e.u); layout();
+        e.j = fitTo(wv, bv, pj, e.v); layout();
+        return e;
+      });
       // which blocks there are: the outer ones dropped here and there (the corners more often), so the town's edge
       // steps in and out; none in the river
-      const has = {};
+      const has = {}, keep = new Set();
+      for (const [i, j] of [[pi, pj]].concat(extra.map(e => [e.i, e.j]))) for (const dj of [-1, 0, 1]) keep.add(i + ',' + (j + dj));
       for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
         const edges = (i === 0 || i === nu - 1 ? 1 : 0) + (j === 0 || j === nv - 1 ? 1 : 0);
-        if (edges && rnd(0, 1) < (edges === 2 ? S.dropCorner : S.dropEdge)) continue;
+        if (edges && rnd(0, 1) < (edges === 2 ? S.dropCorner : S.dropEdge) && !keep.has(i + ',' + j)) continue;
         if (!dryAt(uL[i] + G / 2, bv(j), uL[i + 1] - G / 2, bv(j), 0) || !dryAt(bu(i), vL[j] + G / 2, bu(i), vL[j + 1] - G / 2, 0)) continue;
+        // (nor where a village already stands)
+        if (!freeAt(uL[i], vL[j], uL[i + 1], vL[j + 1], 0) || !freeAt(uL[i + 1], vL[j], uL[i], vL[j + 1], 0) || !freeAt(uL[i], bv(j), uL[i + 1], bv(j), 0)) continue;
         has[i + ',' + j] = true;
       }
       const there = (i, j) => !!has[i + ',' + j];
@@ -465,9 +510,9 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
               if (k > 0 && k < n && s0 === 0) e0 -= S.stub;
               if (k > 0 && k < n && i === m) e1 += S.stub;
               const c = (L === 'u' ? vL : uL)[k], pt = t => (L === 'u' ? [t, c] : [c, t]);
-              while (e1 - e0 > 200 && !dryAt(...pt(e0), ...pt(e0 + 40))) e0 += 40;
-              while (e1 - e0 > 200 && !dryAt(...pt(e1 - 40), ...pt(e1))) e1 -= 40;
-              if (dryAt(...pt(e0), ...pt(e1))) {
+              while (e1 - e0 > 200 && !(dryAt(...pt(e0), ...pt(e0 + 40)) && freeAt(...pt(e0), ...pt(e0 + 40)))) e0 += 40;
+              while (e1 - e0 > 200 && !(dryAt(...pt(e1 - 40), ...pt(e1)) && freeAt(...pt(e1 - 40), ...pt(e1)))) e1 -= 40;
+              if (dryAt(...pt(e0), ...pt(e1)) && freeAt(...pt(e0), ...pt(e1))) {
                 const sa = a + (L === 'u' ? 0 : Math.PI / 2), mid = pt((e0 + e1) / 2);
                 if (L === 'u' && k === kA) {
                   // the avenue: a carriageway each side of a median of grass and trees (h.medians, for the client)
@@ -485,8 +530,10 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
       runs('v', nu, nv, (j, i) => there(i, j));   // along v: the column lines
       // which block is what: the plaza (an open square with the flag), the church (if the objective has one) facing
       // it from the north and the town hall from the south, parks beside it
+      // (and each other objective's square the same: its church, if it has one, facing it from the north)
       const kind = {};
-      kind[pi + ',' + pj] = 'plaza'; kind[pi + ',' + (pj - 1)] = 'church'; kind[pi + ',' + (pj + 1)] = 'hall';
+      kind[pi + ',' + pj] = 'plaza'; if (g.church) kind[pi + ',' + (pj - 1)] = 'church'; if (S.hall) kind[pi + ',' + (pj + 1)] = 'hall';
+      for (const e of extra) { kind[e.i + ',' + e.j] = 'plaza'; if (e.g.church) kind[e.i + ',' + (e.j - 1)] = 'church'; }
       const nextTo = [[1, 0], [-1, 0], [1, 1], [-1, 1], [1, -1], [-1, -1]].map(([di, dj]) => (pi + di) + ',' + (pj + dj)).filter(k => has[k]);
       for (let k = 0; k < (S.parks || 0) && nextTo.some(q => !kind[q]); k++) {
         let pick; do { pick = nextTo[(rnd(0, nextTo.length)) | 0]; } while (kind[pick]);
@@ -512,7 +559,7 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
           continue;
         }
         if (what === 'park') { const q = at(cu, cv); PARKS.push({ x: q.x, y: q.y, s: Math.max(BW, BH), w: BW, h: BH, a }); continue; }
-        const mark = what === 'church' && g.church ? ['church', S.church, 1] : null;
+        const mark = what === 'church' ? ['church', S.church, 1] : null;
         if (mark) put(cu, cv + mark[2] * (BH / 2 - mark[1][1] / 2), mark[1][0], mark[1][1], a + (mark[2] > 0 ? 0 : Math.PI), mark[0]);
         // a terrace along each side, fronts to the street: the long north and south rows full width, the east and west
         // ones between them; now and then a big building (a warehouse, a hotel) in place of a few houses; a gap here
@@ -548,6 +595,14 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
           if (yu >= 60 && yv >= 40 && rnd(0, 1) < S.yard) put(cu, cv - BH / 2 + dn + deep[0] + 12 + yv / 2, Math.min(yu, rnd(60, 120)), Math.min(yv, rnd(40, 70)), a, rnd(0, 1) < 0.5 ? 'barn' : 'townhouse');
         }
       }
+      // a town with several objectives' squares: they all lead to it (h.pts), and it reaches as far as its grid does
+      // (h.room: how far round its middle h.mid the farms and woods keep off)
+      if (extra.length) {
+        h.pts = [p].concat(extra.map(e => e.g));
+        h.mid = at((uL[0] + uL[nu]) / 2, (vL[0] + vL[nv]) / 2);
+        h.room = Math.hypot(uL[nu] - uL[0], vL[nv] - vL[0]) / 2 + S.stub;
+      }
+      if (S.name) h.name = S.name;
       // a park along the river where it passes the town: a strip of lawn (S.riverPark.w wide) following the bank on the
       // town's side, with a path down it and trees (h.riverPark, for the client), as park PADS so the fields and hedges
       // keep off it
@@ -584,6 +639,53 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
           }
         }
       }
+    }
+    if (o.kind === 'station') {
+      // (v: across the tracks, + toward the forecourt; local sizes from the forecourt's middle, the objective)
+      const cv = S.court[1] / 2, bvv = -cv - 8 - S.building[1] / 2, pv = bvv - S.building[1] / 2 - 8 - S.platform[1] / 2;
+      const mh = S.rails * S.gauge + 20, mv = pv - S.platform[1] / 2 - mh / 2;   // the main line's bed
+      const yh = S.yard.tracks * S.gauge + 20, yv = mv - mh / 2 - 30 - yh / 2;   // the sidings' bed
+      // the main line, out each way until it would run into the river or off the map
+      const inWorld = (u, v) => { const q = at(u, v); return q.x > 60 && q.y > 60 && q.x < WORLD - 60 && q.y < WORLD - 60; };
+      let e0 = 0, e1 = 0;
+      while (e1 < S.track / 2 && inWorld(e1 + 40, mv) && dryAt(e1, mv, e1 + 40, mv, mh / 2 + 20)) e1 += 40;
+      while (-e0 < S.track / 2 && inWorld(e0 - 40, mv) && dryAt(e0 - 40, mv, e0, mv, mh / 2 + 20)) e0 -= 40;
+      PADS.push(Object.assign(at((e0 + e1) / 2, mv), { w: e1 - e0, h: mh, a, kind: 'rail', tracks: S.rails, gauge: S.gauge,
+        fade: [inWorld(e0 - 80, mv), inWorld(e1 + 80, mv)] }));   // (an end short of the map's edge fades out)
+      // (the map's railway, if it runs through here, carries on from each end of the straight: no fading)
+      if (def.railway && def.railway.station === p.id) { const m = PADS[PADS.length - 1]; m.fade = [false, false]; h.line = { a: at(e0, mv), b: at(e1, mv), id: p.id }; }
+      // the sidings, joined to the main line at each end (ladder: how far their middle is from its nearest track)
+      const yu = S.yard.at;
+      PADS.push(Object.assign(at(yu, yv), { w: S.yard.len, h: yh, a, kind: 'rail', tracks: S.yard.tracks, gauge: S.gauge,
+        ladder: (mv - S.gauge * (S.rails - 1) / 2) - (yv + S.gauge * (S.yard.tracks - 1) / 2) }));
+      PADS.push(Object.assign(at(0, pv), { w: S.platform[0], h: S.platform[1], a, kind: 'platform' }));
+      // the station building, its front to the forecourt; the forecourt (a paved square, h.squares); the flag in it
+      add(Object.assign(at(0, bvv), { w: S.building[0], h: S.building[1], a, kind: 'station', s: rnd(0, 1), urban: true }));
+      (h.squares = h.squares || []).push(Object.assign(at(0, 0), { w: S.court[0], h: S.court[1] + 24, a, fountain: false }));
+      // goods wagons standing on the sidings, in strings with gaps
+      const W = 70, ys = k => yv + (k - (S.yard.tracks - 1) / 2) * S.gauge;
+      for (let n = 0, tries = 0; n < S.wagons && tries < 200; tries++) {
+        const k = (rnd(0, S.yard.tracks)) | 0, u = yu - S.yard.len / 2 + 80 + Math.round(rnd(0, (S.yard.len - 160) / (W + 6))) * (W + 6);
+        const q = Object.assign(at(u, ys(k)), { w: W, h: 26, a, kind: 'wagon', s: rnd(0, 1), urban: true });
+        if (BUILDINGS.some(b => b.kind === 'wagon' && Math.hypot(b.x - q.x, b.y - q.y) < W)) continue;
+        add(q); n++;
+      }
+      // the goods sheds behind the sidings, doors to them; the water tower and the signal box
+      for (const [u, [w, d]] of S.sheds) add(Object.assign(at(yu - S.yard.len / 2 + u, yv - yh / 2 - 14 - d / 2), { w, h: d, a, kind: 'goodsshed', s: rnd(0, 1), urban: true }));
+      if (S.tower) add(Object.assign(at(S.tower[0], S.tower[1]), { w: 50, h: 50, a, kind: 'watertower', s: rnd(0, 1), urban: true }));
+      if (S.signal) add(Object.assign(at(S.signal[0], S.signal[1]), { w: 56, h: 34, a, kind: 'signalbox', s: rnd(0, 1), urban: true }));
+      // the grid: the street across the front (on past each cross street by stub), and the cross streets: south from
+      // the front street, north over the tracks
+      const fv = cv + 12 + S.street / 2;
+      let sw = S.stub, se = S.stub;
+      while (sw > 0 && !dryAt(-S.U - sw, fv, -S.U, fv)) sw -= 20;
+      while (se > 0 && !dryAt(S.U, fv, S.U + se, fv)) se -= 20;
+      h.streets.push(Object.assign(at((se - sw) / 2, fv), { a, l: 2 * S.U + sw + se }));
+      h.heart = at(0, fv);
+      let sv = fv + S.south;
+      while (sv > fv + 60 && !dryAt(0, fv, 0, sv) ) sv -= 40;
+      const nv = yv - yh / 2 - S.north;
+      for (const sg of [-1, 1]) h.streets.push(Object.assign(at(sg * S.U, (nv + sv) / 2), { a: a + Math.PI / 2, l: sv - nv }));
     }
     if (o.kind === 'airfield') {
       PADS.push(Object.assign(at(0, 0), { w: S.runway[0], h: S.runway[1], a, kind: 'runway' }));
@@ -765,10 +867,38 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     }
   }
 
-  // villages on the points out in the country, then the town, then farmsteads along the lines
+  // villages on the points out in the country, then the town, then farmsteads along the lines; a site that lays a
+  // railway (early) before all of them, so the villages keep off its tracks
+  const siteOf = p => { const g = def.goals.find(q => q.id === p.id); return g && g.site ? SITES[typeof g.site === 'string' ? g.site : g.site.kind] : null; };
+  const early = CAP_POINTS.filter(p => (siteOf(p) || {}).early);
+  for (const p of early) site(p, def.goals.find(q => q.id === p.id));
+  // the railway (def.railway): a smooth line through its points, laid as short straight pieces of track (rail PADS),
+  // edge to edge; through a station, it runs into either end of the station's straight along it
+  if (def.railway) {
+    const R = def.railway, st = R.station && HAMLETS.find(h => h.line && h.line.id === R.station);
+    const parts = [];
+    if (st) {
+      const { a: A, b: B } = st.line, L = Math.hypot(B.x - A.x, B.y - A.y) || 1, dx = (B.x - A.x) / L, dy = (B.y - A.y) / L;
+      const along = q => (q[0] - A.x) * dx + (q[1] - A.y) * dy;
+      // (each side's points, then a point a little out along the straight, so the curve comes in on its line)
+      parts.push(R.pts.filter(q => along(q) < -200).concat([[A.x - dx * 450, A.y - dy * 450], [A.x, A.y]]));
+      parts.push([[B.x, B.y], [B.x + dx * 450, B.y + dy * 450]].concat(R.pts.filter(q => along(q) > L + 200)));
+    } else parts.push(R.pts);
+    for (const part of parts) {
+      if (part.length < 2) continue;
+      const pts = smooth(part, 120);
+      for (let k = 0; k + 1 < pts.length; k++) {
+        const [ax, ay] = pts[k], [bx, by] = pts[k + 1], l = Math.hypot(bx - ax, by - ay);
+        if (l < 1) continue;
+        PADS.push({ x: (ax + bx) / 2, y: (ay + by) / 2, w: l + 3, h: 112, a: Math.atan2(by - ay, bx - ax), kind: 'rail', tracks: 2, gauge: 46 });
+      }
+    }
+  }
   CAP_POINTS.forEach(p => {
+    if (early.includes(p)) return;
     if (inCity(p.x, p.y, 150)) return;
     const g = def.goals.find(q => q.id === p.id);
+    if (def.goals.some(q => q.site && q.site.also && q.site.also.includes(p.id))) return;   // (its square is in another's town)
     if (g && g.site) { site(p, g); return; }
     // a village on a line has its main street along the line (from the point before it to the one after), so the
     // main road runs down the street rather than through the houses
@@ -793,7 +923,8 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     const x = rnd(450, WORLD - 450), y = rnd(450, WORLD - 450);
     if (Math.min(...segs.map(([a, b]) => segDist(x, y, a.x, a.y, b.x, b.y))) > 1800) continue;
     if (inCity(x, y, 500) || !dry(x, y, 400)) continue;
-    if (HAMLETS.some(h => Math.hypot(h.x - x, h.y - y) < (h.site ? h.len * 0.75 + 450 : h.big ? 1000 : 750))) continue;
+    if (HAMLETS.some(h => Math.hypot((h.mid || h).x - x, (h.mid || h).y - y) < (h.room != null ? h.room + 450 : h.site ? h.len * 0.75 + 450 : h.big ? 1000 : 750))) continue;
+    if (onRail(x, y, 450)) continue;
     if (REARS.some(r => Math.hypot(r.x - x, r.y - y) < 1000)) continue;
     hamlet(x, y, false, null, null);
     farms++;
@@ -852,7 +983,8 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
       if (inCity(x, y, r + 400) || !dry(x, y, r + 120)) continue;
       if (CAP_POINTS.some(p => Math.hypot(p.x - x, p.y - y) < p.r + r + 200)) continue;
       if (REARS.some(q => Math.hypot(q.x - x, q.y - y) < 380 + r + 150)) continue;
-      if (HAMLETS.some(h => Math.hypot(h.x - x, h.y - y) < h.len * 0.6 + r + 150)) continue;
+      if (HAMLETS.some(h => Math.hypot((h.mid || h).x - x, (h.mid || h).y - y) < (h.room != null ? h.room : h.len * 0.6) + r + 150)) continue;
+      if (onRail(x, y, r + 80)) continue;
       if (FORESTS.some(f => Math.hypot(f.x - x, f.y - y) < f.r + r + gap)) continue;
       if (BUILDINGS.some(b => Math.hypot(b.x - x, b.y - y) < r * 1.2 + b.br)) continue;
       // a blob: radius wobbling with two harmonics
