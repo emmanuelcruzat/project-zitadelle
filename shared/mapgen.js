@@ -74,6 +74,21 @@ const SITES = {
     // a second runway: crossing the first at u = at, ang off it; shift moves the apron, its buildings, grid and kit
     // along the runway (to make room for it)
     cross: { len: 2150, at: 500, ang: 0.87, off: -300 }, shift: -300 },
+  // a town on a grid of city blocks, around twice a village's size: cols x rows of rectangular blocks, each column
+  // blockW wide and each row blockH deep (picked anew for each), street apart (wide enough for tanks between the house
+  // fronts); outer blocks dropped now and then (dropCorner, dropEdge) so the edge isn't a straight line; the inner
+  // streets carried on stub past the edge for the roads from outside to come in along; one main avenue past the plaza,
+  // wider, two carriageways either side of a tree-lined median. The middle block is the plaza, a paved square with the
+  // flag; the church (if the objective has one) faces it from the block to the north, and the town hall (hall: its
+  // size) from across the avenue to the south, behind a forecourt with a fountain; park blocks (a lawn with trees)
+  // beside it; the rest lined with
+  // terraced town houses (house: [frontage], depth) facing the streets round a yard, with a big building (big:
+  // [frontage], bigDeep: how much deeper) now and then (bigChance), a shed in the yard (yard), a few gaps and ruins. The whole town
+  // stands on a paved PAD (kind 'town': drawn under the streets, and kept clear of fields, hedges and scrub).
+  town: { cols: 4, rows: 5, blockW: [250, 380], blockH: [150, 220], street: 115, stub: 220, dropCorner: 0.6, dropEdge: 0.3, parks: 1,
+    avenue: { w: 230, median: 54 },
+    riverPark: { w: 220, reach: 500, step: 90 },   // a park along the river by the town: its width, how far past the town it runs   // the main avenue (the line south of the plaza): its width, and its median's
+    house: [52, 88], depth: [46, 58], big: [110, 170], bigDeep: [15, 35], bigChance: 0.35, gaps: 0.04, yard: 0.6, ruins: 0.1, hall: [250, 112], hallRow: 270, church: [175, 100] },
 };
 
 // distance from p to segment ab
@@ -404,7 +419,172 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     const a = o.a != null ? o.a : rnd(0, Math.PI), ca = Math.cos(a), sn = Math.sin(a);
     const at = (u, v) => ({ x: p.x + ca * u - sn * v, y: p.y + sn * u + ca * v });   // u along the runway, v across
     const atA = (u, v) => at(u + (S.shift || 0), v);   // the apron side's buildings, moved along the runway by shift
-    const h = { x: p.x, y: p.y, a, len: S.runway[0], name: p.name, big: true, site: o.kind, streets: [], b0: BUILDINGS.length };
+    const h = { x: p.x, y: p.y, a, len: S.runway ? S.runway[0] : S.cols * (S.blockW[1] + S.street), name: p.name, big: true, site: o.kind, streets: [], b0: BUILDINGS.length };
+    // (a line from (u0, v0) to (u1, v1) that stays out of the river, sampled every 40)
+    const dryAt = (u0, v0, u1, v1, m = 60) => { const k = Math.max(1, Math.ceil(Math.hypot(u1 - u0, v1 - v0) / 40)); for (let i = 0; i <= k; i++) { const q = at(u0 + (u1 - u0) * i / k, v0 + (v1 - v0) * i / k); if (!dry(q.x, q.y, m)) return false; } return true; };
+    if (o.kind === 'town') {
+      // columns (along u) and rows (along v) of blocks, each its own size, so the blocks are rectangles of all sizes;
+      // the streets' lines between them, then shifted so the plaza block sits on the objective
+      const nu = S.cols, nv = S.rows, G = S.street;
+      const pi = Math.floor(nu / 2), pj = Math.floor(nv / 2);   // the plaza
+      // (the town hall's row deep enough for it and its forecourt: hallRow)
+      const wu = Array.from({ length: nu }, () => rnd(S.blockW[0], S.blockW[1])), wv = Array.from({ length: nv }, (_, j) => (j === pj + 1 ? S.hallRow : rnd(S.blockH[0], S.blockH[1])));
+      // the avenue: the row line just south of the plaza, wider than the other streets (S.avenue.w across)
+      const kA = S.avenue ? pj + 1 : -1, gu = () => G, gv = k => (k === kA ? S.avenue.w : G);
+      // each line's position (a street's middle): blocks w apart, plus half of each street either side
+      const lines = (ws, gap) => ws.reduce((L, w, k) => (L.push(L[k] + gap(k) / 2 + w + gap(k + 1) / 2), L), [0]);
+      let uL = lines(wu, gu), vL = lines(wv, gv);
+      const bu0 = i => (uL[i] + gu(i) / 2 + uL[i + 1] - gu(i + 1) / 2) / 2, bv0 = j => (vL[j] + gv(j) / 2 + vL[j + 1] - gv(j + 1) / 2) / 2;
+      const ou = bu0(pi), ov = bv0(pj);
+      uL = uL.map(x => x - ou); vL = vL.map(x => x - ov);
+      const bu = i => (uL[i] + gu(i) / 2 + uL[i + 1] - gu(i + 1) / 2) / 2, bv = j => (vL[j] + gv(j) / 2 + vL[j + 1] - gv(j + 1) / 2) / 2;   // a block's middle
+      // which blocks there are: the outer ones dropped here and there (the corners more often), so the town's edge
+      // steps in and out; none in the river
+      const has = {};
+      for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
+        const edges = (i === 0 || i === nu - 1 ? 1 : 0) + (j === 0 || j === nv - 1 ? 1 : 0);
+        if (edges && rnd(0, 1) < (edges === 2 ? S.dropCorner : S.dropEdge)) continue;
+        if (!dryAt(uL[i] + G / 2, bv(j), uL[i + 1] - G / 2, bv(j), 0) || !dryAt(bu(i), vL[j] + G / 2, bu(i), vL[j + 1] - G / 2, 0)) continue;
+        has[i + ',' + j] = true;
+      }
+      const there = (i, j) => !!has[i + ',' + j];
+      // the town's ground: a paved pad under each block and its half of the streets round it
+      for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) if (there(i, j))
+        PADS.push(Object.assign(at((uL[i] + uL[i + 1]) / 2, (vL[j] + vL[j + 1]) / 2), { w: uL[i + 1] - uL[i], h: vL[j + 1] - vL[j], a, kind: 'town' }));
+      // the streets: each line, wherever a block fronts it, in runs; an inner line's run reaching the edge of the
+      // grid carried on past it (stub) for the roads from outside to come in along
+      const runs = (L, n, m, front) => {
+        for (let k = 0; k <= n; k++) {
+          let s0 = null;
+          for (let i = 0; i <= m; i++) {
+            const on = i < m && (front(i, k - 1) || front(i, k));
+            if (on && s0 == null) s0 = i;
+            if (!on && s0 != null) {
+              let e0 = (L === 'u' ? uL : vL)[s0], e1 = (L === 'u' ? uL : vL)[i];
+              const in0 = e0, in1 = e1;   // (the run inside the town, before the stubs)
+              if (k > 0 && k < n && s0 === 0) e0 -= S.stub;
+              if (k > 0 && k < n && i === m) e1 += S.stub;
+              const c = (L === 'u' ? vL : uL)[k], pt = t => (L === 'u' ? [t, c] : [c, t]);
+              while (e1 - e0 > 200 && !dryAt(...pt(e0), ...pt(e0 + 40))) e0 += 40;
+              while (e1 - e0 > 200 && !dryAt(...pt(e1 - 40), ...pt(e1))) e1 -= 40;
+              if (dryAt(...pt(e0), ...pt(e1))) {
+                const sa = a + (L === 'u' ? 0 : Math.PI / 2), mid = pt((e0 + e1) / 2);
+                if (L === 'u' && k === kA) {
+                  // the avenue: a carriageway each side of a median of grass and trees (h.medians, for the client)
+                  const off = S.avenue.median / 2 + 34;
+                  for (const sg of [-1, 1]) h.streets.push(Object.assign(at(mid[0], mid[1] + sg * off), { a: sa, l: e1 - e0 }));
+                  (h.medians = h.medians || []).push(Object.assign(at(...pt((in0 + in1) / 2)), { a: sa, l: in1 - in0 - 60, w: S.avenue.median }));
+                } else h.streets.push(Object.assign(at(...mid), { a: sa, l: e1 - e0 }));
+              }
+              s0 = null;
+            }
+          }
+        }
+      };
+      runs('u', nv, nu, (i, j) => there(i, j));   // along u: the row lines
+      runs('v', nu, nv, (j, i) => there(i, j));   // along v: the column lines
+      // which block is what: the plaza (an open square with the flag), the church (if the objective has one) facing
+      // it from the north and the town hall from the south, parks beside it
+      const kind = {};
+      kind[pi + ',' + pj] = 'plaza'; kind[pi + ',' + (pj - 1)] = 'church'; kind[pi + ',' + (pj + 1)] = 'hall';
+      const nextTo = [[1, 0], [-1, 0], [1, 1], [-1, 1], [1, -1], [-1, -1]].map(([di, dj]) => (pi + di) + ',' + (pj + dj)).filter(k => has[k]);
+      for (let k = 0; k < (S.parks || 0) && nextTo.some(q => !kind[q]); k++) {
+        let pick; do { pick = nextTo[(rnd(0, nextTo.length)) | 0]; } while (kind[pick]);
+        kind[pick] = 'park';
+      }
+      const put = (u, v, w, d, ang, kd) => {
+        const q = at(u, v), b = { x: q.x, y: q.y, w, h: d, a: ang, kind: kd, s: rnd(0, 1), urban: true };
+        if (q.x < 150 || q.y < 150 || q.x > WORLD - 150 || q.y > WORLD - 150 || !dry(q.x, q.y, Math.hypot(w, d) / 2)) return;
+        add(b);
+      };
+      for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
+        if (!there(i, j)) continue;
+        const cu = bu(i), cv = bv(j), BW = wu[i], BH = wv[j], what = kind[i + ',' + j];
+        // (paved squares, for the client: h.squares, each with a fountain or not)
+        const square = (u, v, w, d, fountain) => (h.squares = h.squares || []).push(Object.assign(at(u, v), { w, h: d, a, fountain }));
+        if (what === 'plaza') { square(cu, cv, BW, BH, false); continue; }
+        if (what === 'hall') {
+          // the town hall across the back of its block, and its forecourt in front, opening onto the avenue: a paved
+          // square with a fountain
+          const hw = Math.min(S.hall[0], BW - 20), hd = Math.min(S.hall[1], BH - 70);
+          put(cu, cv + BH / 2 - hd / 2 - 4, hw, hd, a + Math.PI, 'townhall');
+          square(cu, cv - BH / 2 + (BH - hd - 8) / 2, BW, BH - hd - 8, true);
+          continue;
+        }
+        if (what === 'park') { const q = at(cu, cv); PARKS.push({ x: q.x, y: q.y, s: Math.max(BW, BH), w: BW, h: BH, a }); continue; }
+        const mark = what === 'church' && g.church ? ['church', S.church, 1] : null;
+        if (mark) put(cu, cv + mark[2] * (BH / 2 - mark[1][1] / 2), mark[1][0], mark[1][1], a + (mark[2] > 0 ? 0 : Math.PI), mark[0]);
+        // a terrace along each side, fronts to the street: the long north and south rows full width, the east and west
+        // ones between them; now and then a big building (a warehouse, a hotel) in place of a few houses; a gap here
+        // and there, and the odd ruin
+        const dn = rnd(S.depth[0], S.depth[1]), ds = rnd(S.depth[0], S.depth[1]);
+        const N = { u0: cu - BW / 2, u1: cu + BW / 2, v: cv - BH / 2, d: dn, along: true, face: 0 };
+        const So = { u0: cu - BW / 2, u1: cu + BW / 2, v: cv + BH / 2, d: ds, along: true, face: Math.PI };
+        const rows = mark ? [mark[2] > 0 ? N : So] : [N, So,
+          { u0: cv - BH / 2 + dn + 4, u1: cv + BH / 2 - ds - 4, v: cu - BW / 2, d: rnd(S.depth[0], S.depth[1]), along: false, face: -Math.PI / 2 },
+          { u0: cv - BH / 2 + dn + 4, u1: cv + BH / 2 - ds - 4, v: cu + BW / 2, d: rnd(S.depth[0], S.depth[1]), along: false, face: Math.PI / 2 }];
+        let deep = [0, 0];   // (how far the big buildings reach into the yard, north and south)
+        for (const r of rows) {
+          const inward = r.v < (r.along ? cv : cu) ? 1 : -1;
+          let t = r.u0;
+          while (r.u1 - t >= S.house[0]) {
+            // (a big one clear of the block's corners, where it'd reach into the side rows)
+            const room = r.u1 - S.depth[1] - 8 - t, big = r.along && rows.length > 1 && t >= r.u0 + S.depth[1] + 8 && room >= S.big[0] && rnd(0, 1) < S.bigChance;
+            let w = big ? rnd(S.big[0], Math.min(S.big[1], room)) : rnd(S.house[0], S.house[1]);
+            if (r.u1 - t - w < S.house[0]) w = r.u1 - t;   // (the last one takes up what's left)
+            const d = big ? Math.min(r.d + rnd(S.bigDeep[0], S.bigDeep[1]), BH / 2 - 8) : r.d;
+            const mt = t + w / 2, mv = r.v + inward * d / 2;
+            if (rnd(0, 1) > S.gaps) {
+              const kd = rnd(0, 1) < S.ruins ? 'ruin' : big ? 'block' : 'townhouse';
+              if (r.along) put(mt, mv, w, d, a + r.face, kd); else put(mv, mt, w, d, a + r.face, kd);
+              if (big) deep[r === N ? 0 : 1] = Math.max(deep[r === N ? 0 : 1], d - r.d);
+            }
+            t += w + rnd(0, 3);
+          }
+        }
+        // a workshop or shed in the yard, if there's room for one (YARD)
+        if (!mark) {
+          const sideW = 48, yu = BW - 2 * (sideW + 8) - 16, yv = BH - dn - ds - deep[0] - deep[1] - 24;
+          if (yu >= 60 && yv >= 40 && rnd(0, 1) < S.yard) put(cu, cv - BH / 2 + dn + deep[0] + 12 + yv / 2, Math.min(yu, rnd(60, 120)), Math.min(yv, rnd(40, 70)), a, rnd(0, 1) < 0.5 ? 'barn' : 'townhouse');
+        }
+      }
+      // a park along the river where it passes the town: a strip of lawn (S.riverPark.w wide) following the bank on the
+      // town's side, with a path down it and trees (h.riverPark, for the client), as park PADS so the fields and hedges
+      // keep off it
+      if (S.riverPark && RIVER) {
+        const W = S.riverPark.w, reach = Math.hypot(uL[nu] - uL[0], vL[nv] - vL[0]) / 2 + S.riverPark.reach, rp = RIVER.pts;
+        // (the whole width of the strip clear of the town's blocks and their streets)
+        const onTown = (x, y) => PADS.some(q => q.kind === 'town' && Math.abs((x - q.x) * Math.cos(q.a) + (y - q.y) * Math.sin(q.a)) < q.w / 2 + W / 2 + 30 && Math.abs(-(x - q.x) * Math.sin(q.a) + (y - q.y) * Math.cos(q.a)) < q.h / 2 + W / 2 + 30);
+        let run = [], best = [];
+        for (let k = 1; k + 1 < rp.length; k++) {
+          const [x, y] = rp[k], tx = rp[k + 1][0] - rp[k - 1][0], ty = rp[k + 1][1] - rp[k - 1][1], tl = Math.hypot(tx, ty) || 1;
+          let nx = -ty / tl, ny = tx / tl;
+          if (nx * (p.x - x) + ny * (p.y - y) < 0) { nx = -nx; ny = -ny; }   // (the bank on the town's side)
+          const off = RIVER.hw + 50 + W / 2, q = [x + nx * off, y + ny * off];
+          const ok = Math.hypot(q[0] - p.x, q[1] - p.y) < reach && dry(q[0], q[1], W / 2 - 10) && !onTown(q[0], q[1]);
+          if (ok) run.push(q); else { if (run.length > best.length) best = run; run = []; }
+        }
+        if (run.length > best.length) best = run;
+        // (every ~S.riverPark.step along it: the points it's drawn through)
+        const pts = [];
+        for (const q of best) if (!pts.length || Math.hypot(q[0] - pts[pts.length - 1][0], q[1] - pts[pts.length - 1][1]) >= S.riverPark.step) pts.push(q);
+        if (pts.length >= 3) {
+          h.riverPark = { pts, w: W };
+          for (let k = 0; k + 1 < pts.length; k++) {
+            const [ax, ay] = pts[k], [bx, by] = pts[k + 1];
+            // (none by a bridge: the road onto it crosses the park at the bridge's own slant)
+            if (RIVER.bridges.some(br => Math.hypot(br.x - (ax + bx) / 2, br.y - (ay + by) / 2) < RIVER.hw + W + 120)) continue;
+            PADS.push({ x: (ax + bx) / 2, y: (ay + by) / 2, w: Math.hypot(bx - ax, by - ay) + 40, h: W, a: Math.atan2(by - ay, bx - ax), kind: 'park' });
+          }
+          // and the town's streets stop at the park's edge (no stub running on into it)
+          const onPark = (x, y) => PADS.some(q => q.kind === 'park' && Math.abs((x - q.x) * Math.cos(q.a) + (y - q.y) * Math.sin(q.a)) < q.w / 2 + 10 && Math.abs(-(x - q.x) * Math.sin(q.a) + (y - q.y) * Math.cos(q.a)) < q.h / 2 + 10);
+          for (const st of h.streets) for (const sg of [-1, 1]) {
+            const c = Math.cos(st.a) * sg, sn = Math.sin(st.a) * sg;
+            while (st.l > 200 && onPark(st.x + c * st.l / 2, st.y + sn * st.l / 2)) { st.l -= 20; st.x -= c * 10; st.y -= sn * 10; }
+          }
+        }
+      }
+    }
     if (o.kind === 'airfield') {
       PADS.push(Object.assign(at(0, 0), { w: S.runway[0], h: S.runway[1], a, kind: 'runway' }));
       // (slid along its own line by off, so it reaches further one way than the other)
@@ -613,7 +793,7 @@ function buildMap(def, { WORLD, CAP_R, sideOf = x => x }) {
     const x = rnd(450, WORLD - 450), y = rnd(450, WORLD - 450);
     if (Math.min(...segs.map(([a, b]) => segDist(x, y, a.x, a.y, b.x, b.y))) > 1800) continue;
     if (inCity(x, y, 500) || !dry(x, y, 400)) continue;
-    if (HAMLETS.some(h => Math.hypot(h.x - x, h.y - y) < (h.big ? 1000 : 750))) continue;
+    if (HAMLETS.some(h => Math.hypot(h.x - x, h.y - y) < (h.site ? h.len * 0.75 + 450 : h.big ? 1000 : 750))) continue;
     if (REARS.some(r => Math.hypot(r.x - x, r.y - y) < 1000)) continue;
     hamlet(x, y, false, null, null);
     farms++;

@@ -123,11 +123,12 @@ function makeCountryside(d) {
     const [p0, p1] = streetEnds(h, s), sx = p1.x - p0.x, sy = p1.y - p0.y, t = Math.max(0, Math.min(1, ((x - p0.x) * sx + (y - p0.y) * sy) / (sx * sx + sy * sy || 1)));
     return Math.hypot(p0.x + sx * t - x, p0.y + sy * t - y) < m;
   };
-  // does road r slant over a runway anywhere (the rule: only ever straight across)?
+  // does road r slant over a runway (or along a riverside park) anywhere (the rule: only ever straight across)?
+  const flatPads = runways.concat(PADS.filter(p => p.kind === 'park'));
   const slantsOver = r => {
     for (let k = 0; k < 40; k++) {
       const [x, y] = bezAt(r, k / 40), [x2, y2] = bezAt(r, (k + 1) / 40), tl = Math.hypot(x2 - x, y2 - y) || 1;
-      if (runways.some(p => { const c = Math.cos(p.a), sn = Math.sin(p.a), dx = x - p.x, dy = y - p.y;
+      if (flatPads.some(p => { const c = Math.cos(p.a), sn = Math.sin(p.a), dx = x - p.x, dy = y - p.y;
         return Math.abs(dx * c + dy * sn) < p.w / 2 + 30 && Math.abs(-dx * sn + dy * c) < p.h / 2 + 30 && Math.abs(((x2 - x) * c + (y2 - y) * sn) / tl) > Math.cos(Math.PI / 2 - 0.44); })) return true;
     }
     return false;
@@ -168,6 +169,8 @@ function makeCountryside(d) {
     if (ma) { A = ma; ta = ma.t; if (paved) paveStreet.add(HAMLETS.indexOf(ha) + ',' + ma.si); }
     if (mb) { B = mb; tb = mb.t; if (paved) paveStreet.add(HAMLETS.indexOf(hb) + ',' + mb.si); }
     const dx = B.x - A.x, dy = B.y - A.y, L = Math.hypot(dx, dy) || 1, R = L * 0.35;
+    // (two ends close together: just a straight link, no bends to double back on)
+    if (L < 300) { const r = [A.x, A.y, A.x + dx / 3, A.y + dy / 3, A.x + dx * 2 / 3, A.y + dy * 2 / 3, B.x, B.y]; r.lock = [!!ta, !!tb]; return r; }
     const c1 = ta ? [A.x + ta[0] * R - ta[1] * j[0] * 0.3, A.y + ta[1] * R + ta[0] * j[0] * 0.3] : [A.x + dx * 0.33 + j[0], A.y + dy * 0.33 + j[1]];
     const c2 = tb ? [B.x + tb[0] * R - tb[1] * j[2] * 0.3, B.y + tb[1] * R + tb[0] * j[2] * 0.3] : [A.x + dx * 0.66 + j[2], A.y + dy * 0.66 + j[3]];
     const r = [A.x, A.y, c1[0], c1[1], c2[0], c2[1], B.x, B.y];
@@ -364,9 +367,14 @@ function unclip(roads, { BUILDINGS, WATER, bezAt, PADS = [] }) {
     return Math.abs(dx * c + dy * s) < b.w / 2 + HW && Math.abs(-dx * s + dy * c) < b.h / 2 + HW;
   });
   const runways = PADS.filter(p => p.kind === 'runway').map(p => Object.assign({ c: Math.cos(p.a), s: Math.sin(p.a) }, p));
+  // a grid town's blocks (a road from outside goes round the town, or joins its streets at the edge: never across it)
+  const towns = PADS.filter(p => p.kind === 'town').map(p => Object.assign({ c: Math.cos(p.a), s: Math.sin(p.a) }, p));
+  const inTownPad = (x, y) => towns.some(p => { const dx = x - p.x, dy = y - p.y; return Math.abs(dx * p.c + dy * p.s) < p.w / 2 - 60 && Math.abs(-dx * p.s + dy * p.c) < p.h / 2 - 60; });
   const SQUARE = Math.cos(Math.PI / 2 - 0.44);   // |cos| between road and runway below this: straight across
-  // on a runway at (x, y), heading (tx, ty), and not straight across it
-  const slant = (x, y, tx, ty) => runways.some(p => {
+  // (a riverside park the same: a road crosses it straight, never runs along it)
+  const flat = runways.concat(PADS.filter(p => p.kind === 'park').map(p => Object.assign({ c: Math.cos(p.a), s: Math.sin(p.a) }, p)));
+  // on a runway (or park) at (x, y), heading (tx, ty), and not straight across it
+  const slant = (x, y, tx, ty) => flat.some(p => {
     const dx = x - p.x, dy = y - p.y;
     if (Math.abs(dx * p.c + dy * p.s) > p.w / 2 + HW || Math.abs(-dx * p.s + dy * p.c) > p.h / 2 + HW) return false;
     return Math.abs(tx * p.c + ty * p.s) > SQUARE;
@@ -376,8 +384,8 @@ function unclip(roads, { BUILDINGS, WATER, bezAt, PADS = [] }) {
     let hits = 0, wet = 0, prev = bezAt(r, 0);
     for (let k = 0; k <= n; k++) {
       const [x, y] = bezAt(r, k / n), nx = bezAt(r, Math.min(1, (k + 1) / n)), tx = nx[0] - prev[0], ty = nx[1] - prev[1], tl = Math.hypot(tx, ty) || 1;
-      if (inHouse(x, y)) hits++;
-      if (runways.length && slant(x, y, tx / tl, ty / tl)) hits++;
+      if (inHouse(x, y) || (towns.length && inTownPad(x, y))) hits++;
+      if (flat.length && slant(x, y, tx / tl, ty / tl)) hits++;
       if (WATER.hit(x, y, 20)) wet++;
       prev = [x, y];
     }

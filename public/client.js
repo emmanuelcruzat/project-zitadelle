@@ -2720,12 +2720,14 @@ function addMarks(t) {
 const PALETTE = Object.assign({
   ground: '#b8ae79', fields: ['#c3b679', '#aeab6d', '#bfae6a', '#b3a76b', '#c9bc84'], fieldRows: 'rgba(80,65,30,0.08)',
   road: '#a99a6b', roadW: 54, roadFade: 190, paved: '#8b877b', pavedW: 60, grid: 'rgba(70,58,25,0.07)',
+  townGround: '#aaa595', townEdge: 'rgba(160,154,136,0.45)',
+  cars: ['#3b3f3a', '#5a4a3a', '#2f3640', '#6b6250', '#4a5a48', '#7a3a30', '#2a2a2a', '#6e6a60'],
   forestFloor: 'rgba(78,86,46,0.75)', forestTrees: ['#4d5c2c', '#56662f', '#465428', '#5d6b35', '#3f4c24'],
   trees: ['#5d6b35', '#66733a', '#56632f'], bushes: '#6d7440', hedgeShrubs: ['#56652f', '#4e5d2b', '#5f6d34', '#485526'], hedgeTree: '#45532a', hedgeFloor: 'rgba(84,90,48,0.55)', gardens: ['#8e8f4f', '#9c9156', '#7f8748'], lawn: 'rgba(112,128,70,0.85)',
   craterA: 'rgba(95,80,45,0.35)', craterB: 'rgba(60,50,28,0.35)',
   mapBg: '#8e865a', mapGround: '#a39a68', mapForest: 'rgba(70,90,45,0.75)', minimap: 'rgba(184,174,121,0.85)',
 }, ((window.ZFRONTS || []).find(f => f.id === MAP.front) || {}).palette, MAP.palette, ((CONDS.SEASONS || {})[window.ZSEASON] || {}).palette);
-const decor = { fields: [], craters: [], bushes: [], roads: [], hedges: [], gardens: [], trees: [], lawns: [] };
+const decor = { fields: [], craters: [], bushes: [], roads: [], hedges: [], gardens: [], trees: [], lawns: [], medians: [], riverParks: [], cars: [] };
 const rpickC = arr => arr[Math.floor(Math.random() * arr.length)];
 (function genDecor() {
   // seeded so every player sees the same steppe
@@ -2762,9 +2764,48 @@ const rpickC = arr => arr[Math.floor(Math.random() * arr.length)];
     }
     f.trees.sort((p, q) => p.r - q.r);   // big crowns on top
   }
-  for (const pk of PARKS) {   // town parks: a few trees on a lawn
+  for (const pk of PARKS) {   // town parks: a few trees on a lawn (a grid town's: a whole block, w x h, and more of them)
     decor.lawns.push(pk);
+    if (pk.w) {
+      const ca = Math.cos(pk.a), sa = Math.sin(pk.a);
+      for (let i = 0; i < 7; i++) { const u = rnd(-pk.w * 0.36, pk.w * 0.36), v = rnd(-pk.h * 0.36, pk.h * 0.36); decor.trees.push({ x: pk.x + ca * u - sa * v, y: pk.y + sa * u + ca * v, r: rnd(18, 28), c: rpick(PALETTE.trees) }); }
+      continue;
+    }
     for (let i = 0; i < 4; i++) decor.trees.push({ x: pk.x + rnd(-pk.s / 3, pk.s / 3), y: pk.y + rnd(-pk.s / 3, pk.s / 3), r: rnd(16, 26), c: rpick(PALETTE.trees) });
+  }
+  // a grid town's (shared/mapgen.js SITES.town) avenue median and riverside park, their trees, and cars parked along its
+  // streets (scenery only: they don't stop a tank)
+  for (const h of HAMLETS) {
+    if (h.site !== 'town') continue;
+    for (const m of h.medians || []) {
+      decor.medians.push(m);
+      const ca = Math.cos(m.a), sa = Math.sin(m.a);
+      for (let t = -m.l / 2 + 30; t < m.l / 2 - 20; t += rnd(62, 80)) decor.trees.push({ x: m.x + ca * t, y: m.y + sa * t, r: rnd(15, 21), c: rpick(PALETTE.trees) });
+    }
+    if (h.riverPark) {
+      const rp = h.riverPark;
+      decor.riverParks.push(rp);
+      for (let k = 0; k + 1 < rp.pts.length; k++) {
+        const [ax, ay] = rp.pts[k], [bx, by] = rp.pts[k + 1], l = Math.hypot(bx - ax, by - ay) || 1, nx = -(by - ay) / l, ny = (bx - ax) / l;
+        for (let i = 0; i < 3; i++) {
+          if (rnd(0, 1) < 0.3) continue;
+          const t = rnd(0, 1), side = rnd(0, 1) < 0.5 ? -1 : 1, o = side * rnd(32, rp.w / 2 - 22);   // (either side of the path)
+          decor.trees.push({ x: ax + (bx - ax) * t + nx * o, y: ay + (by - ay) * t + ny * o, r: rnd(18, 30), c: rpick(PALETTE.trees) });
+        }
+      }
+    }
+    const segs = h.streets.map(st => ({ st, c: Math.cos(st.a), s: Math.sin(st.a) }));
+    const nearOther = (x, y, me) => segs.some(o => o.st !== me && Math.abs((x - o.st.x) * o.c + (y - o.st.y) * o.s) < o.st.l / 2 + 20 && Math.abs(-(x - o.st.x) * o.s + (y - o.st.y) * o.c) < 75);
+    for (const { st, c: ca, s: sa } of segs) for (const side of [-1, 1]) {
+      for (let t = -st.l / 2 + 50; t < st.l / 2 - 50; t += rnd(52, 150)) {
+        if (rnd(0, 1) < 0.45) continue;
+        const o = side * 43, x = st.x + ca * t - sa * o, y = st.y + sa * t + ca * o;   // (at the kerb, just off the carriageway)
+        const onMedian = (h.medians || []).some(m => Math.abs((x - m.x) * Math.cos(m.a) + (y - m.y) * Math.sin(m.a)) < m.l / 2 + 40 && Math.abs(-(x - m.x) * Math.sin(m.a) + (y - m.y) * Math.cos(m.a)) < m.w / 2 + 14);
+        if (onMedian || nearOther(x, y, st) || nearHouse(x, y, 4) || WATER.hit(x, y, 30)) continue;
+        decor.cars.push({ x, y, a: st.a + (rnd(0, 1) < 0.5 ? 0 : Math.PI) + rnd(-0.06, 0.06), l: rnd(40, 48), w: rnd(18, 21), c: rpick(PALETTE.cars), burnt: rnd(0, 1) < 0.12 });
+        t += 30;
+      }
+    }
   }
   for (const h of HAMLETS) {
     if (h.site) continue;   // an airfield: no orchard on the runway
@@ -3067,7 +3108,7 @@ function drawTown(c) {
   g.addColorStop(0, 'rgba(150,143,128,0.9)'); g.addColorStop(0.6, 'rgba(160,150,120,0.55)'); g.addColorStop(1, 'rgba(160,150,120,0)');
   c.fillStyle = g; c.beginPath(); c.arc(city.x, city.y, city.r + 300, 0, TAU); c.fill();
   c.fillStyle = PALETTE.lawn;
-  for (const l of decor.lawns) if (inView(l.x, l.y, l.s)) { c.beginPath(); c.arc(l.x, l.y, l.s * 0.6, 0, TAU); c.fill(); }
+  for (const l of decor.lawns) if (!l.w && inView(l.x, l.y, l.s)) { c.beginPath(); c.arc(l.x, l.y, l.s * 0.6, 0, TAU); c.fill(); }
   c.lineCap = 'round'; c.lineJoin = 'round';
   for (const [dw, col] of [[0, 'rgba(110,104,92,0.55)'], [-24, 'rgba(132,126,112,0.8)']]) {
     c.strokeStyle = col;
@@ -3083,11 +3124,84 @@ function drawTown(c) {
 // in the dirt roads' colour.
 function drawPads(c) {
   for (const p of PADS) {
+    if (p.kind === 'town' || p.kind === 'park') continue;   // (a town's ground and its riverside park: drawTownGround)
     if (!inView(p.x, p.y, Math.max(p.w, p.h) / 2 + 20)) continue;
     const hw = p.w / 2, hh = p.h / 2;
     c.save(); c.translate(p.x, p.y); c.rotate(p.a);
     // all of it plain packed dirt in the dirt roads' colour (whatever the front's palette makes it)
     c.fillStyle = PALETTE.road; c.fillRect(-hw, -hh, p.w, p.h);
+    c.restore();
+  }
+}
+// a grid town's ground (shared/mapgen.js SITES.town): one paved square under its streets and blocks, its edge
+// softened into the grass
+function drawTownGround(c) {
+  // its riverside park first, under the town (so the town's ground covers the lawn where they meet): a band of lawn
+  // along the bank, a gravel path down the middle
+  for (const rp of decor.riverParks) {
+    c.lineCap = 'round'; c.lineJoin = 'round';
+    for (const [w, col] of [[rp.w, PALETTE.lawn], [16, 'rgba(190,180,150,0.75)']]) {
+      c.strokeStyle = col; c.lineWidth = w; c.beginPath();
+      rp.pts.forEach(([x, y], k) => (k ? c.lineTo(x, y) : c.moveTo(x, y))); c.stroke();
+    }
+    c.lineCap = 'butt'; c.lineJoin = 'miter';
+  }
+  // (one pad per block: all their soft edges first, then the ground over them, so no edge tints a neighbour)
+  for (const [m, col] of [[50, PALETTE.townEdge], [0, PALETTE.townGround]]) for (const p of PADS) {
+    if (p.kind !== 'town' || !inView(p.x, p.y, Math.max(p.w, p.h) / 2 + 60)) continue;
+    c.save(); c.translate(p.x, p.y); c.rotate(p.a);
+    c.fillStyle = col; c.fillRect(-p.w / 2 - m, -p.h / 2 - m, p.w + 2 * m, p.h + 2 * m);
+    c.restore();
+  }
+  // its squares (the plaza, the town hall's forecourt): plain stone paving inside a kerb, and a fountain
+  for (const h of HAMLETS) for (const q of h.squares || []) {
+    if (!inView(q.x, q.y, Math.max(q.w, q.h))) continue;
+    c.save(); c.translate(q.x, q.y); c.rotate(q.a);
+    const w = q.w - 24, d = q.h - 24;
+    c.fillStyle = '#c4bca6'; c.fillRect(-w / 2, -d / 2, w, d);
+    c.strokeStyle = '#a69d86'; c.lineWidth = 5; c.strokeRect(-w / 2, -d / 2, w, d);
+    if (q.fountain) {
+      const r = Math.min(w, d) * 0.3;
+      c.fillStyle = '#b3aa92'; c.beginPath(); c.arc(0, 0, r, 0, TAU); c.fill();
+      c.fillStyle = '#6f909b'; c.beginPath(); c.arc(0, 0, r - 6, 0, TAU); c.fill();
+      c.fillStyle = 'rgba(200,225,230,0.5)'; c.beginPath(); c.arc(0, 0, r * 0.45, 0, TAU); c.fill();
+      c.fillStyle = '#c9c0a9'; c.beginPath(); c.arc(0, 0, r * 0.2, 0, TAU); c.fill();
+      c.strokeStyle = 'rgba(70,62,45,0.5)'; c.lineWidth = 1.5; c.beginPath(); c.arc(0, 0, r, 0, TAU); c.stroke();
+    }
+    c.restore();
+  }
+  // the avenue's median: a strip of grass between its carriageways, a kerb along it
+  for (const m of decor.medians) {
+    if (!inView(m.x, m.y, m.l / 2)) continue;
+    c.save(); c.translate(m.x, m.y); c.rotate(m.a);
+    c.fillStyle = '#c9c3b0'; c.fillRect(-m.l / 2 - 4, -m.w / 2 - 4, m.l + 8, m.w + 8);
+    c.fillStyle = PALETTE.lawn; c.fillRect(-m.l / 2, -m.w / 2, m.l, m.w);
+    c.restore();
+  }
+  // its park blocks: a lawn the size of the block, with a gravel path round it
+  for (const l of decor.lawns) {
+    if (!l.w || !inView(l.x, l.y, l.w)) continue;
+    c.save(); c.translate(l.x, l.y); c.rotate(l.a);
+    c.fillStyle = PALETTE.lawn; c.fillRect(-l.w / 2, -l.h / 2, l.w, l.h);
+    c.strokeStyle = 'rgba(190,180,150,0.7)'; c.lineWidth = 8; c.strokeRect(-l.w / 2 + 18, -l.h / 2 + 18, l.w - 36, l.h - 36);
+    c.restore();
+  }
+}
+// cars parked along a grid town's streets (decor.cars): a 1940s saloon from above, its shadow, the bonnet and boot
+// either side of the cabin, the windscreen; a burnt-out one charred black with its glass gone
+function drawCars(c) {
+  for (const k of decor.cars) {
+    if (!inView(k.x, k.y, 40)) continue;
+    const hl = k.l / 2, hw = k.w / 2;
+    c.save(); c.translate(k.x, k.y); c.rotate(k.a);
+    c.fillStyle = 'rgba(30,25,15,0.3)'; c.fillRect(-hl + 3, -hw + 4, k.l, k.w);
+    c.fillStyle = k.burnt ? '#2b2724' : k.c;
+    c.beginPath(); c.roundRect(-hl, -hw, k.l, k.w, 6); c.fill();
+    c.strokeStyle = 'rgba(15,12,8,0.6)'; c.lineWidth = 1.5; c.stroke();
+    // the cabin roof, a shade lighter, and the windscreen ahead of it
+    c.fillStyle = k.burnt ? '#3a3330' : 'rgba(255,255,255,0.13)'; c.fillRect(-hl * 0.32, -hw + 2.5, k.l * 0.42, k.w - 5);
+    c.fillStyle = k.burnt ? '#1c1a18' : 'rgba(170,190,200,0.75)'; c.fillRect(hl * 0.12, -hw + 3, 5, k.w - 6);
+    if (k.burnt) { c.fillStyle = 'rgba(120,70,40,0.5)'; c.beginPath(); c.arc(-hl * 0.5, 0, hw * 0.6, 0, TAU); c.fill(); }   // rust
     c.restore();
   }
 }
@@ -3260,7 +3374,9 @@ function drawGroundStatic(c) {
     c.strokeRect(-g.w / 2, -g.h / 2, g.w, g.h); c.setLineDash([]);
     c.restore();
   }
+  drawTownGround(c);
   drawRoads(c);   // under the river: a road goes into the water, and over on a bridge's deck
+  drawCars(c);
   drawRiver(c);
 
   c.lineCap = 'butt';
@@ -3499,7 +3615,10 @@ function drawMarks() {
 
 // top-down houses: shadow, two-pitch roof with a ridge, thatch/plank texture; ruins are roofless shells
 const ROOFS = { hangar: [['#7f8578', '#656b60'], ['#868a7a', '#6b6f61']], hut: [['#8a7a62', '#706350']], house: [['#bba366', '#9d874f'], ['#c7b27a', '#a8925c'], ['#a7905a', '#8a7545']], barn: [['#7d6a52', '#635341']], church: [['#7f9a86', '#62796a']],
-  block: [['#a0624c', '#83503e'], ['#8f8a80', '#76716a'], ['#a87a5a', '#8a6248'], ['#7e6f62', '#665a50']] };   // town: tiled and slate roofs
+  block: [['#a0624c', '#83503e'], ['#8f8a80', '#76716a'], ['#a87a5a', '#8a6248'], ['#7e6f62', '#665a50']],   // town: tiled and slate roofs
+  // a grid town's (shared/mapgen.js SITES.town) terraces: red tile, brown tile and slate, mixed along a street
+  townhouse: [['#a8604a', '#8a4d3b'], ['#b26d50', '#93573f'], ['#7d7a74', '#64615c'], ['#9a6a4e', '#7d543d'], ['#8b8378', '#706960']],
+  townhall: [['#7a7f86', '#61666c']] };
 function drawBuilding(c, b) {
   const hw = b.w / 2, hh = b.h / 2;
   c.save(); c.translate(b.x + 9, b.y + 11); c.rotate(b.a);
@@ -3520,6 +3639,41 @@ function drawBuilding(c, b) {
     c.strokeStyle = 'rgba(0,0,0,0.35)'; c.lineWidth = 1.5; c.strokeRect(-hw, -hh, b.w, b.h);
     c.restore(); return;
   }
+  if (b.kind === 'townhall') {
+    // a town hall (shared/mapgen.js SITES.town), its front (+y) to its forecourt: a slate hipped roof, a pavilion at
+    // each end with its own pyramid roof, a clock tower over the middle, and a columned portico across the front
+    const hip = (x0, y0, w, h, lt, md, dk) => {   // a hipped roof over the rectangle: its four faces
+      const r = Math.min(w, h) / 2, xa = x0 + r, xb = x0 + w - r, ym = y0 + h / 2;
+      c.fillStyle = lt; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x0 + w, y0); c.lineTo(xb, ym); c.lineTo(xa, ym); c.closePath(); c.fill();
+      c.fillStyle = dk; c.beginPath(); c.moveTo(x0, y0 + h); c.lineTo(x0 + w, y0 + h); c.lineTo(xb, ym); c.lineTo(xa, ym); c.closePath(); c.fill();
+      c.fillStyle = md; c.beginPath(); c.moveTo(x0, y0); c.lineTo(xa, ym); c.lineTo(x0, y0 + h); c.closePath(); c.fill();
+      c.beginPath(); c.moveTo(x0 + w, y0); c.lineTo(xb, ym); c.lineTo(x0 + w, y0 + h); c.closePath(); c.fill();
+      c.strokeStyle = 'rgba(20,22,26,0.45)'; c.lineWidth = 1.5; c.beginPath();
+      c.moveTo(x0, y0); c.lineTo(xa, ym); c.lineTo(x0, y0 + h); c.moveTo(x0 + w, y0); c.lineTo(xb, ym); c.lineTo(x0 + w, y0 + h); c.moveTo(xa, ym); c.lineTo(xb, ym); c.stroke();
+      c.strokeStyle = 'rgba(20,18,12,0.6)'; c.lineWidth = 2; c.strokeRect(x0, y0, w, h);
+    };
+    const pv = Math.min(b.h, b.w * 0.24), inset = 10;
+    c.fillStyle = '#cfc6b0'; c.fillRect(-hw, -hh, b.w, b.h);   // (stone walls under the eaves)
+    hip(-hw + pv - 4, -hh + inset, b.w - 2 * pv + 8, b.h - 2 * inset, '#7d838a', '#6c7279', '#5d6268');   // the main range
+    for (const x of [-hw, hw - pv]) hip(x, -hh, pv, b.h, '#727880', '#62676e', '#53585e');            // the end pavilions
+    // the portico across the front: a stone pediment over a row of columns
+    const pw = b.w * 0.34;
+    c.fillStyle = '#ddd5c2'; c.beginPath(); c.moveTo(-pw / 2, hh); c.lineTo(pw / 2, hh); c.lineTo(0, hh - 26); c.closePath(); c.fill();
+    c.strokeStyle = 'rgba(70,60,40,0.55)'; c.lineWidth = 1.5; c.stroke();
+    c.fillStyle = '#efe9da';
+    for (let i = 0; i < 6; i++) { c.beginPath(); c.arc(-pw / 2 + 6 + i * (pw - 12) / 5, hh + 5, 3.4, 0, TAU); c.fill(); }
+    // the clock tower: a square of stone, a copper pyramid roof gone green, a finial
+    const t = 20;
+    c.fillStyle = '#bdb39c'; c.fillRect(-t - 3, -t - 3, 2 * t + 6, 2 * t + 6);
+    for (const [col, pts] of [['#7fa08c', [[-t, -t], [t, -t]]], ['#5f806d', [[-t, t], [t, t]]], ['#6f907c', [[-t, -t], [-t, t]]], ['#6f907c', [[t, -t], [t, t]]]]) {
+      c.fillStyle = col; c.beginPath(); c.moveTo(...pts[0]); c.lineTo(...pts[1]); c.lineTo(0, 0); c.closePath(); c.fill();
+    }
+    c.strokeStyle = 'rgba(25,35,28,0.6)'; c.lineWidth = 1.5; c.strokeRect(-t, -t, 2 * t, 2 * t);
+    c.beginPath(); c.moveTo(-t, -t); c.lineTo(t, t); c.moveTo(t, -t); c.lineTo(-t, t); c.stroke();
+    c.fillStyle = '#d8c66a'; c.beginPath(); c.arc(0, 0, 3.5, 0, TAU); c.fill();
+    c.strokeStyle = 'rgba(30,22,10,0.55)'; c.lineWidth = 2; c.strokeRect(-hw, -hh, b.w, b.h);
+    c.restore(); return;
+  }
   if (b.kind === 'radar') {
     // a flat concrete roof, its slabs, a parapet, and the antenna's turntable (the antenna: drawRadars)
     c.fillStyle = '#9d9a8e'; c.fillRect(-hw, -hh, b.w, b.h);
@@ -3535,7 +3689,7 @@ function drawBuilding(c, b) {
   }
   const set = ROOFS[b.kind] || ROOFS.house, [lt, dk] = set[Math.floor(b.s * set.length) % set.length];
   // whitewashed wall edge peeking out under the eaves
-  c.fillStyle = b.kind === 'barn' ? '#5a4a38' : b.kind === 'block' ? '#b5aa96' : b.kind === 'hangar' ? '#55584f' : '#e4dcc4'; c.fillRect(-hw, -hh, b.w, b.h);
+  c.fillStyle = b.kind === 'barn' ? '#5a4a38' : b.kind === 'block' || b.kind === 'townhouse' || b.kind === 'townhall' ? '#b5aa96' : b.kind === 'hangar' ? '#55584f' : '#e4dcc4'; c.fillRect(-hw, -hh, b.w, b.h);
   const e = 3;
   c.fillStyle = lt; c.fillRect(-hw + e, -hh + e, b.w - 2 * e, hh - e);
   c.fillStyle = dk; c.fillRect(-hw + e, 0, b.w - 2 * e, hh - e);
@@ -3550,8 +3704,8 @@ function drawBuilding(c, b) {
     c.beginPath(); c.arc(hw * 0.45, 0, hh * 0.62, 0, TAU); c.fill(); c.stroke();
     c.strokeStyle = '#d8c66a'; c.lineWidth = 3; c.beginPath();
     c.moveTo(hw * 0.45 - 9, 0); c.lineTo(hw * 0.45 + 9, 0); c.moveTo(hw * 0.45, -13); c.lineTo(hw * 0.45, 13); c.stroke();
-  } else if (b.kind === 'house') {
-    c.fillStyle = '#6b5a4a'; c.fillRect(hw * (0.15 + b.s * 0.4), -hh * 0.55, 9, 9);   // chimney
+  } else if (b.kind === 'house' || b.kind === 'townhouse') {
+    c.fillStyle = '#6b5a4a'; c.fillRect(hw * (0.15 + b.s * 0.4) - 4, -hh * 0.55, 9, 9);   // chimney
   }
   c.strokeStyle = 'rgba(30,22,10,0.55)'; c.lineWidth = 2; c.strokeRect(-hw, -hh, b.w, b.h);
   c.restore();

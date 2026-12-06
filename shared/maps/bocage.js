@@ -17,7 +17,7 @@ const MAP = {
   lineT: [0, 0.27, 0.51, 0.74], bow: 500,
   openLines: [2, 4],      // each battle two to four of the four lines are open
   goals: [
-    { id: 'O1', name: 'Coesfeld', x: 5600, y: 7000, r: 550, capScale: 1.5, church: true },
+    { id: 'O1', name: 'Coesfeld', x: 5600, y: 7000, r: 550, capScale: 1.5, church: true, site: { kind: 'town', a: 0.12 } },
     // a forward airfield outside the town: a grass strip, an apron, two hangars and a hut, and nothing else
     { id: 'O2', name: 'Dülmen Flugplatz', x: 8400, y: 7000, r: 550, capScale: 1.5, site: { kind: 'airfield', a: 0.35 } },
   ],
@@ -35,7 +35,7 @@ const MAP = {
   ],
   // between the arms of the X, north and south of the objectives
   // one against each objective, on the side away from its lines; whoever holds the objective holds its rear
-  defRears: [{ x: 6310, y: 7710, goal: 'O1' }, { x: 7854, y: 6162, goal: 'O2' }],
+  defRears: [{ x: 5950, y: 8250, goal: 'O1' }, { x: 7854, y: 6162, goal: 'O2' }],
   // big fields, most of them hedged round, and a lane from every village and farm to its nearest neighbour; few farms
   // (the villages are on the points), and the Berkel winding across it all from the north-west to the south-east
   fields: { count: 150, w: [900, 1700], h: [700, 1300] },
