@@ -11,11 +11,19 @@
      income     supplies a second every side gets, whatever it holds
      perPoint   and this much more a second for each capture point it holds
      cap        the most a side can stockpile
+     devStart, devCap   start and cap instead, with the server in dev mode (npm run dev)
 
    STRIKES: what a commander can order, in panel order. An air strike (the default) is flown in by aircraft; one
    with kind: 'barrage' is the side's artillery instead: no aircraft, no strafing, no flyby (speed, planes,
    bombsPer and the rest don't apply). Its shells land at random spots in the area:
-     shells, duration  how many, spread evenly over this many seconds from `delay` on
+     shells, duration  how many, landing over this many seconds from `delay` on
+     salvo             the guns fire together, this many shells at a time: the salvos are spread evenly over
+                       `duration`, and a salvo's shells land within `ragged` seconds of each other
+     tof               seconds from a salvo firing to its shells landing (at most `delay`): everyone hears each
+                       salvo fire, faintly, far off, that long before it lands
+     cluster           how much the shells bunch toward the centre: 1 spreads them evenly over the area, higher
+                       packs more of them near the middle (each one's offset from the centre, as a fraction of
+                       the way to the edge, is a random 0..1 raised to this power)
      incoming          how far behind its landing spot (back along the heading, toward the guns) a shell is first
                        drawn: it comes in from that side, fast and on a shallow path (an artillery shell, not a
                        mortar bomb)
@@ -35,12 +43,17 @@
      aim             (optional) 'centre': the aircraft go for the vehicles nearest the aim point first, instead of
                      those nearest the way in
      bombsPer        bombs each aircraft drops, as a salvo over its target; salvoGap: seconds between them
+     dropVar         (optional) each aircraft releases up to this many seconds early or late, at random, so a
+                     flight's salvos don't all come off at once (the bombs still go where they were aimed)
      jitter          how far each bomb can land off its aim (world units)
      splash, dmg     each bomb's blast radius (world units) and damage at its centre (40% at the edge, as for
                      mortar bombs; a tank has about 100 x its class hp). It never hurts the ordering side.
      fall            seconds each bomb falls from release to impact (its landing marker shows for that long)
      speed           the aircraft's ground speed (world units/s)
      mm              bomb size, for the sound of it coming down
+     fuze            (optional) seconds a bomb lies on the ground after it lands before it goes off (none: on impact)
+     weather         which WEATHER_EFFECTS table the time of day and the weather are looked up in ('air' or
+                     'artillery')
      strafe          (optional) the aircraft shoot on their way in: for the last `time` seconds before they reach the
                      area, each fires a burst every `every` seconds at the nearest enemy vehicle ahead of it (`near`
                      to `far` ahead, within `width` either side of its track), or into the ground ahead with none
@@ -76,21 +89,55 @@
 (function (root) {
 'use strict';
 
-const COMMAND = { enabled: true, start: 20, income: 0.2, perPoint: 0.05, cap: 100 };
+const COMMAND = { enabled: true, start: 20, income: 0.2, perPoint: 0.05, cap: 100, devStart: 200, devCap: 200 };
 
 const STRIKES = {
   bombing: { name: 'Bombing run', short: 'Bombing run', desc: 'Three aircraft sweep the area, each bombing an enemy vehicle in it. Kills light vehicles, wrecks heavy ones',
-             cost: 50, cooldown: 60, delay: 8, length: 1300, width: 520, planes: 3, bombsPer: 2, salvoGap: 0.08,
+             cost: 50, cooldown: 60, delay: 8, length: 1300, width: 520, planes: 3, bombsPer: 2, salvoGap: 0.08, dropVar: 0.25,
              jitter: 40, splash: 95, dmg: 90, fall: 2.5, speed: 950, mm: 250, flyby: { before: 3, near: 1800, dur: 0.9 },
-             strafe: { time: 2.5, near: 200, far: 850, width: 180, every: 0.6, rounds: 6, len: 140, spread: 12, dmg: 4 } },
+             strafe: { time: 2.5, near: 200, far: 850, width: 180, every: 0.6, rounds: 6, len: 140, spread: 12, dmg: 4 },
+             fuze: 0, weather: 'air' },   // fuze off for now (was 0.8)
   precision: { name: 'Precision strike', short: 'Precision', desc: 'One fast aircraft goes for the enemy vehicle nearest the aim point. Can wreck a heavy outright',
-             cost: 35, cooldown: 45, delay: 5, length: 500, width: 240, planes: 1, bombsPer: 2, salvoGap: 0.05, aim: 'centre',
+             cost: 35, cooldown: 45, delay: 5, length: 500, width: 240, planes: 1, bombsPer: 2, salvoGap: 0.05, dropVar: 0.15, aim: 'centre',
              jitter: 15, splash: 80, dmg: 130, fall: 1.8, speed: 1500, mm: 500, flyby: { before: 2, near: 1800, dur: 0.6 },
-             strafe: { time: 1.6, near: 200, far: 950, width: 150, every: 0.35, rounds: 8, len: 170, spread: 10, dmg: 4 } },
-  barrage:   { kind: 'barrage', name: 'Artillery barrage', short: 'Barrage', desc: 'Howitzers shell the area for 10 s. Anything in it can be hit, at random',
-             cost: 40, cooldown: 75, delay: 6, length: 650, width: 650, shells: 16, duration: 10, splash: 85, dmg: 60, fall: 2.2,
-             incoming: 1400, flight: 0.6, mm: 105 },
+             strafe: { time: 1.6, near: 200, far: 950, width: 150, every: 0.35, rounds: 8, len: 170, spread: 10, dmg: 4 },
+             fuze: 0, weather: 'air' },   // fuze off for now (was 0.5)
+  barrage:   { kind: 'barrage', name: 'Artillery barrage', short: 'Barrage', desc: 'Howitzers shell the area for 20 s. Anything in it can be hit, at random',
+             cost: 40, cooldown: 75, delay: 6, length: 650, width: 650, shells: 30, duration: 20, salvo: 5, ragged: 1.2, tof: 6, cluster: 1.8,
+             splash: 85, dmg: 60, fall: 2.2, incoming: 1400, flight: 0.6, mm: 105, weather: 'artillery' },
 };
+
+/* WEATHER_EFFECTS: how the battle's time of day and weather (shared/conditions.js TIMES and WEATHER ids) affect a
+   strike, by its `weather` table. An id left out has no effect. When both the time and the weather have one,
+   either grounding grounds it, the chances to miss combine, and the multipliers multiply.
+     grounded   it can't be ordered at all (the panel says why)
+     miss       chance each aircraft fails to find its target and bombs its own lane instead (1: never finds one)
+     scatter    multiplies how far its bombs land off their aim (jitter)
+     strafe     multiplies how long it strafes on the way in (0: not at all)
+   Artillery fires on map coordinates: weather doesn't touch it. */
+const WEATHER_EFFECTS = {
+  air: {
+    overcast: { miss: 0.3 }, dawn: { miss: 0.3 }, dusk: { miss: 0.3 },
+    rain:  { miss: 0.4, scatter: 1.8, strafe: 0.5 },
+    snow:  { miss: 0.4, scatter: 1.8, strafe: 0.5 },
+    night: { grounded: true },
+    fog:   { grounded: true }, storm: { grounded: true },
+  },
+  artillery: {},
+};
+// a strike's weather effect under conditions c ({ t: time id, w: weather id }): { grounded, why (the condition's id
+// that grounds it), miss, scatter, strafe }
+function strikeWeather(S, c) {
+  const T = WEATHER_EFFECTS[S && S.weather] || {}, out = { grounded: false, why: null, miss: 0, scatter: 1, strafe: 1 };
+  for (const id of [c && c.t, c && c.w]) {
+    const e = T[id];
+    if (!e) continue;
+    if (e.grounded && !out.grounded) { out.grounded = true; out.why = id; }
+    out.miss = 1 - (1 - out.miss) * (1 - (e.miss || 0));
+    out.scatter *= e.scatter ?? 1; out.strafe *= e.strafe ?? 1;
+  }
+  return out;
+}
 
 // world units per AIRCRAFT unit: 2.2 puts them at the vehicles' scale (about 8.7 world units a metre)
 const AIR_SCALE = 2.2;
@@ -114,7 +161,7 @@ const AIRCRAFT = {
 // the strikes in panel order
 const strikeIds = () => Object.keys(STRIKES);
 
-const api = { COMMAND, STRIKES, AIRCRAFT, AIR_SCALE, AIR_NEAR, strikeIds };
+const api = { COMMAND, STRIKES, WEATHER_EFFECTS, AIRCRAFT, AIR_SCALE, AIR_NEAR, strikeIds, strikeWeather };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.ZCOMMAND = api;
 })(typeof self !== 'undefined' ? self : this);

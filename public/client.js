@@ -1143,6 +1143,25 @@ const Sound = (() => {
       n2.connect(lp); lp.connect(n2G); n2G.connect(bus);
       for (const src of [lfo, tone, low, n1, n2]) { src.start(t, src.buffer ? Math.random() * 1.5 : 0); src.stop(end + 0.05); }
     },
+    // an artillery shell coming in (S: seconds until it lands): not a mortar bomb's long falling whistle but a fast,
+    // tearing zip, air ripping past a fast shell, that rises sharply and falls in pitch as it arrives (Doppler),
+    // stopping dead on impact
+    zip(o, S) {
+      const d = Math.max(0.15, S), t = o.t, end = t + d, N = 32;
+      const bus = ac.createGain(), gc = new Float32Array(N), fc = new Float32Array(N);
+      for (let i = 0; i < N; i++) { const u = i / (N - 1); gc[i] = 0.01 + Math.pow(u, 2.2); fc[i] = 4200 * Math.pow(900 / 4200, Math.pow(u, 1.6)); }
+      bus.gain.setValueAtTime(0, t); bus.gain.setValueCurveAtTime(gc, t, d); bus.gain.setValueAtTime(0, end + 0.01);
+      bus.connect(o.out);
+      // the rip: noise through a resonant band riding down with the pitch
+      const n1 = ac.createBufferSource(); n1.buffer = noise; n1.loop = true;
+      const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 5; bp.frequency.setValueCurveAtTime(fc, t, d);
+      const n1G = ac.createGain(); n1G.gain.value = 1.4; n1.connect(bp); bp.connect(n1G); n1G.connect(bus);
+      // a thin tearing tone in it, a little rough
+      const tone = ac.createOscillator(); tone.type = 'sawtooth'; tone.frequency.setValueCurveAtTime(fc.map(f => f * 0.45), t, d);
+      const tlp = ac.createBiquadFilter(); tlp.type = 'lowpass'; tlp.frequency.value = 2600;
+      const toneG = ac.createGain(); toneG.gain.value = 0.05; tone.connect(tlp); tlp.connect(toneG); toneG.connect(bus);
+      for (const src of [n1, tone]) { src.start(t, src.buffer ? Math.random() * 1.5 : 0); src.stop(end + 0.05); }
+    },
     hit(o) {                                                                   // penetration: crunch of steel
       nz(o, 'bandpass', 1900, 450, 0.15, 1.0, 0.001, 0.18, true);
       osc(o, 'sine', 220, 70, 0.15, 0.8, 0.002, 0.18);
@@ -1156,7 +1175,7 @@ const Sound = (() => {
     },
     clank(o, S) { playArmour(o, false, 1, S); },                               // stopped by the armour: a heavy steel knock
   };
-  const COST = { mortar: 0.6, whistle: 0.4, ricochet: 0.8, bounce: 1.5, cannon: 1, boom: 4, rocket: 1.5, mg: 0.3, hit: 0.6, clank: 0.6, reload: 0.5 };
+  const COST = { mortar: 0.6, whistle: 0.4, zip: 0.4, ricochet: 0.8, bounce: 1.5, cannon: 1, boom: 4, rocket: 1.5, mg: 0.3, hit: 0.6, clank: 0.6, reload: 0.5 };
 
   // vol: loudness at the source; dn: 0 (on top of you) .. 1 (edge of hearing)
   api.play = (kind, vol = 1, dn = 0, S = 1, own = false, x1) => {
@@ -1174,25 +1193,45 @@ const Sound = (() => {
   };
   // aircraft passing: n single engines' worth of rough, slightly detuned drone (they beat against each other), with
   // the propellers' throb on it and a low rumble under it. gains: its loudness over its dur seconds (nearer: louder).
-  api.planes = (gains, dur, n = 1) => {
+  // fx (optional, curves over the same dur, see planePass): rate, the Doppler pitch ratio (high coming in, dropping
+  // hard as they go over); pan, left/right; near, 0..1 how close, which opens up the engine's snarl (distance takes
+  // the highs) and brings in the tearing rush of air over the airframes.
+  api.planes = (gains, dur, n = 1, fx = null) => {
     if (!ac || api.muted) return;
     const t = ac.currentTime, srcs = [];
-    const out = ac.createGain(); out.gain.setValueAtTime(gains[0], t); out.gain.setValueCurveAtTime(gains, t, dur);
-    out.connect(master);
+    const curveOf = (arr, f) => Float32Array.from(arr, f);
+    const out = ac.createGain(); out.gain.setValueCurveAtTime(gains, t, dur);
+    let dst = master;
+    if (fx && fx.pan && ac.createStereoPanner) {
+      const pn = ac.createStereoPanner(); pn.pan.setValueCurveAtTime(curveOf(fx.pan, p => clamp(p, -0.9, 0.9)), t, dur);
+      pn.connect(master); dst = pn;
+    }
+    out.connect(dst);
     const rv = ac.createGain(); rv.gain.value = 0.35; out.connect(rv); rv.connect(verbIn);
     const throb = ac.createGain(); throb.gain.value = 0.75; throb.connect(out);
-    const lfo = ac.createOscillator(), lg = ac.createGain(); lfo.frequency.value = 7 + Math.random() * 2; lg.gain.value = 0.25;
+    const lfo = ac.createOscillator(), lg = ac.createGain(), lfoHz = 7 + Math.random() * 2; lg.gain.value = 0.25;
+    if (fx && fx.rate) lfo.frequency.setValueCurveAtTime(curveOf(fx.rate, r => lfoHz * r), t, dur); else lfo.frequency.value = lfoHz;
     lfo.connect(lg); lg.connect(throb.gain); srcs.push(lfo);
-    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 380; lp.Q.value = 1.4; lp.connect(throb);
+    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 1.4; lp.connect(throb);
+    if (fx && fx.near) lp.frequency.setValueCurveAtTime(curveOf(fx.near, k => 300 + 2400 * k * k), t, dur); else lp.frequency.value = 380;
     for (let i = 0; i < Math.min(4, n); i++) {
-      const o = ac.createOscillator(), g = ac.createGain();
-      o.type = 'sawtooth'; o.frequency.value = 76 + i * 1.6 + Math.random() * 1.4; g.gain.value = 0.2;
+      const o = ac.createOscillator(), g = ac.createGain(), f0 = 76 + i * 1.6 + Math.random() * 1.4;
+      o.type = 'sawtooth'; g.gain.value = 0.2;
+      if (fx && fx.rate) o.frequency.setValueCurveAtTime(curveOf(fx.rate, r => f0 * r), t, dur); else o.frequency.value = f0;
       o.connect(g); g.connect(lp); srcs.push(o);
     }
     const nz1 = ac.createBufferSource(), nf = ac.createBiquadFilter(), ng = ac.createGain();
     nz1.buffer = noise; nz1.loop = true; nf.type = 'lowpass'; nf.frequency.value = 160; ng.gain.value = 0.5;
+    if (fx && fx.rate) nz1.playbackRate.setValueCurveAtTime(fx.rate, t, dur);
     nz1.connect(nf); nf.connect(ng); ng.connect(out); srcs.push(nz1);
-    for (const src of srcs) { src.start(t); src.stop(t + dur + 0.05); }
+    if (fx && fx.near) {   // the rush of air: a band of noise riding the Doppler, only there when they're close
+      const nz2 = ac.createBufferSource(), bf = ac.createBiquadFilter(), wg = ac.createGain();
+      nz2.buffer = noise; nz2.loop = true; bf.type = 'bandpass'; bf.Q.value = 0.9;
+      bf.frequency.setValueCurveAtTime(curveOf(fx.rate || fx.near, r => 900 * (fx.rate ? r : 1)), t, dur);
+      wg.gain.setValueCurveAtTime(curveOf(fx.near, k => 0.0001 + 1.6 * Math.pow(k, 2.5)), t, dur);
+      nz2.connect(bf); bf.connect(wg); wg.connect(out); srcs.push(nz2);
+    }
+    for (const src of srcs) { src.start(t, src.buffer ? Math.random() * 1.5 : 0); src.stop(t + dur + 0.05); }
   };
   // UI tick: a tiny burst of filtered noise, like a switch or dial click. One tick per entry in `at`
   // (seconds from now), so [0, 0.05] is a quick double tick.
@@ -1275,7 +1314,7 @@ function warmGunSounds(dt) {
   }
 }
 // how far each sound carries (world units); guns carry 1.5x as far as they used to
-const HEAR = { mortar: 2600, whistle: 650, ricochet: 2200, bounce: 400, cannon: 5700, boom: 3800, rocket: 3000, mg: 3000, hit: 1500, clank: 1500, reload: 400 };
+const HEAR = { mortar: 2600, whistle: 650, zip: 800, ricochet: 2200, bounce: 400, cannon: 5700, boom: 3800, rocket: 3000, mg: 3000, hit: 1500, clank: 1500, reload: 400 };
 // everyone else's guns (main guns, MGs, rockets) play at this fraction of their volume, so your own stand out
 const GUN_SOUNDS = { cannon: 1, mg: 1, rocket: 1 };   // at SET.otherGuns of their volume (settings; default 0.65)
 // the battle is heard once you've joined it, and from the choose-a-side menu over it; not from the theatre map
@@ -2702,6 +2741,8 @@ function handleEvent(e) {
       break;
     case 'ml': addLob(e); break;
     case 'sf': strafeFx(e); break;
+    case 'bl': bombLanded(e); break;
+    case 'af': distantGuns(e.n || 1); break;
     case 'air': planesV.set(e.id, Object.assign({}, e, { t0: now })); planesHeard(e); break;
     case 'bf': addP(e.x, e.y, 0, 0, 0.1, 22, '#fff1b8', 'flash'); soundAt('cannon', e.x, e.y, 0.9, 1.2); break;
     case 'sp': addP(e.x, e.y, rand(-60, 60), rand(-60, 60), 0.2, 3, '#ffd27a', 'spark'); break;
@@ -4133,6 +4174,42 @@ function lobAt(L, p) {   // ground position, and height (drawn as an offset up t
   const dist = Math.hypot(L.tx - L.sx, L.ty - L.sy);
   return { x: lerp(L.sx, L.tx, p), y: lerp(L.sy, L.ty, p), h: Math.sin(Math.PI * p) * Math.min(420, 120 + dist * 0.35) };
 }
+// a salvo of artillery firing, far off behind the lines (the 'af' events): each gun a faint, dull thump, heard by
+// everyone, a little apart, from somewhere off to one side or the other
+function distantGuns(n) {
+  if (!hearBattle()) return;
+  const pan = rand(-0.5, 0.5);
+  let at = 0;
+  for (let i = 0; i < n; i++) {
+    at += rand(70, 280);
+    setTimeout(() => Sound.play('cannon', 0.9, 0.8, 1.6, false, { mm: 105, v: 1, pan: pan + rand(-0.1, 0.1) }), at);
+  }
+}
+// bombs that have landed and lie there, their fuzes burning (the 'bl' events), until they go off
+const bombsDown = new Map();
+function bombLanded(e) {
+  bombsDown.set(e.id, { x: e.x, y: e.y, t0: now, f: e.f, a: rand(0, TAU) });
+  for (let n = 0; n < 4; n++) addP(e.x, e.y, rand(-40, 40), rand(-40, 40), rand(0.5, 0.9), rand(5, 9), 'rgba(140,120,90,0.6)', 'smoke');
+  soundAt('mortar', e.x, e.y, 0.45);   // the thud of it hitting the ground
+}
+function drawBombsDown() {
+  for (const [id, B] of bombsDown) {
+    const age = now - B.t0;
+    if (age > B.f + 0.1) { bombsDown.delete(id); continue; }
+    if (!inView(B.x, B.y, 40)) continue;
+    ctx.save(); ctx.translate(B.x, B.y);
+    ctx.fillStyle = 'rgba(70,55,35,0.45)'; ctx.beginPath(); ctx.ellipse(0, 0, 15, 10, B.a, 0, TAU); ctx.fill();   // the scuffed earth
+    const blink = Math.sin(age * 30) > 0;   // a red ring flickering round it: it's about to go off
+    ctx.strokeStyle = blink ? 'rgba(255,80,50,0.9)' : 'rgba(255,80,50,0.35)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 0, 18, 0, TAU); ctx.stroke();
+    ctx.rotate(B.a);
+    ctx.fillStyle = '#3a3c30'; ctx.strokeStyle = '#111'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.ellipse(0, 0, 9, 3.6, 0, 0, TAU); ctx.fill(); ctx.stroke();
+    ctx.fillRect(-13, -3.2, 4, 6.4);   // the tail fins
+    ctx.fillStyle = '#c8b03a'; ctx.fillRect(4, -3.4, 1.5, 6.8);   // a painted band
+    ctx.restore();
+  }
+}
 // the landing markers, on the ground (under vehicles)
 function drawLobMarks() {
   for (const [id, L] of lobsV) {
@@ -4140,7 +4217,8 @@ function drawLobMarks() {
     if (p >= 1.15) { lobsV.delete(id); continue; }
     if (p >= 1 || !inView(L.tx, L.ty, 60)) continue;
     // the whistle, for anyone near where it comes down
-    if (!L.wh && L.dur * (1 - p) < 2.4) { L.wh = true; soundAt('whistle', L.tx, L.ty, 0.7, L.dur * (1 - p)); }
+    const left = L.dur * (1 - p);
+    if (!L.wh && (L.shell ? left <= L.fl : left < 2.4)) { L.wh = true; soundAt(L.shell ? 'zip' : 'whistle', L.tx, L.ty, L.shell ? 0.8 : 0.7, left); }   // a shell zips in, a bomb whistles
     // a ring, and a disc inside it that grows from nothing to fill it as the bomb comes down
     const R = 14;
     ctx.save();
@@ -4661,6 +4739,7 @@ function renderWorld() {
   drawParticles('bottom');
   for (const o of vObs) if (inView(o.x, o.y, o.r * 1.5)) drawObstacle(o);
   drawLobMarks();
+  drawBombsDown();
   if (!condDark()) for (const b of vBullets) if (inView(b.x, b.y, 30)) drawBullet(b);   // else over the weather
   for (const t of vTanks) if (inView(t.x, t.y, t.r * 4)) drawTankWorld(t);
   drawScenery('overhead');   // bushes, hedges, trees and the woods' canopy
@@ -5141,7 +5220,10 @@ const planesV = new Map(); // aircraft overhead (the 'air' events)
 const PLANE_H = 260;       // how high the aircraft fly, drawn as an offset up the screen (their bombs fall from it)
 const cmdOk = () => !!(cmd && window.ZCOMMAND && state === 'play' && !phase && you);
 const strikeList = () => ZCOMMAND.strikeIds().map((id, i) => ({ id, i, S: ZCOMMAND.STRIKES[id], cool: (cmd && cmd[3][i]) || 0 }));
-const strikeBlock = it => (cmd[0] < it.S.cost ? 'NOT ENOUGH SUPPLIES' : it.cool > 0 ? `READY IN ${it.cool} S` : '');
+// the battle's weather and time of day on a strike (command.js strikeWeather), and the name of what grounds it
+const strikeWx = it => ZCOMMAND.strikeWeather(it.S, cond);
+const condName = id => ((CONDS.TIMES[id] || CONDS.WEATHER[id] || {}).name || id || '').toUpperCase();
+const strikeBlock = it => { const w = strikeWx(it); return w.grounded ? `GROUNDED · ${condName(w.why)}` : cmd[0] < it.S.cost ? 'NOT ENOUGH SUPPLIES' : it.cool > 0 ? `READY IN ${it.cool} S` : ''; };
 function pressCommand() {
   if (!cmdOk()) return;
   if (cmd[2]) { cmdUI = cmdUI ? null : { sel: 0, drag: null }; if (cmdUI) buildUI = null; Sound.tone([cmdUI ? 660 : 520], 0.03, 0.035); return; }
@@ -5279,7 +5361,7 @@ function drawCommandHud() {
   const bh = 46, by = bottom - bh;
   box(px, by, pw, bh, false);
   drawSupplyIcon(ctx, px + 20, by + 23, 20, cmd[0] <= 0);
-  hudText(`${cmd[0]}/${C.cap}`, px + 38, by + 16, 16, '#f0e8c8', 'left', 600);
+  hudText(`${cmd[0]}/${cmd[5] || C.cap}`, px + 38, by + 16, 16, '#f0e8c8', 'left', 600);
   const sub = cmd[2] ? (cmdUI ? 'IN COMMAND' : `IN COMMAND · [${key}] ORDERS`) : cmd[1] ? `COMMANDER: ${cmd[1].toUpperCase()}` : `NO COMMANDER · [${key}] TAKE COMMAND`;
   hudText(sub, px + 38, by + 33, 10, cmd[2] ? '#f0d078' : '#b9b195', 'left', 500);
   const list = strikeList();
@@ -5304,6 +5386,7 @@ function drawCommandHud() {
     ctx.font = '400 10px Oswald, Impact, sans-serif';
     wrapText(it.S.desc, pw - 40, 2).forEach((l, j) => hudText(l, px + 28, y + 32 + j * 12, 10, '#b9b195', 'left', 400));
     if (why) hudText(why, px + pw - 12, y + rowH - 9, 9, '#ff9a7a', 'right', 500);
+    else { const w = strikeWx(it); if (w.miss > 0 || w.scatter > 1) hudText('POOR VISIBILITY · LESS ACCURATE', px + pw - 12, y + rowH - 9, 9, '#e0c070', 'right', 500); }
     y += rowH + gap;
   }
   box(px, y, pw, resH, false);
@@ -5447,9 +5530,17 @@ let flybys = [];
 function startFlyby(P, A) {
   const sx = Math.cos(P.a) < 0 ? -1 : 1, sy = Math.sin(P.a) < 0 ? -1 : 1;
   flybys.push({ t0: now, dur: P.fb[2], A, n: P.n || 1, sx, sy });
-  const N = 24, g = new Float32Array(N);
-  for (let i = 0; i < N; i++) g[i] = 0.0001 + 0.9 * Math.pow(Math.sin(Math.PI * i / (N - 1)), 2);
-  Sound.planes(g, P.fb[2] + 0.6, P.n || 1);
+  // heard along the same path as drawFlybys draws it (screen pixels), just over your head: a scream building in,
+  // a slam as they cross the middle, the pitch falling away as they go
+  const dur = P.fb[2], T = dur + 0.6, N = 64, g = new Float32Array(N);
+  const span = Math.min(W, H) * 0.45, half = Math.hypot(W, H) / 2, ux = sx * W / (2 * half), uy = sy * H / (2 * half);
+  const d0 = -(half + span), v = (2 * half + 4 * span) / dur, alt = half * 0.7;
+  const pos = tt => { const d = d0 + v * tt; return [ux * d, uy * d, alt]; };
+  for (let i = 0; i < N; i++) {
+    const tt = T * i / (N - 1), d = d0 + v * tt;
+    g[i] = 0.0001 + 0.95 * (alt / Math.hypot(d, alt)) * Math.min(1, i / 3, (N - 1 - i) / 6);
+  }
+  Sound.planes(g, T, P.n || 1, planePass(N, T, pos, v / 0.42, alt * 2.5));
   cam.shake = Math.min(18, cam.shake + 8);
 }
 function drawFlybys() {
@@ -5519,15 +5610,34 @@ function drawStrafes() {
     });
   }
 }
-// aircraft heard as they pass: an engine drone, louder the nearer they come to where you are
-function planesHeard(e) {
-  const N = 48, g = new Float32Array(N);
+// The shape of a pass, for Sound.planes: N samples over dur seconds of where the aircraft are from you, pos(tt) ->
+// [dx (+ right), dy, dz] in some unit; mach the speed of sound in that unit per second (their speed over it sets
+// how hard the pitch drops as they go over); nearR the distance at which they're on top of you. Gives the Doppler
+// pitch ratio (from how fast they're closing), the pan, and how near they are, 0..1.
+function planePass(N, dur, pos, mach, nearR) {
+  const rate = new Float32Array(N), pan = new Float32Array(N), near = new Float32Array(N), dt = dur / (N - 1);
+  const dist = tt => Math.hypot(...pos(tt));
   for (let i = 0; i < N; i++) {
-    const tt = e.d * i / (N - 1), px = e.x0 + Math.cos(e.a) * e.v * tt, py = e.y0 + Math.sin(e.a) * e.v * tt;
-    const near = clamp(1 - Math.hypot(px - cam.x, py - cam.y) / 4500, 0, 1);
+    const tt = i * dt, [dx] = pos(tt), r = dist(tt), closing = (dist(tt - 0.02) - dist(tt + 0.02)) / 0.04;
+    rate[i] = clamp(1 / (1 - clamp(closing / mach, -0.6, 0.6)), 0.55, 2);
+    pan[i] = clamp(dx / Math.max(1, r) * 1.2, -0.9, 0.9);
+    near[i] = clamp(1 - r / nearR, 0, 1);
+  }
+  return { rate, pan, near };
+}
+// aircraft heard as they pass: an engine drone, louder the nearer they come to where you are, its pitch dropping as
+// they go over and sweeping from side to side
+const PLANE_MACH = 3400, PLANE_ALT = 450;   // the speed of sound in world units per second; their height, for the sound
+function planesHeard(e) {
+  const N = Math.max(48, Math.ceil(e.d * 25)), g = new Float32Array(N);
+  const ca = Math.cos(e.a), sa = Math.sin(e.a), lx = cam.x, ly = cam.y;   // where you are when they come in
+  const pos = tt => [e.x0 + ca * e.v * tt - lx, e.y0 + sa * e.v * tt - ly, PLANE_ALT];
+  for (let i = 0; i < N; i++) {
+    const [dx, dy] = pos(e.d * i / (N - 1));
+    const near = clamp(1 - Math.hypot(dx, dy) / 4500, 0, 1);
     g[i] = 0.0001 + near * near * 0.45 * Math.min(1, i / 4, (N - 1 - i) / 4);
   }
-  Sound.planes(g, e.d, e.n || 1);
+  Sound.planes(g, e.d, e.n || 1, planePass(N, e.d, pos, PLANE_MACH, 1600));
 }
 // the supply symbol: a little pyramid of three boxes (two side by side, one on top), solid white with a dark
 // edge so it reads on anything; grey when dim. (x, y) its centre, s its size
