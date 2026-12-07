@@ -217,6 +217,7 @@ kbd {
   text-align: center; font-size: 9px; font-weight: 600; letter-spacing: .5px; line-height: 12px;
   color: #e7dcb1; background: #4a4530; }
 .veh.sel .vtier { color: #1d1b12; background: #e7c65a; }
+.vtier.vdev, .veh.sel .vtier.vdev { color: #fff; background: #b3362a; }   /* a developer vehicle (the T-80BVM) */
 .vdetail { overflow: hidden; }
 .vdetail .vtier { right: -24px; bottom: 11px; width: 80px; font-size: 11px; line-height: 15px; color: #1d1b12; background: #e7c65a; }
 .veh.sel .vname { color: #fff; }

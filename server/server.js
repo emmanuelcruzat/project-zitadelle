@@ -24,6 +24,7 @@ const FILES = {
   '/homedata.js': ['public/homedata.js', 'application/javascript; charset=utf-8'],
   '/social.js':  ['public/social.js', 'application/javascript; charset=utf-8'],
   '/techtree.js': ['public/techtree.js', 'application/javascript; charset=utf-8'],
+  '/vehicleart.js': ['public/vehicleart.js', 'application/javascript; charset=utf-8'],
   '/europe.js':  ['public/europe.js', 'application/javascript; charset=utf-8'],
   '/shared.js':  ['shared/shared.js', 'application/javascript; charset=utf-8'],
   '/armor.js':   ['shared/armor.js', 'application/javascript; charset=utf-8'],

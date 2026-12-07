@@ -1108,7 +1108,7 @@ function createGame(opts = {}) {
   function botClass(t, sp) {
     const team = t.team, r = poolFor(team, sp);
     if (!r) return null;
-    const ids = CLASS_IDS.filter(id => classOk(id, team, sp) && CLASSES[id].faction === t.nation && r[CLASSES[id].cat] > 0 && logiWait(t, id) <= 0);
+    const ids = CLASS_IDS.filter(id => classOk(id, team, sp) && !CLASSES[id].dev && CLASSES[id].faction === t.nation && r[CLASSES[id].cat] > 0 && logiWait(t, id) <= 0);
     if (!ids.length) return null;
     let tot = 0; for (const id of ids) tot += r[CLASSES[id].cat] / ids.filter(j => CLASSES[j].cat === CLASSES[id].cat).length;
     let x = Math.random() * tot;

@@ -1438,6 +1438,7 @@ function connect() {
 function onMessage(m) {
   if (m.t === 'welcome') {
     devMode = !!m.dev;
+    if (Z.setDevTanks) Z.setDevTanks(devMode);   // developer vehicles (the T-80BVM) only on a dev server
     // vehicles are sent by index: if the server is running an older vehicle list than this page,
     // every tank would be drawn as the wrong model. Refuse to play until they match.
     if (m.roster && m.roster !== CLASS_IDS.join(',') + '|' + (window.ZARMOR ? window.ZARMOR.COMPONENT_IDS.join(',') : '')) {
@@ -3051,6 +3052,10 @@ function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgR
     for (let k = 0; k < 3; k++) { const x = -L * 0.44 + k * r * 0.12; c.moveTo(x, -hw * 0.5); c.lineTo(x, hw * 0.5); }
     c.stroke(); c.lineWidth = lw2; c.strokeStyle = T.dark;
   }
+  // detailed art for this vehicle (public/vehicleart.js): its hull, its barrels, its turret
+  const ART = window.ZDETAIL && ZDETAIL[cls.id];
+  const kit = ART && { c, r, L, Wd, tr: cls.turret * r, T, body, top, lw, mix, rrect, polyPath };
+  if (ART && ART.hull) { c.save(); ART.hull(kit); c.restore(); c.lineWidth = lw; c.strokeStyle = T.dark; c.fillStyle = body; }
 
   // a sponson gun (the M3 Lee's 75mm): on the hull at (x, off), with its own small traverse
   for (let i = 0; i < cls.guns.length; i++) {
@@ -3092,9 +3097,13 @@ function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgR
     c.fillStyle = '#3f3f37';
     rrect(c, -tr * 0.9, -tr * 0.95, tr * 1.8, tr * 1.9, r * 0.06); c.fill(); c.stroke();
   }
-  for (let i = 0; i < cls.guns.length; i++) if (cls.guns[i].mount !== 'hull') drawGun(c, cls.guns[i], r, recoil ? recoil[i] || 0 : 0, T);
+  for (let i = 0; i < cls.guns.length; i++) if (cls.guns[i].mount !== 'hull') {
+    drawGun(c, cls.guns[i], r, recoil ? recoil[i] || 0 : 0, T);
+    if (ART && ART.gun) { c.save(); ART.gun(kit, cls.guns[i], recoil ? recoil[i] || 0 : 0); c.restore(); }
+  }
   c.lineWidth = lw; c.strokeStyle = T.dark; c.fillStyle = top;
-  switch (cls.turretShape) {
+  if (ART && ART.turret) { c.save(); ART.turret(kit); c.restore(); }
+  else switch (cls.turretShape) {
     case 'box':
       rrect(c, -tr * 1.05, -tr * 0.88, tr * 1.95, tr * 1.76, tr * 0.28); c.fill(); c.stroke(); break;
     case 'hex':
@@ -3112,7 +3121,7 @@ function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgR
     default:
       c.beginPath(); c.arc(0, 0, tr, 0, TAU); c.fill(); c.stroke();
   }
-  if (cls.turretShape === 'box' || cls.turretShape === 'hex' || cls.turretShape === 'round') {
+  if (!(ART && ART.turret) && (cls.turretShape === 'box' || cls.turretShape === 'hex' || cls.turretShape === 'round')) {
     c.fillStyle = 'rgba(0,0,0,0.16)';
     c.beginPath(); c.arc(-tr * 0.4, -tr * 0.32, tr * 0.3, 0, TAU); c.fill();
   }
@@ -7060,6 +7069,7 @@ const VEHICLE_HISTORY = {
   t3485: 'The T-34 upgunned with an 85mm gun in a larger three-man turret, introduced in early 1944 in answer to the Tiger and Panther.',
   kv1s: 'A lightened, faster version of the KV-1 heavy tank; the "S" stands for skorostnoy, "fast". Introduced in 1942 with thinner armour and a 76mm gun.',
   kv85: 'A stop-gap heavy tank of late 1943: the KV-1S hull with a new turret and 85mm gun to counter the Tiger. Only about 150 were made before the IS-2 replaced it.',
+  t80bvm: 'A developer easter egg forty years out of place: the 2017 modernisation of the gas-turbine T-80, with Relikt reactive armour and a 125mm 2A46M-4 fed by an autoloader. Only on dev servers.',
   is2: 'A heavy breakthrough tank named after Iosif Stalin, with a 122mm D-25T gun able to knock out Tigers and Panthers, in service from 1944. Slow to reload, and it carried only 28 rounds.',
   su76: 'A light self-propelled gun on a lengthened T-70 chassis, with the 76mm ZiS-3 field gun in an open-topped compartment. Over 14,000 were built, second only to the T-34 among Soviet armoured vehicles.',
   su85: 'A tank destroyer on the T-34 chassis with an 85mm gun, introduced in late 1943 after Kursk showed the need to fight Tigers and Panthers at range.',
@@ -7490,7 +7500,8 @@ function fillPicker(el, team, sp, nat) {
     const cost = logiCost(id), lf = clamp(cost / logiLimit(), 0, 1);
     b.innerHTML = `<canvas width="160" height="120"></canvas><div class="vtext"><span class="vname">${escapeHtml(CLASSES[id].name)}</span>`
       + `<em class="vlogi"><i class="lring" style="--f:${lf};--c:${logiColor(lf)}"></i>+${mmss(cost)}</em>`
-      + `<em class="vcat"></em></div>` + (tierOf(id) ? `<span class="vtier">${(window.ZTECH && window.ZTECH.RANKS[tierOf(id) - 1]) || tierOf(id)}</span>` : '');
+      + `<em class="vcat"></em></div>` + (CLASSES[id].dev ? '<span class="vtier vdev">DEV</span>'
+        : tierOf(id) ? `<span class="vtier">${(window.ZTECH && window.ZTECH.RANKS[tierOf(id) - 1]) || tierOf(id)}</span>` : '');
     b.title = CATS[CLASSES[id].cat].name;
     // a vehicle with none left can still be clicked, to look at it: it shows in the footer but isn't picked
     b.addEventListener('click', () => {
