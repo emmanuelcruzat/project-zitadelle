@@ -1939,10 +1939,13 @@ function createGame(opts = {}) {
     if (!k.sf) k.sf = Array.from({ length: S.planes }, () => time + rand(0, F.every));
     const ca = Math.cos(k.a), sa = Math.sin(k.a), back = S.length / 2 + S.speed * (tArr - time);
     const owner = k.owner && tanks.includes(k.owner) ? k.owner : null;
+    // each aircraft fires from its place in the formation (command.js formSlot), on the ground under it
+    const A = CMD.AIRCRAFT[k.na] || Object.values(CMD.AIRCRAFT)[0], gap = A.span * CMD.AIR_SCALE;
     for (let i = 0; i < S.planes; i++) {
       if (time < k.sf[i]) continue;
       k.sf[i] = time + F.every * rand(0.8, 1.2);
-      const v = ((i + 0.5) / S.planes - 0.5) * S.width * 0.6, px = k.x - ca * back - sa * v, py = k.y - sa * back + ca * v;
+      const [fa, fs] = CMD.formSlot(i, S.planes), b = back - fa * gap, v = fs * gap;
+      const px = k.x - ca * b - sa * v, py = k.y - sa * b + ca * v;
       let best = null, bd = Infinity;
       for (const t of tanks) {
         if (!t.alive || t.team === k.team) continue;
@@ -1960,7 +1963,7 @@ function createGame(opts = {}) {
         for (const t of tanks) if (t.alive && t.team !== k.team && Math.hypot(t.x - ix, t.y - iy) < t.r) t.damage(F.dmg, owner);
       }
       if (owner) owner.via = null;
-      ev({ e: 'sf', x: r1(ax), y: r1(ay), sx: r1(px), sy: r1(py), p: hits, t: k.team, na: k.na });   // na: whose guns (command.js AIRCRAFT)
+      ev({ e: 'sf', x: r1(ax), y: r1(ay), sx: r1(px), sy: r1(py), p: hits, t: k.team, na: k.na, f: k.fid, i });   // f, i: which flight, which aircraft   // na: whose guns (command.js AIRCRAFT)
     }
   }
   // An artillery barrage (kind 'barrage'): the guns fire in salvos of `salvo` shells, spread evenly over `duration`
@@ -2023,11 +2026,14 @@ function createGame(opts = {}) {
     const ax = r.tgt && r.tgt.alive ? r.tgt.x : k.x + ca * r.u - sa * r.v, ay = r.tgt && r.tgt.alive ? r.tgt.y : k.y + sa * r.u + ca * r.v;
     const off = (i - (S.bombsPer - 1) / 2) * S.salvoGap * S.speed, j = Math.sqrt(Math.random()) * S.jitter * k.wx.scatter, ja = rand(0, TAU);
     const tx = clamp(ax + ca * off + Math.cos(ja) * j, 0, WORLD), ty = clamp(ay + sa * off + Math.sin(ja) * j, 0, WORLD);
-    const back = S.speed * S.fall * 0.6, sx = tx - ca * back, sy = ty - sa * back;
+    // it falls from its aircraft: where that is now, in its place in the formation (command.js formSlot)
+    const ri = Math.max(0, k.runs.indexOf(r)), A = CMD.AIRCRAFT[k.na] || Object.values(CMD.AIRCRAFT)[0], gap = A.span * CMD.AIR_SCALE;
+    const [fa, fs] = CMD.formSlot(ri, S.planes), back = S.length / 2 + S.speed * (k.t0 + S.delay - time) - fa * gap;
+    const sx = k.x - ca * back - sa * fs * gap, sy = k.y - sa * back + ca * fs * gap;
     const owner = k.owner && tanks.includes(k.owner) ? k.owner : null;
     const id = nextId++;
     lobs.push({ id, tx, ty, t: 0, dur: S.fall, E: { name: S.name, splash: S.splash, dmg: S.dmg, fuze: S.fuze || 0 }, team: k.team, owner, src: null });
-    ev({ e: 'ml', x: r1(tx), y: r1(ty), id, sx: r1(sx), sy: r1(sy), tx: r1(tx), ty: r1(ty), d: r2(S.fall), s: S.splash, mm: S.mm, fa: 1 });
+    ev({ e: 'ml', x: r1(tx), y: r1(ty), id, sx: r1(sx), sy: r1(sy), tx: r1(tx), ty: r1(ty), d: r2(S.fall), s: S.splash, mm: S.mm, fa: 1, f: k.fid, i: ri });   // f, i: whose aircraft
   }
   // t (the side's commander) orders strike id on (x, y); h: the aircraft's heading, or none: from the side's
   // rear toward the target. Returns why not, or null.
@@ -2051,7 +2057,8 @@ function createGame(opts = {}) {
     // the aircraft, for everyone: whose, where they are now (they reach the first bomb's spot `delay` seconds from now),
     // their heading and speed, and how long until they're gone
     const back = S.length / 2 + S.speed * S.delay;
-    if (S.kind !== 'barrage') ev({ e: 'air', id: nextId++, k: id, t: s, x0: r1(x - Math.cos(h) * back), y0: r1(y - Math.sin(h) * back), a: r3(h), v: S.speed,
+    k.fid = nextId++;   // the flight (its strafing names it, so it's drawn coming from its aircraft)
+    if (S.kind !== 'barrage') ev({ e: 'air', id: k.fid, k: id, t: s, x0: r1(x - Math.cos(h) * back), y0: r1(y - Math.sin(h) * back), a: r3(h), v: S.speed,
       d: r2(S.delay + S.length / S.speed + 6), tx: r1(x), ty: r1(y), n: S.planes,
       na: k.na, fb: S.flyby ? [r2(Math.max(0, S.delay - S.flyby.before)), S.flyby.near, S.flyby.dur] : 0 });   // whose aircraft (command.js AIRCRAFT): the commander's nation
     for (const o of tanks) if (o.client && o.team === s) pev(o, { e: 'm', text: `${S.name} ordered · ${S.delay} s`, d: 2.5 });

@@ -92,19 +92,19 @@
 const COMMAND = { enabled: true, start: 20, income: 0.2, perPoint: 0.05, cap: 100, devStart: 200, devCap: 200 };
 
 const STRIKES = {
-  bombing: { name: 'Bombing run', short: 'Bombing run', desc: 'Three aircraft sweep the area, each bombing an enemy vehicle in it. Kills light vehicles, wrecks heavy ones',
-             cost: 50, cooldown: 60, delay: 8, length: 1300, width: 520, planes: 3, bombsPer: 2, salvoGap: 0.08, dropVar: 0.25,
+  bombing: { name: 'Bombing run', short: 'Bombing run', desc: 'Four aircraft sweep the area, each bombing an enemy vehicle in it. Kills light vehicles, wrecks heavy ones',
+             cost: 50, cooldown: 60, delay: 8, length: 1300, width: 520, planes: 4, bombsPer: 2, salvoGap: 0.08, dropVar: 0.25,
              jitter: 40, splash: 95, dmg: 90, fall: 2.5, speed: 950, mm: 250, flyby: { before: 3, near: 1800, dur: 0.9 },
-             strafe: { time: 2.5, near: 200, far: 850, width: 180, every: 0.6, rounds: 6, len: 140, spread: 12, dmg: 4 },
+             strafe: { time: 5, near: 200, far: 850, width: 180, every: 0.6, rounds: 6, len: 140, spread: 12, dmg: 4 },
              fuze: 0, weather: 'air' },   // fuze off for now (was 0.8)
   precision: { name: 'Precision strike', short: 'Precision', desc: 'One fast aircraft goes for the enemy vehicle nearest the aim point. Can wreck a heavy outright',
              cost: 35, cooldown: 45, delay: 5, length: 500, width: 240, planes: 1, bombsPer: 2, salvoGap: 0.05, dropVar: 0.15, aim: 'centre',
              jitter: 15, splash: 80, dmg: 130, fall: 1.8, speed: 1500, mm: 500, flyby: { before: 2, near: 1800, dur: 0.6 },
-             strafe: { time: 1.6, near: 200, far: 950, width: 150, every: 0.35, rounds: 8, len: 170, spread: 10, dmg: 4 },
+             strafe: { time: 3, near: 200, far: 950, width: 150, every: 0.35, rounds: 8, len: 170, spread: 10, dmg: 4 },
              fuze: 0, weather: 'air' },   // fuze off for now (was 0.5)
-  barrage:   { kind: 'barrage', name: 'Artillery barrage', short: 'Barrage', desc: 'Howitzers shell the area for 20 s. Anything in it can be hit, at random',
-             cost: 40, cooldown: 75, delay: 6, length: 650, width: 650, shells: 30, duration: 20, salvo: 5, ragged: 1.2, tof: 6, cluster: 1.8,
-             splash: 85, dmg: 60, fall: 2.2, incoming: 1400, flight: 0.6, mm: 105, weather: 'artillery' },
+  barrage:   { kind: 'barrage', name: 'Artillery barrage', short: 'Barrage', desc: '122 mm howitzers shell the area for 30 s. Anything in it can be hit, at random',
+             cost: 40, cooldown: 75, delay: 6, length: 950, width: 950, shells: 60, duration: 30, salvo: 12, ragged: 1.8, tof: 6, cluster: 1.8,
+             splash: 95, dmg: 75, fall: 2.2, incoming: 1400, flight: 0.6, mm: 122, weather: 'artillery' },
 };
 
 /* WEATHER_EFFECTS: how the battle's time of day and weather (shared/conditions.js TIMES and WEATHER ids) affect a
@@ -158,10 +158,39 @@ const AIRCRAFT = {
         tail: 13, color: '#8a7f55', under: '#5f6646', spinner: '#e8e4d8', mark: 'fasces', band: '#e8e4d8' , guns: [['cannon', 20], ['mg', 12.7]] },
 };
 
+// How a strike's flight is seen (the client only: where bombs and rounds land doesn't depend on it). It fades in
+// loose and strung out, high up, and closes up into formation as it comes down, formed `formed` seconds before it
+// starts strafing (or before it reaches the area, without strafing); flies the run in formation; then, `breakAfter`
+// seconds past the area's far end, breaks up: each aircraft peels off on a climbing turn of its own (wingmen
+// outward, to the side they fly on) and the flight fades away. Times in seconds.
+const FLIGHT_SHOW = {
+  fadeIn: 1.2,          // fading in
+  formUp: 2.4,          // closing up into formation (from when it starts to fade in)
+  formed: 0.4,          // in formation this long before it starts strafing
+  loose: 2.6,           // when it first shows: the gaps between aircraft this many times the formation's
+  lag: 1.6,             // and the wingmen trailing this many wingspans further back, more for each further out
+  high: 0.8,            // and this much higher (x the usual height), coming down as it forms up
+  breakAfter: 0.3,      // past the area's far end before it breaks up
+  turn: [0.35, 0.95],   // each aircraft's turn as it breaks, rad/s: the leader the gentlest, the last wingman the hardest
+  climb: 0.5,           // how much higher (x the usual height) each second as it climbs away
+  fadeOut: 1.8,         // fading out, from the break
+};
+
+// A flight's formation: each aircraft's place, [along the track, across it], in wingspans of its nation's aircraft
+// (x AIR_SCALE on the ground; drawn in the air, x AIR_NEAR too). A finger-four, up to 4 aircraft. formSlot(i, n): the
+// place of aircraft i of n, shifted across so the flight's middle is on the track (the server strafes from these, the
+// client draws the aircraft there).
+const FORMATION = [[0, 0], [-0.8, -1.05], [-0.55, 1.8], [-1.35, 2.85]];
+function formSlot(i, n) {
+  const k = Math.max(1, Math.min(n, FORMATION.length)), mid = FORMATION.slice(0, k).reduce((m, s) => m + s[1], 0) / k;
+  const s = FORMATION[Math.min(i, FORMATION.length - 1)];
+  return [s[0], s[1] - mid];
+}
+
 // the strikes in panel order
 const strikeIds = () => Object.keys(STRIKES);
 
-const api = { COMMAND, STRIKES, WEATHER_EFFECTS, AIRCRAFT, AIR_SCALE, AIR_NEAR, strikeIds, strikeWeather };
+const api = { COMMAND, STRIKES, WEATHER_EFFECTS, AIRCRAFT, AIR_SCALE, AIR_NEAR, FLIGHT_SHOW, FORMATION, formSlot, strikeIds, strikeWeather };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.ZCOMMAND = api;
 })(typeof self !== 'undefined' ? self : this);

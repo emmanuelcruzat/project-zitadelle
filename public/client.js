@@ -4168,10 +4168,18 @@ function drawWrecks() {
 const lobsV = new Map();   // id -> { sx, sy, tx, ty, t0, dur, s, wh }
 function addLob(e) {
   if (lobsV.has(e.id)) return;
-  lobsV.set(e.id, { sx: e.sx, sy: e.sy, tx: e.tx, ty: e.ty, t0: now, dur: e.d, s: e.s || 70, wh: false, fa: !!e.fa, shell: e.k === 's', fl: e.fl || e.d });
+  const L = { sx: e.sx, sy: e.sy, tx: e.tx, ty: e.ty, t0: now, dur: e.d, s: e.s || 70, wh: false, fa: !!e.fa, shell: e.k === 's', fl: e.fl || e.d, h0: PLANE_H };
+  // a bomb: from under its aircraft as that's drawn in the air (planeAt), at its height
+  const P = e.fa && e.f ? planesV.get(e.f) : null;
+  if (P) {
+    const AC = ZCOMMAND.AIRCRAFT, A = AC[P.na] || AC[leadNation(P.t)] || Object.values(AC)[0];
+    const p = planeAt(P, e.i || 0, now - P.t0, A.span * ZCOMMAND.AIR_SCALE * (ZCOMMAND.AIR_NEAR || 1));
+    L.sx = p.x; L.sy = p.y; L.h0 = PLANE_H * p.h;
+  }
+  lobsV.set(e.id, L);
 }
 function lobAt(L, p) {   // ground position, and height (drawn as an offset up the screen)
-  if (L.fa) return { x: lerp(L.sx, L.tx, p), y: lerp(L.sy, L.ty, p), h: PLANE_H * (1 - p * p) };   // dropped from an aircraft
+  if (L.fa) return { x: lerp(L.sx, L.tx, p), y: lerp(L.sy, L.ty, p), h: (L.h0 || PLANE_H) * (1 - p * p) };   // dropped from an aircraft
   if (L.shell) {   // an artillery shell: only its last fl seconds, fast and flat, dropping a little on the way in
     const q = clamp(1 - (1 - p) * L.dur / L.fl, 0, 1);
     return { x: lerp(L.sx, L.tx, q), y: lerp(L.sy, L.ty, q), h: 110 * (1 - q) + 25 * Math.sin(Math.PI * q), q };
@@ -4528,6 +4536,7 @@ function drawBullet(b) {
   ctx.beginPath(); ctx.moveTo(b.x - ca * len * 0.55, b.y - sa * len * 0.55); ctx.lineTo(b.x, b.y); ctx.stroke();
   ctx.lineCap = 'butt';
   if (b.mine) drawOwnTracer(b, full * 2.8, Math.max(1.5, w * 0.7));
+  if (b.air) return;   // an aircraft's cannon round: just its tracer, no shell body
   ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.a);
   ctx.fillStyle = '#3b3227';
   ctx.beginPath(); ctx.ellipse(0, 0, w * 1.6, w * 0.6, 0, 0, TAU); ctx.fill();
@@ -5504,25 +5513,71 @@ function drawAirMark(c, kind, x, y, m) {
   c.restore();
 }
 // a flight of up to four in a finger-four: [ahead, to the side], in wingspans
-const PLANE_FORM = [[0, 0], [-0.8, -1.05], [-0.55, 1.8], [-1.35, 2.85]];
+const PLANE_MAX = () => ZCOMMAND.FORMATION.length;   // a formation's places (command.js FORMATION, formSlot)
+// One aircraft of a flight `el` seconds after the order (command.js FLIGHT_SHOW): where it is, its heading, how high it
+// flies (x PLANE_H) and how solid it's drawn. sp: its formation's gap (world units per wingspan).
+const smooth01 = v => { v = clamp(v, 0, 1); return v * v * (3 - 2 * v); };
+function planeAt(P, i, el, sp) {
+  const F = ZCOMMAND.FLIGHT_SHOW || {}, S = ZCOMMAND.STRIKES[P.k] || {};
+  const delay = S.delay != null ? S.delay : 0, over = delay + (S.length || 0) / P.v;   // reaching the area, leaving it
+  const formedAt = delay - (S.strafe ? S.strafe.time : 0) - (F.formed || 0), showAt = formedAt - (F.formUp || 0);
+  const breakAt = over + (F.breakAfter || 0);
+  const ca = Math.cos(P.a), sa = Math.sin(P.a), [fx, fy] = ZCOMMAND.formSlot(i, P.n || 1);
+  // forming up: loose and strung out at first (k 1), in formation from formedAt (k 0)
+  const k = 1 - smooth01((el - showAt) / Math.max(0.01, formedAt - showAt));
+  let along = P.v * el + fx * sp - k * (F.lag || 0) * sp * Math.hypot(fx, fy);
+  let side = fy * sp * (1 + ((F.loose || 1) - 1) * k);
+  let h = 1 + (F.high || 0) * k;
+  // breaking up: a turn of its own (rate w, outward: the side it flies on; the leader the other way from the
+  // first wingman), climbing away
+  const u = el - breakAt;
+  if (u > 0) {
+    const n = Math.max(1, (P.n || 1) - 1), T = F.turn || [0.5, 1], w = T[0] + (T[1] - T[0]) * (i / n);
+    const dir = fy ? Math.sign(fy) : i % 2 ? -1 : 1, R = P.v / w;
+    along += R * Math.sin(w * u) - P.v * u;
+    side += dir * R * (1 - Math.cos(w * u));
+    h += (F.climb || 0) * u;
+  }
+  const a = clamp((el - showAt) / Math.max(0.01, F.fadeIn || 0.01), 0, 1) * (1 - clamp(u / Math.max(0.01, F.fadeOut || 0.01), 0, 1));
+  return { x: P.x0 + ca * along - sa * side, y: P.y0 + sa * along + ca * side, h, a };
+}
+// an aircraft (or its shadow) drawn once onto its own canvas: faded as one piece, its parts don't show through
+// each other. R: pixels per unit, enough for the closest zoom.
+const planeSprites = new Map();
+function planeSprite(A, shadow) {
+  const key = A.name + (shadow ? ':shadow' : '');
+  let sp = planeSprites.get(key);
+  if (!sp) {
+    const R = 12, m = 12, w = Math.ceil((A.len + 2 * m) * R), h = Math.ceil((A.span + 2 * m) * R);
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+    const c = cv.getContext('2d'); c.translate(w / 2, h / 2); c.scale(R, R); drawAircraft(c, A, shadow);
+    sp = { cv, w: w / R, h: h / R }; planeSprites.set(key, sp);
+  }
+  return sp;
+}
 function drawPlanes() {
   for (const [id, P] of planesV) {
     const el = now - P.t0;
     if (el > P.d) { planesV.delete(id); continue; }
-    const ca = Math.cos(P.a), sa = Math.sin(P.a), d = P.v * el, cx = P.x0 + ca * d, cy = P.y0 + sa * d;
     const AC = ZCOMMAND.AIRCRAFT, A = AC[P.na] || AC[leadNation(P.t)] || Object.values(AC)[0];
-    if (!P.warned && you && P.t !== you.team && Math.hypot(cx - cam.x, cy - cam.y) < 1800) { P.warned = true; bigMessage('Enemy aircraft overhead!', 2); }
+    const lead = planeAt(P, 0, el, 0);
+    if (!P.warned && lead.a > 0.3 && you && P.t !== you.team && Math.hypot(lead.x - cam.x, lead.y - cam.y) < 1800) { P.warned = true; bigMessage('Enemy aircraft overhead!', 2); }
     // the warning flyby, for anyone looking at the target area (either side), once
     if (P.fb && !P.fbDone && el >= P.fb[0]) { P.fbDone = true; if (Math.hypot(P.tx - cam.x, P.ty - cam.y) < P.fb[1]) startFlyby(P, A); }
-    if (!inView(cx, cy, 1300) && !inView(cx, cy - PLANE_H, 1300)) continue;
+    if (!inView(lead.x, lead.y, 2500)) continue;
     for (const shadow of [true, false]) {
-      for (const [fx, fy] of PLANE_FORM.slice(0, P.n || 1)) {
+      for (let i = 0; i < Math.min(PLANE_MAX(), P.n || 1); i++) {
         // in the air: bigger, nearer the camera (AIR_NEAR), and so is the gap between them; shadows to scale
-        const z = ZCOMMAND.AIR_SCALE * (shadow ? 1 : ZCOMMAND.AIR_NEAR || 1), sp = A.span * z, ox = fx * sp, oy = fy * sp;
-        const x = cx + ca * ox - sa * oy, y = cy + sa * ox + ca * oy;
-        ctx.save(); ctx.translate(x, shadow ? y : y - PLANE_H); ctx.rotate(P.a);
-        ctx.scale(z, z);
-        drawAircraft(ctx, A, shadow);
+        const z = ZCOMMAND.AIR_SCALE * (shadow ? 1 : ZCOMMAND.AIR_NEAR || 1), sp = A.span * z;
+        const p = planeAt(P, i, el, sp), q = planeAt(P, i, el + 0.05, sp);   // (its heading: the way it's going)
+        if (p.a <= 0.01) continue;
+        // higher up: the aircraft further up the screen and a little smaller, its shadow fainter
+        const lift = shadow ? 0 : PLANE_H * p.h, zz = shadow ? z : z / (1 + (p.h - 1) * 0.35);
+        ctx.save(); ctx.globalAlpha = p.a * (shadow ? 1 / (1 + (p.h - 1) * 0.8) : 1);
+        ctx.translate(p.x, p.y - lift); ctx.rotate(Math.atan2(q.y - p.y, q.x - p.x));
+        ctx.scale(zz, zz);
+        if (ctx.globalAlpha >= 0.999) drawAircraft(ctx, A, shadow);
+        else { const sp = planeSprite(A, shadow); ctx.drawImage(sp.cv, -sp.w / 2, -sp.h / 2, sp.w, sp.h); }
         ctx.restore();
       }
     }
@@ -5557,7 +5612,8 @@ function drawFlybys() {
     // the lead flies from beyond one corner to far enough past the other that the whole flight has gone
     const d = lerp(-(half + span), half + 3 * span, p), lx = W / 2 + ux * d, ly = H / 2 + uy * d;
     for (const pass of ['shadow', 'ghost', 'plane']) {
-      for (const [fx, fy] of PLANE_FORM.slice(0, f.n)) {
+      for (let i = 0; i < Math.min(PLANE_MAX(), f.n); i++) {
+        const [fx, fy] = ZCOMMAND.formSlot(i, f.n);
         const ox = fx * span, oy = fy * span;
         let x = lx + ux * ox - uy * oy, y = ly + uy * ox + ux * oy;
         if (pass === 'shadow') { x += span * 0.3; y += span * 0.45; }
@@ -5582,11 +5638,22 @@ let strafesV = [];
 const strafeGuns = na => { const A = window.ZCOMMAND && ZCOMMAND.AIRCRAFT[na]; return (A && A.guns && A.guns.length) ? A.guns : [['mg', 12.7]]; };
 function strafeFx(e) {
   const guns = strafeGuns(e.na);
-  strafesV.push({ sx: e.sx, sy: e.sy - PLANE_H, p: e.p, t0: now, hit: 0, team: e.t, guns });
+  strafesV.push({ sx: e.sx, sy: e.sy - PLANE_H, p: e.p, t0: now, hit: 0, team: e.t, guns, f: e.f, i: e.i || 0, o: [] });
   for (const [kind, cal] of guns.filter((g, i) => guns.findIndex(h => h[0] === g[0] && h[1] === g[1]) === i)) {   // each gun once
     if (kind === 'cannon') { const S = clamp(Math.pow(cal / 75, 0.55), 0.45, 1.75); soundAt('cannon', e.sx, e.sy, 0.75, S, false, { mm: cal, v: 1.5 }); }
     else soundAt('mg', e.sx, e.sy, 0.9, 1, false, { cal });
   }
+}
+// where a strafing aircraft's guns are now, as drawn in the air (its nose, PLANE_H up the screen); without its
+// flight (joined after it was ordered) the spot the server fired from
+function strafeMuzzle(f) {
+  const P = planesV.get(f.f);
+  if (!P) return { x: f.sx, y: f.sy };
+  const AC = ZCOMMAND.AIRCRAFT, A = AC[P.na] || AC[leadNation(P.t)] || Object.values(AC)[0];
+  const el = now - P.t0, z = ZCOMMAND.AIR_SCALE * (ZCOMMAND.AIR_NEAR || 1), sp = A.span * z;
+  const p = planeAt(P, f.i, el, sp), q = planeAt(P, f.i, el + 0.05, sp), a = Math.atan2(q.y - p.y, q.x - p.x);
+  const nose = A.len * z / (1 + (p.h - 1) * 0.35) * 0.5;
+  return { x: p.x + Math.cos(a) * nose, y: p.y + Math.sin(a) * nose - PLANE_H * p.h };
 }
 function drawStrafes() {
   strafesV = strafesV.filter(f => now - f.t0 < STRAFE_FLY + f.p.length * STRAFE_STEP + 0.1);
@@ -5608,9 +5675,11 @@ function drawStrafes() {
         }
         return;
       }
-      // a round in flight, as drawBullet draws one: its trail grows with the way it has come (trav)
-      const dist = Math.hypot(x - f.sx, y - f.sy);
-      drawBullet({ x: lerp(f.sx, x, q), y: lerp(f.sy, y, q), a: Math.atan2(y - f.sy, x - f.sx), team: f.team,
+      // a round in flight, as drawBullet draws one (a tracer, with no shell body: air: true): from where its
+      // aircraft's guns were as it fired, down to where it lands; its trail grows with the way it has come (trav)
+      const o = f.o[j] || (f.o[j] = strafeMuzzle(f));
+      const dist = Math.hypot(x - o.x, y - o.y);
+      drawBullet({ x: lerp(o.x, x, q), y: lerp(o.y, y, q), a: Math.atan2(y - o.y, x - o.x), team: f.team, air: true,
         kind: kind === 'cannon' ? 'shell' : 'mg', r: kind === 'cannon' ? 2.5 : cal >= 12 ? 4 : 3, trav: dist * q, mine: false });
     });
   }
