@@ -1883,9 +1883,11 @@ function createGame(opts = {}) {
     }
   }
   // ---------- the commander ----------
-  // The stockpile fills; strikes on their way drop their bombs as the aircraft pass over. Bomb i of a stick lands
-  // at t0 + delay + i x gap (gap: the time the aircraft take from one bomb's spot to the next) and is let go
-  // `fall` seconds before that, a little short of where it lands (it carries on forward as it falls).
+  // The stockpile fills; strikes on their way attack as the aircraft reach the target area (a pill along their
+  // heading, command.js STRIKES). As the flight reaches its near end, each aircraft picks an enemy vehicle in the
+  // area to go for (those nearest the way in first, or with aim 'centre' those nearest the aim point; spread over the flight; with more aircraft than targets some double
+  // up), or with nothing there a spot in a lane of its own. It drops its salvo as it passes over, aimed where the
+  // target is by then: each bomb is let go `fall` seconds before it lands, a little short (it carries on forward).
   function updateCommand(dt) {
     if (!COMMAND_ON) return;
     for (const s of TEAM_IDS) if (cmdr[s] && (!tanks.includes(cmdr[s]) || cmdr[s].team !== s)) cmdr[s] = null;   // left, or switched sides
@@ -1897,14 +1899,90 @@ function createGame(opts = {}) {
     }
     for (let i = strikes.length - 1; i >= 0; i--) {
       const k = strikes[i], S = k.S;
-      while (k.next < S.bombs && time >= k.t0 + S.delay - S.fall + k.next * k.gap) dropBomb(k, k.next++);
-      if (k.next >= S.bombs) strikes.splice(i, 1);
+      if (S.kind === 'barrage') { barrageRun(k); if (k.next >= S.shells) strikes.splice(i, 1); continue; }
+      if (S.strafe) strafeRun(k);
+      if (!k.runs) { if (time >= k.t0 + S.delay - S.fall) planStrike(k); else continue; }
+      for (const r of k.runs) while (r.n < S.bombsPer && time >= r.at - S.fall + r.n * S.salvoGap) dropBomb(k, r, r.n++);
+      if (k.runs.every(r => r.n >= S.bombsPer) && time >= k.t0 + S.delay) strikes.splice(i, 1);
     }
   }
-  function dropBomb(k, i) {
+  // Strafing on the way in (STRIKES strafe): for the last `time` seconds before the flight reaches the area, every
+  // so often each aircraft fires a burst at the nearest enemy vehicle ahead of it in its sights (near..far ahead,
+  // within width either side of its track), or with none there into the ground ahead. A burst is `rounds` rounds
+  // walked along the heading over `len`; each that lands on an enemy vehicle does dmg. Each aircraft flies its own
+  // lane across the area's width.
+  function strafeRun(k) {
+    const S = k.S, F = S.strafe, tArr = k.t0 + S.delay;
+    if (time < tArr - F.time || time >= tArr) return;
+    if (!k.sf) k.sf = Array.from({ length: S.planes }, () => time + rand(0, F.every));
+    const ca = Math.cos(k.a), sa = Math.sin(k.a), back = S.length / 2 + S.speed * (tArr - time);
+    const owner = k.owner && tanks.includes(k.owner) ? k.owner : null;
+    for (let i = 0; i < S.planes; i++) {
+      if (time < k.sf[i]) continue;
+      k.sf[i] = time + F.every * rand(0.8, 1.2);
+      const v = ((i + 0.5) / S.planes - 0.5) * S.width * 0.6, px = k.x - ca * back - sa * v, py = k.y - sa * back + ca * v;
+      let best = null, bd = Infinity;
+      for (const t of tanks) {
+        if (!t.alive || t.team === k.team) continue;
+        const dx = t.x - px, dy = t.y - py, u = dx * ca + dy * sa;
+        if (u >= F.near && u <= F.far && Math.abs(-dx * sa + dy * ca) <= F.width && u < bd) { bd = u; best = t; }
+      }
+      const u0 = (F.near + F.far) / 2, ax = best ? best.x : px + ca * u0, ay = best ? best.y : py + sa * u0;
+      const hits = [];
+      if (owner) owner.via = S.name;   // so a kill names the strike
+      for (let j = 0; j < F.rounds; j++) {
+        const f = F.rounds > 1 ? j / (F.rounds - 1) - 0.5 : 0, jr = Math.sqrt(Math.random()) * F.spread, ja = rand(0, TAU);
+        const ix = clamp(ax + ca * f * F.len + Math.cos(ja) * jr, 0, WORLD), iy = clamp(ay + sa * f * F.len + Math.sin(ja) * jr, 0, WORLD);
+        hits.push([r1(ix), r1(iy)]);
+        for (const t of tanks) if (t.alive && t.team !== k.team && Math.hypot(t.x - ix, t.y - iy) < t.r) t.damage(F.dmg, owner);
+      }
+      if (owner) owner.via = null;
+      ev({ e: 'sf', x: r1(ax), y: r1(ay), sx: r1(px), sy: r1(py), p: hits, c: F.cal });
+    }
+  }
+  // An artillery barrage (kind 'barrage'): from t0 + delay, `shells` shells land over `duration` seconds at random
+  // spots in the area, coming in steeply from the side's guns behind it (along the heading). Each one's landing
+  // marker shows for its last `fall` seconds.
+  function barrageRun(k) {
     const S = k.S, ca = Math.cos(k.a), sa = Math.sin(k.a);
-    const f = S.bombs > 1 ? i / (S.bombs - 1) - 0.5 : 0, j = Math.sqrt(Math.random()) * S.jitter, ja = rand(0, TAU);
-    const tx = clamp(k.x + ca * f * S.length + Math.cos(ja) * j, 0, WORLD), ty = clamp(k.y + sa * f * S.length + Math.sin(ja) * j, 0, WORLD);
+    if (k.next == null) k.next = 0;
+    while (k.next < S.shells && time >= k.t0 + S.delay - S.fall + S.duration * (S.shells > 1 ? k.next / (S.shells - 1) : 0)) {
+      k.next++;
+      let tx = k.x, ty = k.y;
+      for (let n = 0; n < 20; n++) {   // a random spot in the pill
+        const u = rand(-S.length / 2, S.length / 2), v = rand(-S.width / 2, S.width / 2), x = k.x + ca * u - sa * v, y = k.y + sa * u + ca * v;
+        if (inPill(k, x, y)) { tx = x; ty = y; break; }
+      }
+      tx = clamp(tx, 0, WORLD); ty = clamp(ty, 0, WORLD);
+      const sx = tx - ca * S.incoming, sy = ty - sa * S.incoming;
+      const owner = k.owner && tanks.includes(k.owner) ? k.owner : null, id = nextId++;
+      lobs.push({ id, tx, ty, t: 0, dur: S.fall, E: { name: S.name, splash: S.splash, dmg: S.dmg }, team: k.team, owner, src: null });
+      ev({ e: 'ml', x: r1(tx), y: r1(ty), id, sx: r1(sx), sy: r1(sy), tx: r1(tx), ty: r1(ty), d: r2(S.fall), s: S.splash, mm: S.mm, fa: 1 });
+    }
+  }
+  // (u, v): along the heading and across it, from the area's centre; null if (x, y) is outside the pill
+  function inPill(k, x, y) {
+    const S = k.S, ca = Math.cos(k.a), sa = Math.sin(k.a), dx = x - k.x, dy = y - k.y;
+    const u = dx * ca + dy * sa, v = -dx * sa + dy * ca, R = S.width / 2, over = Math.max(0, Math.abs(u) - (S.length / 2 - R));
+    return over * over + v * v <= R * R ? { u, v } : null;
+  }
+  function planStrike(k) {
+    const S = k.S, R = S.width / 2;
+    const foes = tanks.filter(t => t.alive && t.team !== k.team).map(t => ({ t, p: inPill(k, t.x, t.y) })).filter(o => o.p)
+      .sort(S.aim === 'centre' ? (a, b) => Math.hypot(a.p.u, a.p.v) - Math.hypot(b.p.u, b.p.v) : (a, b) => a.p.u - b.p.u);
+    k.runs = [];
+    for (let i = 0; i < S.planes; i++) {
+      const f = foes.length ? foes[i % foes.length] : null;
+      const u = f ? f.p.u : rand(-S.length / 2 + R, S.length / 2 - R), v = f ? f.p.v : ((i + 0.5) / S.planes - 0.5) * S.width * 0.7;
+      k.runs.push({ tgt: f ? f.t : null, u, v, at: k.t0 + S.delay + (u + S.length / 2) / S.speed, n: 0 });
+    }
+  }
+  function dropBomb(k, r, i) {
+    const S = k.S, ca = Math.cos(k.a), sa = Math.sin(k.a);
+    // the target where it is now, else the planned spot; a salvo's bombs a little apart along the heading
+    const ax = r.tgt && r.tgt.alive ? r.tgt.x : k.x + ca * r.u - sa * r.v, ay = r.tgt && r.tgt.alive ? r.tgt.y : k.y + sa * r.u + ca * r.v;
+    const off = (i - (S.bombsPer - 1) / 2) * S.salvoGap * S.speed, j = Math.sqrt(Math.random()) * S.jitter, ja = rand(0, TAU);
+    const tx = clamp(ax + ca * off + Math.cos(ja) * j, 0, WORLD), ty = clamp(ay + sa * off + Math.sin(ja) * j, 0, WORLD);
     const back = S.speed * S.fall * 0.6, sx = tx - ca * back, sy = ty - sa * back;
     const owner = k.owner && tanks.includes(k.owner) ? k.owner : null;
     const id = nextId++;
@@ -1926,12 +2004,12 @@ function createGame(opts = {}) {
       h = Math.hypot(x - ox, y - oy) > 1 ? Math.atan2(y - oy, x - ox) : 0;
     }
     stock[s] -= S.cost; strikeCool[s][id] = time + S.cooldown;
-    const k = { S, sid: id, team: s, x, y, a: h, t0: time, next: 0, gap: S.bombs > 1 ? S.length / (S.bombs - 1) / S.speed : 0, owner: t };
+    const k = { S, sid: id, team: s, x, y, a: h, t0: time, runs: null, owner: t };
     strikes.push(k);
     // the aircraft, for everyone: whose, where they are now (they reach the first bomb's spot `delay` seconds from now),
     // their heading and speed, and how long until they're gone
     const back = S.length / 2 + S.speed * S.delay;
-    ev({ e: 'air', id: nextId++, k: id, t: s, x0: r1(x - Math.cos(h) * back), y0: r1(y - Math.sin(h) * back), a: r3(h), v: S.speed,
+    if (S.kind !== 'barrage') ev({ e: 'air', id: nextId++, k: id, t: s, x0: r1(x - Math.cos(h) * back), y0: r1(y - Math.sin(h) * back), a: r3(h), v: S.speed,
       d: r2(S.delay + S.length / S.speed + 6), tx: r1(x), ty: r1(y), n: S.planes,
       na: (t.cls && t.cls.faction) || Z.leadNation(s), fb: S.flyby ? [r2(Math.max(0, S.delay - S.flyby.before)), S.flyby.near, S.flyby.dur] : 0 });   // whose aircraft (command.js AIRCRAFT): the commander's nation
     for (const o of tanks) if (o.client && o.team === s) pev(o, { e: 'm', text: `${S.name} ordered · ${S.delay} s`, d: 2.5 });
@@ -2264,6 +2342,7 @@ function createGame(opts = {}) {
     '/tp <point>|<x> <y> - move your tank there',
     '/die - knock out your own tank',
     '/supply [n|+n] [axis|allies] - set a side\'s command stockpile, or +n to add (default full, your side)',
+    '/ready [axis|allies] - skip a side\'s strike cooldowns (default yours)',
   ];
   function testCommand(client, text) {
     if (!opts.dev) return 'Test commands need the server in dev mode (npm run dev).';
@@ -2318,6 +2397,13 @@ function createGame(opts = {}) {
         if (!side || !Number.isFinite(n)) return 'Usage: /supply [n|+n] [axis|allies]';
         stock[side] = clamp(/^\+/.test(a[0] || '') ? stock[side] + n : n, 0, CMD.COMMAND.cap);   // +n adds for (const id in strikeCool[side]) strikeCool[side][id] = 0;
         return `${side}: ${Math.floor(stock[side])} supplies, strikes ready.`;
+      }
+      case 'ready': {
+        if (!COMMAND_ON) return 'No commanders on this map.';
+        const side = sideArg(a[0], t);
+        if (!side) return 'Usage: /ready [axis|allies]';
+        for (const id in strikeCool[side]) strikeCool[side][id] = 0;
+        return `${side}: strikes ready.`;
       }
       case 'die': {
         if (!t || !t.alive) return 'You need a tank in the battle.';
@@ -2551,7 +2637,7 @@ function createGame(opts = {}) {
     const myTeam = t ? t.team : client.lockTeam;
     // the commander, for your own side: [stockpile, commander's name ('' none), 1 if it's you, seconds until each
     // strike (command.js strikeIds order) can be ordered again, your side's strikes on their way: [x, y, heading,
-    // seconds until the first bomb lands, strike index]]
+    // seconds until the aircraft reach the area, strike index]]
     if (COMMAND_ON && stock[myTeam] != null) snap.cm = [Math.floor(stock[myTeam]), cmdr[myTeam] ? cmdr[myTeam].name : '', cmdr[myTeam] && cmdr[myTeam] === t ? 1 : 0,
       CMD.strikeIds().map(id => Math.max(0, Math.ceil((strikeCool[myTeam][id] || 0) - time))),
       strikes.filter(k => k.team === myTeam).map(k => [r1(k.x), r1(k.y), r3(k.a), r1(Math.max(0, k.t0 + k.S.delay - time)), CMD.strikeIds().indexOf(k.sid)])];

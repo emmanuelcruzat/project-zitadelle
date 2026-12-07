@@ -12,29 +12,44 @@
      perPoint   and this much more a second for each capture point it holds
      cap        the most a side can stockpile
 
-   STRIKES: what a commander can order, in panel order
+   STRIKES: what a commander can order, in panel order. An air strike (the default) is flown in by aircraft; one
+   with kind: 'barrage' is the side's artillery instead: no aircraft, no strafing, no flyby (speed, planes,
+   bombsPer and the rest don't apply). Its shells land at random spots in the area:
+     shells, duration  how many, spread evenly over this many seconds from `delay` on
+     incoming          how far behind its landing spot (back along the heading, toward the guns) a shell is first
+                       drawn: it comes in steeply from that side
+   (A round area: give it the same length and width.) The rest, for either kind:
      name, short     full name, and the label on the command panel
      desc            one line for the panel
      cost            supplies it takes from the stockpile
      cooldown        seconds after ordering one before the side can order the next of this kind
-     delay           seconds from the order until the first bomb lands (the aircraft flying in). The ordering
-                     side sees the target ring the whole time; the enemy only sees and hears the aircraft.
-     bombs           how many bombs; they fall in a line (a "stick") centred on the target, along the
-                     aircraft's heading (from the side's own rear toward the target, unless the commander
-                     drags out a heading of their own)
-     length          the stick's length, first bomb to last (world units)
-     jitter          how far each bomb can land off its place in the line (world units)
+     delay           seconds from the order until the aircraft reach the target area (flying in). The ordering
+                     side sees the area the whole time; the enemy only sees and hears the aircraft.
+     length, width   the target area: a pill this long (along the aircraft's heading, which is from the side's own
+                     rear toward the target unless the commander drags out one of their own) and this wide
+     planes          how many aircraft (a finger-four: up to 4). Each goes for an enemy vehicle in the area (the
+                     ones nearest the way in first, spread over the flight), or with none there a spot of its own
+     aim             (optional) 'centre': the aircraft go for the vehicles nearest the aim point first, instead of
+                     those nearest the way in
+     bombsPer        bombs each aircraft drops, as a salvo over its target; salvoGap: seconds between them
+     jitter          how far each bomb can land off its aim (world units)
      splash, dmg     each bomb's blast radius (world units) and damage at its centre (40% at the edge, as for
                      mortar bombs; a tank has about 100 x its class hp). It never hurts the ordering side.
      fall            seconds each bomb falls from release to impact (its landing marker shows for that long)
-     planes          aircraft drawn flying over (a finger-four: up to 4); speed: their ground speed (world units/s)
+     speed           the aircraft's ground speed (world units/s)
      mm              bomb size, for the sound of it coming down
-     flyby           the warning everyone near gets: `before` seconds ahead of the first bomb, anyone (either side)
+     strafe          (optional) the aircraft shoot on their way in: for the last `time` seconds before they reach the
+                     area, each fires a burst every `every` seconds at the nearest enemy vehicle ahead of it (`near`
+                     to `far` ahead, within `width` either side of its track), or into the ground ahead with none
+                     there. A burst is `rounds` rounds walked along `len`, `spread` off their line; each round that
+                     lands on an enemy vehicle does `dmg`. cal: the guns' calibre (mm), for their sound
+     flyby           the warning everyone near gets: `before` seconds before the aircraft reach the area, anyone (either side)
                      whose view is within `near` world units of the target sees the aircraft roar across their
                      screen, huge and low, corner to corner, in `dur` seconds
 
-   AIRCRAFT: each nation's ground-attack aircraft (a fighter-bomber, or the Soviets' Il-2), as drawn from above (nose along +x; sizes in world units). The commander's
-   own nation flies the strike.
+   AIRCRAFT: each nation's ground-attack aircraft (a fighter-bomber, or the Soviets' Il-2), as drawn from above
+   (nose along +x). Sizes are in quarter metres, true to the real aircraft's length and span; AIR_SCALE turns them
+   into world units. The commander's own nation flies the strike.
      name            what it is
      len, span       nose to tail, wingtip to wingtip
      chord           the wing's depth [at the root, at the tip]; sweep: how far the tip's leading edge sits back
@@ -57,28 +72,42 @@
 const COMMAND = { enabled: true, start: 20, income: 0.2, perPoint: 0.05, cap: 100 };
 
 const STRIKES = {
-  bombing: { name: 'Bombing run', short: 'Bombing run', desc: 'A stick of bombs across the target. Kills light vehicles, wrecks heavy ones',
-             cost: 50, cooldown: 60, delay: 8, bombs: 6, length: 380, jitter: 30, splash: 100, dmg: 90, fall: 1.4,
-             planes: 4, speed: 600, mm: 250, flyby: { before: 3, near: 1800, dur: 1.3 } },
+  bombing: { name: 'Bombing run', short: 'Bombing run', desc: 'Three aircraft sweep the area, each bombing an enemy vehicle in it. Kills light vehicles, wrecks heavy ones',
+             cost: 50, cooldown: 60, delay: 8, length: 1300, width: 520, planes: 3, bombsPer: 2, salvoGap: 0.08,
+             jitter: 40, splash: 95, dmg: 90, fall: 2.5, speed: 950, mm: 250, flyby: { before: 3, near: 1800, dur: 0.9 },
+             strafe: { time: 2.5, near: 200, far: 850, width: 180, every: 0.6, rounds: 6, len: 140, spread: 12, dmg: 4, cal: 20 } },
+  precision: { name: 'Precision strike', short: 'Precision', desc: 'One fast aircraft goes for the enemy vehicle nearest the aim point. Can wreck a heavy outright',
+             cost: 35, cooldown: 45, delay: 5, length: 500, width: 240, planes: 1, bombsPer: 2, salvoGap: 0.05, aim: 'centre',
+             jitter: 15, splash: 80, dmg: 130, fall: 1.8, speed: 1500, mm: 500, flyby: { before: 2, near: 1800, dur: 0.6 },
+             strafe: { time: 1.6, near: 200, far: 950, width: 150, every: 0.35, rounds: 8, len: 170, spread: 10, dmg: 4, cal: 20 } },
+  barrage:   { kind: 'barrage', name: 'Artillery barrage', short: 'Barrage', desc: 'Howitzers shell the area for 10 s. Anything in it can be hit, at random',
+             cost: 40, cooldown: 75, delay: 6, length: 650, width: 650, shells: 16, duration: 10, splash: 85, dmg: 60, fall: 2.2,
+             incoming: 260, mm: 105 },
 };
+
+// world units per AIRCRAFT unit: 2.2 puts them at the vehicles' scale (about 8.7 world units a metre)
+const AIR_SCALE = 2.2;
+// how much bigger than that the aircraft are drawn in the air, being nearer the camera (like a mortar bomb at the
+// top of its arc); their shadows on the ground stay to scale. The flight's spacing grows with them.
+const AIR_NEAR = 1.4;
 
 const AIRCRAFT = {
   de: { name: 'Fw 190 F-8', len: 36, span: 42, chord: [10, 5.5], sweep: 2, wingX: 0.14, tip: 'square', nose: 'radial', noseW: 8.5, body: 9,
         tail: 15, color: '#5f6a58', under: '#7b8471', spinner: '#2c2e2a', mark: 'cross', band: '#c8b03a' },
-  su: { name: 'Il-2 Sturmovik', len: 40, span: 52, chord: [12, 5.5], sweep: 6, wingX: 0.06, tip: 'round', nose: 'inline', noseW: 7, body: 9,
+  su: { name: 'Il-2 Sturmovik', len: 46, span: 58, chord: [12, 5.5], sweep: 6, wingX: 0.06, tip: 'round', nose: 'inline', noseW: 7, body: 9,
         tail: 16, color: '#5f6b45', under: '#2f3428', spinner: '#4a5038', mark: 'redstar', canopy: 1.6 },
-  us: { name: 'P-47D Thunderbolt', len: 40, span: 45, chord: [11, 6], sweep: 1.5, wingX: 0.1, tip: 'round', nose: 'radial', noseW: 10, body: 10.5,
+  us: { name: 'P-47D Thunderbolt', len: 44, span: 50, chord: [11, 6], sweep: 1.5, wingX: 0.1, tip: 'round', nose: 'radial', noseW: 10, body: 10.5,
         tail: 17, color: '#6b6a44', under: '#5a5938', spinner: '#d8d2c0', mark: 'usstar', stripes: true },
-  gb: { name: 'Typhoon Mk Ib', len: 37, span: 46, chord: [11, 6.5], sweep: 1, wingX: 0.12, tip: 'round', nose: 'inline', noseW: 8, body: 9.5,
+  gb: { name: 'Typhoon Mk Ib', len: 39, span: 51, chord: [11, 6.5], sweep: 1, wingX: 0.12, tip: 'round', nose: 'inline', noseW: 8, body: 9.5,
         tail: 16, color: '#5d6650', under: '#7c7a68', spinner: '#c8c4a0', mark: 'roundel', band: '#c8c4a0', stripes: true },
-  it: { name: 'Macchi C.205 Veltro', len: 34, span: 38, chord: [9, 4.5], sweep: 2, wingX: 0.12, tip: 'round', nose: 'inline', noseW: 5.5, body: 7.5,
+  it: { name: 'Macchi C.205 Veltro', len: 35, span: 42, chord: [9, 4.5], sweep: 2, wingX: 0.12, tip: 'round', nose: 'inline', noseW: 5.5, body: 7.5,
         tail: 13, color: '#8a7f55', under: '#5f6646', spinner: '#e8e4d8', mark: 'fasces', band: '#e8e4d8' },
 };
 
 // the strikes in panel order
 const strikeIds = () => Object.keys(STRIKES);
 
-const api = { COMMAND, STRIKES, AIRCRAFT, strikeIds };
+const api = { COMMAND, STRIKES, AIRCRAFT, AIR_SCALE, AIR_NEAR, strikeIds };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.ZCOMMAND = api;
 })(typeof self !== 'undefined' ? self : this);

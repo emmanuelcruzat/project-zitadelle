@@ -403,6 +403,7 @@ canvas.addEventListener('wheel', e => {
   e.preventDefault();
   if (state !== 'play' || showBoard) return;
   if (buildUI && buildUI.sel >= 0) { buildUI.a += Math.sign(e.deltaY) * BUILD_TURN; return; }   // turn what you're about to build
+  if (cmdUI) { const a = cmdAim(); if (a) cmdUI.h = a.h + Math.sign(e.deltaY) * BUILD_TURN; return; }   // turn the strike area
   const f = Math.pow(1.15, -Math.sign(e.deltaY));
   if (view2.sight) view2.sightZoom = clamp(view2.sightZoom * f, SIGHT_MIN, SIGHT_MAX);
   else view2.zoom = clamp(view2.zoom * f, 1, ZOOM_MAX);
@@ -2366,6 +2367,7 @@ function coalitionBadgeImage(coal) {
   return coalBadgeCache[coal];
 }
 function battleIntro(team) {
+  if (devMode) return;   // not in dev mode (npm run dev): straight into the battle
   if (isSide(team)) team = myNation(team);   // the intro is in your own nation's language
   if (!TEAMS[team] || !INTRO_TEXT[team]) return;
   intro = { team, t: now };
@@ -2699,6 +2701,7 @@ function handleEvent(e) {
       addLob(e);
       break;
     case 'ml': addLob(e); break;
+    case 'sf': strafeFx(e); break;
     case 'air': planesV.set(e.id, Object.assign({}, e, { t0: now })); planesHeard(e); break;
     case 'bf': addP(e.x, e.y, 0, 0, 0.1, 22, '#fff1b8', 'flash'); soundAt('cannon', e.x, e.y, 0.9, 1.2); break;
     case 'sp': addP(e.x, e.y, rand(-60, 60), rand(-60, 60), 0.2, 3, '#ffd27a', 'spark'); break;
@@ -4639,6 +4642,7 @@ function renderWorld() {
   drawScenery('overhead');   // bushes, hedges, trees and the woods' canopy
   drawParticles('top');
   drawLobs();
+  drawStrafes();
   drawPlanes();
   drawRadars(ctx);
   drawPointFlags();   // over everything
@@ -5103,14 +5107,14 @@ function drawBuildGhost() {
 // =====================================================================
 // Commander (shared/command.js). The command key takes command when your side has none; for the commander it
 // opens the command panel. Pick a strike (its number key or a click), then click where it should land: in the
-// world or on the minimap. A plain click sends the aircraft in from your side's rear; hold the left button and
-// drag to choose their heading instead. Right click, Esc or the command key closes the panel.
+// world or on the minimap. The aircraft come in from your side's rear unless you turn the area with the wheel, or
+// hold the left button and drag out their heading. Right click, Esc or the command key closes the panel.
 // =====================================================================
 let cmd = null;            // from the server: [stockpile, commander's name, 1 if you, cooldowns, strikes on their way]
-let cmdUI = null;          // { sel: strike index, drag: { wx, wy, sx, sy } while the button is held }
+let cmdUI = null;          // { sel: strike index, drag: { wx, wy, sx, sy } while the button is held, h: heading once turned with the wheel }
 let cmdCards = [];         // the panel's clickable boxes: { i: strike index or 'resign', x, y, w, h }
 const planesV = new Map(); // aircraft overhead (the 'air' events)
-const PLANE_H = 180;       // how high the aircraft fly, drawn as an offset up the screen (their bombs fall from it)
+const PLANE_H = 260;       // how high the aircraft fly, drawn as an offset up the screen (their bombs fall from it)
 const cmdOk = () => !!(cmd && window.ZCOMMAND && state === 'play' && !phase && you);
 const strikeList = () => ZCOMMAND.strikeIds().map((id, i) => ({ id, i, S: ZCOMMAND.STRIKES[id], cool: (cmd && cmd[3][i]) || 0 }));
 const strikeBlock = it => (cmd[0] < it.S.cost ? 'NOT ENOUGH SUPPLIES' : it.cool > 0 ? `READY IN ${it.cool} S` : '');
@@ -5145,7 +5149,7 @@ function cmdAim() {
   const it = strikeList()[cmdUI.sel];
   if (!it) return null;
   const d = cmdUI.drag, p = d || cmdPoint(), x = clamp(p.wx, 0, WORLD), y = clamp(p.wy, 0, WORLD);
-  let h = rearHeading(x, y);
+  let h = cmdUI.h ?? rearHeading(x, y);   // turned with the wheel, else from the rear
   if (d && Math.hypot(mouse.x - d.sx, mouse.y - d.sy) > 14) { const q = cmdPoint(); h = Math.atan2(q.wy - y, q.wx - x); }
   return { it, x, y, h, ok: !strikeBlock(it) };
 }
@@ -5177,22 +5181,23 @@ function cmdMouseDown(e) {
   cmdUI.drag = { wx: p.wx, wy: p.wy, sx: mouse.x, sy: mouse.y };
   return true;
 }
-// where each bomb of strike S aimed at (x, y) on heading h comes down (before the scatter)
-function stickSpots(S, x, y, h) {
-  const out = [];
-  for (let i = 0; i < S.bombs; i++) {
-    const f = S.bombs > 1 ? i / (S.bombs - 1) - 0.5 : 0;
-    out.push([x + Math.cos(h) * f * S.length, y + Math.sin(h) * f * S.length]);
-  }
-  return out;
+// a strike's target area: a pill S.length long along heading h and S.width wide, centred on (x, y); k: scale
+// (1 in the world, the minimap's on it), ox/oy: where the world's origin is drawn
+function pillPath(S, x, y, h, k = 1, ox = 0, oy = 0) {
+  const R = S.width / 2 * k, hl = Math.max(0, S.length / 2 * k - R), ca = Math.cos(h), sa = Math.sin(h);
+  const cx = ox + x * k, cy = oy + y * k;
+  ctx.beginPath();
+  ctx.arc(cx + ca * hl, cy + sa * hl, R, h - Math.PI / 2, h + Math.PI / 2);
+  ctx.arc(cx - ca * hl, cy - sa * hl, R, h + Math.PI / 2, h + Math.PI * 1.5);
+  ctx.closePath();
 }
-// a stick's footprint: each bomb's blast, the line the aircraft fly, and an arrowhead the way they're going
+// the area, its centre line, and an arrowhead past its far end the way the aircraft are going
 function drawStick(S, x, y, h, fill, line) {
-  const spots = stickSpots(S, x, y, h), L = S.length / 2 + S.splash + 60;
+  const L = S.length / 2 + 70, sc = Math.max(0.4, cam.scale);
   ctx.save();
-  ctx.fillStyle = fill;
-  for (const [bx, by] of spots) { ctx.beginPath(); ctx.arc(bx, by, S.splash, 0, TAU); ctx.fill(); }
-  ctx.strokeStyle = line; ctx.lineWidth = 2.5 / Math.max(0.4, cam.scale); ctx.setLineDash([14, 10]);
+  pillPath(S, x, y, h); ctx.fillStyle = fill; ctx.fill();
+  ctx.strokeStyle = line; ctx.lineWidth = 3 / sc; ctx.stroke();
+  ctx.lineWidth = 2 / sc; ctx.setLineDash([14, 10]);
   ctx.beginPath(); ctx.moveTo(x - Math.cos(h) * L, y - Math.sin(h) * L); ctx.lineTo(x + Math.cos(h) * L, y + Math.sin(h) * L); ctx.stroke();
   ctx.setLineDash([]);
   const ax = x + Math.cos(h) * L, ay = y + Math.sin(h) * L, s = 18 / Math.max(0.5, cam.scale);
@@ -5209,13 +5214,14 @@ function drawCommandWorld() {
   const list = strikeList();
   for (const [x, y, h, left, si] of cmd[4]) {
     const it = list[si];
-    if (!it || !inView(x, y, it.S.length + it.S.splash)) continue;
+    if (!it || !inView(x, y, it.S.length)) continue;
     const pulse = 0.5 + 0.5 * Math.sin(now * 6);
     drawStick(it.S, x, y, h, `rgba(240,160,60,${0.1 + 0.08 * pulse})`, 'rgba(255,190,90,0.85)');
     ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
     ctx.font = '600 16px Oswald, Impact, sans-serif'; ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.75)';
     const txt = left > 0 ? `${it.S.short.toUpperCase()} · ${Math.ceil(left)}` : it.S.short.toUpperCase();
-    ctx.strokeText(txt, x, y - it.S.splash - 20); ctx.fillStyle = '#ffd08a'; ctx.fillText(txt, x, y - it.S.splash - 20);
+    const ty = y - it.S.width / 2 - 24;
+    ctx.strokeText(txt, x, ty); ctx.fillStyle = '#ffd08a'; ctx.fillText(txt, x, ty);
     ctx.restore();
   }
   const a = cmdAim();
@@ -5225,10 +5231,8 @@ function drawCommandWorld() {
 function drawCommandMinimap(x, y, k) {
   if (!cmd || !window.ZCOMMAND || phase) return;
   const list = strikeList(), a = cmdAim(), mark = (wx, wy, h, S, col) => {
-    const L = S.length / 2 * k + 4;
     ctx.strokeStyle = col; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(x + wx * k - Math.cos(h) * L, y + wy * k - Math.sin(h) * L); ctx.lineTo(x + wx * k + Math.cos(h) * L, y + wy * k + Math.sin(h) * L); ctx.stroke();
-    ctx.beginPath(); ctx.arc(x + wx * k, y + wy * k, Math.max(4, S.splash * k), 0, TAU); ctx.stroke();
+    pillPath(S, wx, wy, h, k, x, y); ctx.stroke();
   };
   ctx.save(); ctx.globalAlpha = 1;
   for (const [wx, wy, h, , si] of cmd[4]) if (list[si]) mark(wx, wy, h, list[si].S, 'rgba(255,190,90,0.95)');
@@ -5283,7 +5287,7 @@ function drawCommandHud() {
   hudText('GIVE UP COMMAND', px + pw / 2, y + resH / 2, 11, '#d08a6a', 'center', 500);
   y += resH + gap;
   hudText('CLICK THE MAP OR MINIMAP TO ORDER', px + pw / 2, y + 8, 10, '#e8dfb8', 'center', 500);
-  hudText('DRAG TO SET THEIR HEADING · RIGHT CLICK CLOSES', px + pw / 2, y + 22, 9, '#a99f78', 'center', 400);
+  hudText('WHEEL OR DRAG TURNS IT · RIGHT CLICK CLOSES', px + pw / 2, y + 22, 9, '#a99f78', 'center', 400);
 }
 // one nation's ground-attack aircraft from above (command.js AIRCRAFT), nose along +x, centred on (0, 0);
 // shadow: only its outline, as a flat dark patch
@@ -5398,12 +5402,14 @@ function drawPlanes() {
     if (!P.warned && you && P.t !== you.team && Math.hypot(cx - cam.x, cy - cam.y) < 1800) { P.warned = true; bigMessage('Enemy aircraft overhead!', 2); }
     // the warning flyby, for anyone looking at the target area (either side), once
     if (P.fb && !P.fbDone && el >= P.fb[0]) { P.fbDone = true; if (Math.hypot(P.tx - cam.x, P.ty - cam.y) < P.fb[1]) startFlyby(P, A); }
-    if (!inView(cx, cy, 500) && !inView(cx, cy - PLANE_H, 500)) continue;
+    if (!inView(cx, cy, 1300) && !inView(cx, cy - PLANE_H, 1300)) continue;
     for (const shadow of [true, false]) {
       for (const [fx, fy] of PLANE_FORM.slice(0, P.n || 1)) {
-        const ox = fx * A.span, oy = fy * A.span, x = cx + ca * ox - sa * oy, y = cy + sa * ox + ca * oy;
+        // in the air: bigger, nearer the camera (AIR_NEAR), and so is the gap between them; shadows to scale
+        const z = ZCOMMAND.AIR_SCALE * (shadow ? 1 : ZCOMMAND.AIR_NEAR || 1), sp = A.span * z, ox = fx * sp, oy = fy * sp;
+        const x = cx + ca * ox - sa * oy, y = cy + sa * ox + ca * oy;
         ctx.save(); ctx.translate(x, shadow ? y : y - PLANE_H); ctx.rotate(P.a);
-        if (!shadow) ctx.scale(1.25, 1.25);
+        ctx.scale(z, z);
         drawAircraft(ctx, A, shadow);
         ctx.restore();
       }
@@ -5446,6 +5452,37 @@ function drawFlybys() {
       }
     }
   }
+}
+// Strafing (the 'sf' events): each round a tracer from the aircraft's guns, up in the air, down to where it hits,
+// one after another along the burst; dust and sparks where they land, and the guns' hammering.
+const STRAFE_FLY = 0.22, STRAFE_STEP = 0.035;   // a round's flight time, and the gap between rounds
+let strafesV = [];
+function strafeFx(e) {
+  strafesV.push({ sx: e.sx, sy: e.sy - PLANE_H, p: e.p, t0: now, hit: 0 });
+  soundAt('mg', e.sx, e.sy, 1, 1, false, { cal: e.c || 20 });
+  soundAt('mg', e.sx, e.sy, 0.8, 1, false, { cal: e.c || 20 });
+}
+function drawStrafes() {
+  strafesV = strafesV.filter(f => now - f.t0 < STRAFE_FLY + f.p.length * STRAFE_STEP + 0.1);
+  ctx.save(); ctx.lineCap = 'round';
+  for (const f of strafesV) {
+    f.p.forEach(([x, y], j) => {
+      const q = (now - f.t0 - j * STRAFE_STEP) / STRAFE_FLY;
+      if (q < 0) return;
+      if (q >= 1) {   // landed: a spurt of dirt and a spark, once
+        if (f.hit <= j) {
+          f.hit = j + 1;
+          for (let n = 0; n < 2; n++) addP(x, y, rand(-30, 30), rand(-30, 30), rand(0.4, 0.8), rand(4, 7), 'rgba(140,120,90,0.6)', 'smoke');
+          addP(x, y, rand(-80, 80), rand(-80, 80), 0.15, 3, '#ffd27a', 'spark');
+        }
+        return;
+      }
+      const a = Math.max(0, q - 0.3), x0 = lerp(f.sx, x, a), y0 = lerp(f.sy, y, a), x1 = lerp(f.sx, x, q), y1 = lerp(f.sy, y, q);
+      ctx.strokeStyle = 'rgba(255,214,120,0.9)'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    });
+  }
+  ctx.restore();
 }
 // aircraft heard as they pass: an engine drone, louder the nearer they come to where you are
 function planesHeard(e) {
