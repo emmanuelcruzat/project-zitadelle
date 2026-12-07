@@ -157,29 +157,33 @@ loadRange();
 })();
 
 // Music in public/music/. Each slot lists one or more file names there (the client picks one at random);
-// only these files are ever served.
+// only these files are ever served. A song can be { file, gain } instead of a name: gain scales its volume
+// (1 normal, 2 twice as loud), for a recording that is quieter or louder than the rest.
 const MUSIC = {
   'intro-de':   ['wacht_am_rhein_intro.mp3'],
   'victory-de': ['erika.mp3'],
   'intro-su':   ['lets_go_intro.mp3'],
   'victory-su': ['invincible_and_legendary.mp3'],
+  'intro-us':   [{ file: 'trimmed_stars_forever.mp3', gain: 2 }],
+  'victory-us': ['over_there.mp3'],
 };
 const MUSIC_TYPES = { mp3: 'audio/mpeg', ogg: 'audio/ogg', wav: 'audio/wav', m4a: 'audio/mp4' };
 // /music/<slot>/<n> -> [file, content type]
 function musicFile(url) {
-  const m = /^\/music\/([a-z]+-(?:de|su))\/(\d+)$/.exec(url);
-  const name = m && MUSIC[m[1]] && MUSIC[m[1]][+m[2]];
+  const m = /^\/music\/([a-z]+-[a-z]+)\/(\d+)$/.exec(url);
+  const song = m && MUSIC[m[1]] && MUSIC[m[1]][+m[2]], name = song && (song.file || song);
   if (!name) return null;
   const ext = name.split('.').pop().toLowerCase();
   return MUSIC_TYPES[ext] ? ['public/music/' + name, MUSIC_TYPES[ext]] : null;
 }
-// which files are present per slot, e.g. { 'intro-de': ['music/intro-de/0', 'music/intro-de/1'], ... } (the client asks once)
+// which files are present per slot, e.g. { 'intro-de': ['music/intro-de/0', { u: 'music/intro-de/1', g: 2 }], ... }
+// (a song with a gain other than 1 comes as { u, g }; the client asks once)
 function musicList() {
   const out = {};
   for (const key in MUSIC) {
-    const urls = MUSIC[key].map((name, i) => `/music/${key}/${i}`)
-      .filter((u, i) => musicFile(u) && fs.existsSync(path.join(ROOT, 'public/music', MUSIC[key][i])))
-      .map(u => u.slice(1));
+    const urls = MUSIC[key].map((song, i) => ({ u: `/music/${key}/${i}`, g: song.gain || 1 }))
+      .filter(({ u }) => { const f = musicFile(u); return f && fs.existsSync(path.join(ROOT, f[0])); })
+      .map(({ u, g }) => (g === 1 ? u.slice(1) : { u: u.slice(1), g }));
     if (urls.length) out[key] = urls;
   }
   return out;

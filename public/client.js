@@ -120,14 +120,15 @@ const Music = (() => {
       const list = [].concat(files[`${kind}-${side}`] || []);
       if (!list.length) return false;
       if (cur) fade(cur, 0, 1.2, true);                   // crossfade out whatever was playing
-      const a = new Audio(list[Math.floor(Math.random() * list.length)]);
+      const song = list[Math.floor(Math.random() * list.length)];   // a url, or { u, g } for a song with its own gain
+      const a = new Audio(song.u || song);
       a.volume = 0; a.muted = muted || ducked;
       a.addEventListener('timeupdate', () => {            // ease out before the track ends
         if (!a._ending && a.duration && a.duration - a.currentTime <= FADE_END) {
           a._ending = true; fade(a, 0, a.duration - a.currentTime, true);
         }
       });
-      a.play().then(() => fade(a, (VOL[kind] || 0.6) * SET.master * SET.music, FADE_IN)).catch(() => {});
+      a.play().then(() => fade(a, (VOL[kind] || 0.6) * (song.g || 1) * SET.master * SET.music, FADE_IN)).catch(() => {});
       cur = a;
       return true;
     },
@@ -5789,7 +5790,8 @@ function deploy(team) {
   else {
     send({ t: 'join', name: playerName, team, sp: dmap.sel, hq, c: selCls[team] });
     // first spawn into a battle already under way: play your side's intro (during the break it waits for the next battle)
-    if (!phase) Music.play('intro', team);
+    // (the nation of the vehicle you chose: `you` isn't set yet, so the side alone would give its lead nation)
+    if (!phase) Music.play('intro', CLASSES[selCls[team]] ? CLASSES[selCls[team]].faction : team);
   }
   state = 'play';
   closeDeployMap();
