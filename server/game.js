@@ -18,7 +18,7 @@ const COND = require('../shared/conditions.js');
 const SUPPORT = require('../shared/support.js');
 const CMD = require('../shared/command.js');
 const { FRONTS } = require('../shared/fronts.js');
-const { createSquads } = require('./squads.js');
+const { createPlatoons } = require('./platoons.js');
 const COND_ODDS = (() => {
   const f = (FRONTS.find(q => q.id === Z.MAP.front) || {}).conditions || {}, m = Z.MAP.conditions || {};
   return { time: Object.assign({}, f.time, m.time), weather: Object.assign({}, f.weather, m.weather) };
@@ -225,11 +225,14 @@ function createGame(opts = {}) {
   // ---------- events ----------
   const ev = e => { events.push(e); };
   const pev = (t, e) => { if (t && t.client) t.client.pending.push(e); };
-  // squads (server/squads.js, shared/squads.js): every vehicle's squad, its leader, orders and strike requests
-  const squads = createSquads({
+  // platoons (server/platoons.js, shared/platoons.js): every vehicle's platoon, its leader, orders and strike requests
+  const platoons = createPlatoons({
     tanks, points, now: () => time, playing: () => phase === 'play',
     commander: team => (COMMAND_ON && cmdr[team] && cmdr[team].client ? cmdr[team] : null),
     say: (t, text, d) => pev(t, { e: 'm', text, d }),
+    attackLines: team => (team === ATTACKER && !HOLD ? LINES.filter(L => !lineDead[L] && !lineClosed[L]) : []),
+    lineNations: L => LINE_NATIONS[L] || [],
+    groupOf: (team, n) => (team === ATTACKER && LINE_GROUPS ? LINE_GROUPS.findIndex(g => g.includes(n)) : 0),
   });
 
   // =====================================================================
@@ -792,7 +795,7 @@ function createGame(opts = {}) {
       resetPoints();
       bullets.length = 0; lobs.length = 0; fuzes.length = 0;
       resetCommand();   // fresh stockpiles (commanders stay in command)
-      squads.reset();   // orders and strike requests are dropped (squads stay)
+      platoons.reset();   // orders and strike requests are dropped (platoons stay)
       // fresh battle, fresh logistics (before the bots below redeploy)
       for (const c of clients) c.logiEnd = 0;
       for (const t of tanks) t.logiEnd = 0;
@@ -1067,6 +1070,15 @@ function createGame(opts = {}) {
     const att = team === ATTACKER;
     return points.filter(p => (att ? p.canAtt : p.canDef) || (p.owner === team && (att ? p.canDef : p.canAtt)));
   }
+  // an attacking platoon's points: its own line's, and the objectives (no line) it leads into; all of them if its
+  // line has nothing to fight for now
+  function onLine(t, ps) {
+    const L = platoons.lineOf(t);
+    if (!L) return ps;
+    const on = ps.filter(p => p.line === L || (!p.line && p.prev.some(j => points[j].line === L || !points[j].line)));
+    return on.length ? on : ps;
+  }
+  const spawnLine = c => (c >= 0 ? points[c].line : REARS[-1 - c] ? REARS[-1 - c].line : null);
   // bots spawn as close as safely possible to somewhere their side needs them
   function botSpawn(t) {
     const team = t.team;
@@ -1078,9 +1090,11 @@ function createGame(opts = {}) {
     const mine = opts.filter(o => nationsAt(team, o.c).includes(t.nation));
     if (mine.length) opts = mine;
     else { const o = pick(opts); botIdentity(t, pick(nationsAt(team, o.c))); return o.c; }
-    const near = squads.spawnNear(t);   // its squad's order, or its leader
+    const near = platoons.spawnNear(t);   // its platoon's order, or its leader
     if (near) return opts.sort((a, b) => Math.hypot(a.x - near.x, a.y - near.y) - Math.hypot(b.x - near.x, b.y - near.y))[0].c;
-    const want = wantedPoints(team);
+    const L = platoons.lineOf(t);   // an attacking platoon: somewhere on its line, if it can
+    if (L && opts.some(o => spawnLine(o.c) === L)) opts = opts.filter(o => spawnLine(o.c) === L || (o.c >= 0 && !points[o.c].line));
+    const want = onLine(t, wantedPoints(team));
     if (!want.length || Math.random() < 0.2) return pick(opts).c;
     const g = pick(want);
     opts.sort((a, b) => Math.hypot(a.x - g.x, a.y - g.y) - Math.hypot(b.x - g.x, b.y - g.y));
@@ -1091,7 +1105,7 @@ function createGame(opts = {}) {
   function pickObjective(t) {
     const ai = t.ai, me = t.team, att = me === ATTACKER;
     let best = -1, bs = -Infinity;
-    for (const p of wantedPoints(me)) {
+    for (const p of onLine(t, wantedPoints(me))) {
       const d = Math.hypot(p.x - t.x, p.y - t.y);
       const mine = p.owner === me;
       const enemies = att ? p.ns : p.nd;
@@ -1355,8 +1369,8 @@ function createGame(opts = {}) {
     }
     ai.objT -= dt;
     const curObj = points[ai.obj];
-    // its squad's say: an order's point, or the bot leader's (sg.x: an area of its own to go to, below)
-    const sg = squads.goal(t);
+    // its platoon's say: an order's point, or the bot leader's (sg.x: an area of its own to go to, below)
+    const sg = platoons.goal(t);
     if (sg && sg.obj >= 0) ai.obj = sg.obj;
     // re-plan periodically, or at once if our objective was just secured and is quiet
     else if (ai.objT <= 0 || !curObj || !curObj.active || (curObj.owner === t.team && !curObj.contested && Math.abs(curObj.prog) >= 0.999 && !ai.defender && ai.objT < 8)) {
@@ -1408,7 +1422,7 @@ function createGame(opts = {}) {
       mx = rx / rd; my = ry / rd;
       if (e) { const ok = Math.hypot(e.x - t.x, e.y - t.y) < reach * 0.8; fire = aimAt(spot.x, spot.y, e.vx, e.vy) && ok; fire2 = turOk && ok; }
     } else {
-      // drive to the objective (or where its squad wants it); turrets keep shooting on the way
+      // drive to the objective (or where its platoon wants it); turrets keep shooting on the way
       const area = sg && sg.x != null ? sg : null, p = area ? null : points[ai.obj];
       let onObj = false;
       if (area) {
@@ -1611,7 +1625,7 @@ function createGame(opts = {}) {
     updateObstacles(dt);
     updateLobs(dt);
     updateCommand(dt);
-    squads.update(dt);
+    platoons.update(dt);
     updateBullets(dt);
     updatePoints(dt);
     updateBattle(dt);
@@ -2076,7 +2090,7 @@ function createGame(opts = {}) {
       d: r2(S.delay + S.length / S.speed + 6), tx: r1(x), ty: r1(y), n: S.planes,
       na: k.na, fb: S.flyby ? [r2(Math.max(0, S.delay - S.flyby.before)), S.flyby.near, S.flyby.dur] : 0 });   // whose aircraft (command.js AIRCRAFT): the commander's nation
     for (const o of tanks) if (o.client && o.team === s) pev(o, { e: 'm', text: `${S.name} ordered · ${S.delay} s`, d: 2.5 });
-    squads.strikeOrdered(s, x, y, S.name);   // the squads' requests it answers
+    platoons.strikeOrdered(s, x, y, S.name);   // the platoons' requests it answers
     return null;
   }
   // A bot in a truck: picks something from its build menu (mostly guns) and a spot for it by the objective it's
@@ -2370,7 +2384,7 @@ function createGame(opts = {}) {
   function removeTank(client) {
     if (!client.tank) return;
     if (client.tank.build) cancelBuild(client.tank);
-    squads.leave(client.tank);
+    platoons.leave(client.tank);
     const i = tanks.indexOf(client.tank);
     if (i >= 0) tanks.splice(i, 1);
     client.tank = null;
@@ -2555,8 +2569,8 @@ function createGame(opts = {}) {
         if (!t) break;
         if (!text || time - (client.chatT ?? -9) < 0.6) break;
         client.chatT = time;
-        // sq: only your squad (its players)
-        if (m.sq && squads.enabled) { const msg = { e: 'chat', n: t.name, t: TEAM_IDS.indexOf(t.team), tm: 1, sq: 1, x: text }; for (const k of squads.playersWith(t)) pev(k, msg); break; }
+        // sq: only your platoon (its players)
+        if (m.sq && platoons.enabled) { const msg = { e: 'chat', n: t.name, t: TEAM_IDS.indexOf(t.team), tm: 1, sq: 1, x: text }; for (const k of platoons.playersWith(t)) pev(k, msg); break; }
         const msg = { e: 'chat', n: t.name, t: TEAM_IDS.indexOf(t.team), tm: m.tm ? 1 : 0, x: text };
         for (const c of clients) if (c.tank && (!msg.tm || c.tank.team === t.team)) c.pending.push(msg);
         break;
@@ -2622,9 +2636,9 @@ function createGame(opts = {}) {
         }
         break;
       }
-      // squads: do = 'join' (id) | 'new' | 'stepdown' | 'order' (k: an order id or 'clear', x/y: where)
-      case 'squad': {
-        const err = squads.handle(t, m, v => num(v, 0, WORLD, CENTER));
+      // platoons: do = 'join' (id) | 'new' | 'stepdown' | 'order' (k: an order id or 'clear', x/y: where)
+      case 'platoon': {
+        const err = platoons.handle(t, m, v => num(v, 0, WORLD, CENTER));
         if (err) pev(t, { e: 'm', text: err, d: 2 });
         break;
       }
@@ -2672,12 +2686,12 @@ function createGame(opts = {}) {
     const near = (x, y, m = 0) => Math.abs(x - cx) < hw + m && Math.abs(y - cy) < hh + m;
 
     const T = [];
-    const rowSide = t ? t.team : client.lockTeam;   // squads are only sent for your own side
+    const rowSide = t ? t.team : client.lockTeam;   // platoons are only sent for your own side
     for (const k of tanks) {
       if (!k.alive) continue;
       T.push([k.id, TEAM_IDS.indexOf(k.team), k.cls.idx, r1(k.x), r1(k.y), r3(k.hullA), r3(k.turA), r1(k.r),
         r2(k.hp / k.maxHp), k.invuln > 0 ? 1 : 0, k.name, k.cls.mgs ? k.mgRel.map(r2) : 0, k.rank, k.partsFx(), k.lights ? 1 : 0, k.honk ? 1 : 0, k.cls.hullGun ? r3(k.gunRel) : 0,
-        k.team === rowSide ? squads.idOf(k) : 0]);
+        k.team === rowSide ? platoons.idOf(k) : 0]);
     }
     const B = [];
     // last field: 1 if this client fired it (so it can draw its own rounds differently)
@@ -2707,7 +2721,8 @@ function createGame(opts = {}) {
     if (phase === 'play' && suddenDeath) snap.sd = 1;
     if (HOLD) snap.tk = [Math.ceil(tickets.axis), Math.ceil(tickets.allies)];
     snap.lg = r1(Math.max(0, (client.logiEnd || 0) - time));                     // your logistics load (s)
-    // leaderboard: [id, team, name, score, kills, deaths, rank, alive, logistics load (allies only, else -1), nation]
+    // leaderboard: [id, team, name, score, kills, deaths, rank, alive, logistics load (allies only, else -1), nation,
+    // platoon call sign and its attack line (your own side only, else '')]
     if (includeBoard) snap.on = clients.size;   // people connected (playing or on the menu)
     // last field: logistics load in seconds, only for your own side's rows (-1 for the enemy's, so it never leaves the server)
     const myTeam = t ? t.team : client.lockTeam;
@@ -2718,12 +2733,12 @@ function createGame(opts = {}) {
       CMD.strikeIds().map(id => Math.max(0, Math.ceil((strikeCool[myTeam][id] || 0) - time))),
       strikes.filter(k => k.team === myTeam).map(k => [r1(k.x), r1(k.y), r3(k.a), r1(Math.max(0, k.t0 + k.S.delay - time)), CMD.strikeIds().indexOf(k.sid)]),
       CMD_CAP];
-    // squads: yours (squads.view), your side's (with the board), and the strike requests if you're in command
-    if (t) snap.sq = squads.view(t);
-    if (includeBoard && myTeam) snap.sql = squads.sideView(myTeam);
-    if (COMMAND_ON && t && cmdr[myTeam] === t) snap.rq = squads.requestsFor(myTeam);
+    // platoons: yours (platoons.view), your side's (with the board), and the strike requests if you're in command
+    if (t) snap.sq = platoons.view(t);
+    if (includeBoard && myTeam) { snap.sql = platoons.sideView(myTeam); snap.sll = t ? platoons.linesFor(t) : []; }   // and the lines it may take
+    if (COMMAND_ON && t && cmdr[myTeam] === t) snap.rq = platoons.requestsFor(myTeam);
     if (includeBoard) snap.lb = tanks.filter(k => !k.dummy).map(k => [k.id, TEAM_IDS.indexOf(k.team), k.name, k.score, k.kills, k.deaths, k.rank, k.alive ? 1 : 0,
-      k.team === myTeam ? Math.round(logiLoad(k)) : -1, k.cls ? k.cls.faction : k.nation || '']);
+      k.team === myTeam ? Math.round(logiLoad(k)) : -1, k.cls ? k.cls.faction : k.nation || '', k.team === myTeam ? platoons.nameOf(k) : '', k.team === myTeam ? platoons.lineOf(k) || '' : '']);
     if (t) {
       // per component (armor.js COMPONENT_IDS order): pt seconds until repaired (0 = working), ph health 0..1
       snap.you = { pt: ARMOR.COMPONENT_IDS.map(k => Math.ceil(t.parts[k].down)), ph: ARMOR.COMPONENT_IDS.map(k => r2(t.parts[k].hp / t.parts[k].max)), id: t.id, alive: t.alive ? 1 : 0, score: t.score, rank: t.rank, deaths: t.deaths, c: t.cls.idx, kills: t.kills, fov: r3(t.fov), team: t.team, kc: Math.max(0, Math.ceil((t.kitAt || 0) - time)),
@@ -2760,7 +2775,7 @@ function createGame(opts = {}) {
     inspect: () => ({ phase, winner, cond: { ...cond }, closed: { ...lineClosed }, dead: { ...lineDead },
       points: points.map(p => ({ id: p.id, owner: p.owner })),
       tanks: tanks.map(t => ({ team: t.team, alive: t.alive, bot: !!t.isBot, x: t.x, y: t.y, vx: t.vx, vy: t.vy, r: t.r,
-        id: t.id, name: t.name, cls: t.clsId, squad: t.squad ? t.squad.id : 0, lead: !!(t.squad && t.squad.leader === t), ai: t.ai ? { obj: t.ai.obj } : null, score: t.score, kills: t.kills, deaths: t.deaths, stats: { ...t.stats }, medals: { ...t.medals } })) }),
+        id: t.id, name: t.name, cls: t.clsId, platoon: t.platoon ? t.platoon.id : 0, lead: !!(t.platoon && t.platoon.leader === t), ai: t.ai ? { obj: t.ai.obj } : null, score: t.score, kills: t.kills, deaths: t.deaths, stats: { ...t.stats }, medals: { ...t.medals } })) }),
     stats: () => ({ tanks: tanks.length, humans: tanks.filter(t => !t.isBot).length, bullets: bullets.length, obstacles: obstacles.length, clients: clients.size }),
   };
 }

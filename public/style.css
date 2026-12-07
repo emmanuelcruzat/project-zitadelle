@@ -428,7 +428,7 @@ body.debrief canvas#game { cursor: default; }
 .chatmode { font-size: 12px; letter-spacing: 2px; font-weight: 600; padding: 1px 6px; border: 1px solid currentColor; }
 .chatmode.all { color: #e7dcb1; }
 .chatmode.team { color: #9fd18a; }
-.chatmode.squad { color: #b8f27e; }
+.chatmode.platoon { color: #b8f27e; }
 .chatline .sqtag { color: #b8f27e; font-size: 12px; letter-spacing: 1px; }
 #chatinput { flex: 1; font: inherit; font-size: 14px; background: transparent; border: none; outline: none; color: #f0e8c8; }
 #chatinput::placeholder { color: #6f6a55; }
