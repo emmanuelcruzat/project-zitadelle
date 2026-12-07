@@ -4122,10 +4122,14 @@ function drawWrecks() {
 const lobsV = new Map();   // id -> { sx, sy, tx, ty, t0, dur, s, wh }
 function addLob(e) {
   if (lobsV.has(e.id)) return;
-  lobsV.set(e.id, { sx: e.sx, sy: e.sy, tx: e.tx, ty: e.ty, t0: now, dur: e.d, s: e.s || 70, wh: false, fa: !!e.fa });
+  lobsV.set(e.id, { sx: e.sx, sy: e.sy, tx: e.tx, ty: e.ty, t0: now, dur: e.d, s: e.s || 70, wh: false, fa: !!e.fa, shell: e.k === 's', fl: e.fl || e.d });
 }
 function lobAt(L, p) {   // ground position, and height (drawn as an offset up the screen)
   if (L.fa) return { x: lerp(L.sx, L.tx, p), y: lerp(L.sy, L.ty, p), h: PLANE_H * (1 - p * p) };   // dropped from an aircraft
+  if (L.shell) {   // an artillery shell: only its last fl seconds, fast and flat, dropping a little on the way in
+    const q = clamp(1 - (1 - p) * L.dur / L.fl, 0, 1);
+    return { x: lerp(L.sx, L.tx, q), y: lerp(L.sy, L.ty, q), h: 110 * (1 - q) + 25 * Math.sin(Math.PI * q), q };
+  }
   const dist = Math.hypot(L.tx - L.sx, L.ty - L.sy);
   return { x: lerp(L.sx, L.tx, p), y: lerp(L.sy, L.ty, p), h: Math.sin(Math.PI * p) * Math.min(420, 120 + dist * 0.35) };
 }
@@ -4155,6 +4159,7 @@ function drawLobs() {
     const p = (now - L.t0) / L.dur;
     if (p < 0 || p >= 1) continue;
     const a = lobAt(L, p), b = lobAt(L, Math.min(1, p + 0.02));
+    if (L.shell) { if (a.q > 0) drawArtyShell(a, b); continue; }
     if (!inView(a.x, a.y - a.h, 40) && !inView(a.x, a.y, 40)) continue;
     const k = 1 + a.h / 300;   // nearer the camera at the top of its arc
     ctx.save();
@@ -4166,6 +4171,25 @@ function drawLobs() {
     ctx.fillRect(-8, -1.6, 3, 3.2);   // the tail fins
     ctx.restore();
   }
+}
+// an artillery shell in flight (a: where it is, b: a moment later): a pointed shell with a copper band and a faint
+// streak of hot air behind it, and its shadow racing along the ground
+function drawArtyShell(a, b) {
+  if (!inView(a.x, a.y - a.h, 140) && !inView(a.x, a.y, 140)) return;
+  const ang = Math.atan2((b.y - b.h) - (a.y - a.h), b.x - a.x), x = a.x, y = a.y - a.h;
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.22)';
+  ctx.beginPath(); ctx.ellipse(a.x, a.y, 7, 2.5, Math.atan2(b.y - a.y, b.x - a.x), 0, TAU); ctx.fill();
+  ctx.translate(x, y); ctx.rotate(ang);
+  const g = ctx.createLinearGradient(-70, 0, -6, 0);
+  g.addColorStop(0, 'rgba(230,220,200,0)'); g.addColorStop(1, 'rgba(230,220,200,0.45)');
+  ctx.strokeStyle = g; ctx.lineWidth = 3; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-70, 0); ctx.lineTo(-6, 0); ctx.stroke();
+  ctx.fillStyle = '#4a4d3c'; ctx.strokeStyle = '#151511'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(9, 0); ctx.quadraticCurveTo(5, -3, 1, -3); ctx.lineTo(-7, -3); ctx.lineTo(-7, 3); ctx.lineTo(1, 3); ctx.quadraticCurveTo(5, 3, 9, 0);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#b87333'; ctx.fillRect(-5.5, -3, 1.6, 6);   // the driving band
+  ctx.restore();
 }
 // a mortar: sandbags all round, the baseplate, the bipod and the tube, pointing where it last fired
 function drawMortar(o, E, c, r, fr, building) {
@@ -5453,36 +5477,47 @@ function drawFlybys() {
     }
   }
 }
-// Strafing (the 'sf' events): each round a tracer from the aircraft's guns, up in the air, down to where it hits,
-// one after another along the burst; dust and sparks where they land, and the guns' hammering.
-const STRAFE_FLY = 0.22, STRAFE_STEP = 0.035;   // a round's flight time, and the gap between rounds
+// Strafing (the 'sf' events): each round flies from the aircraft, up in the air, down to where it lands, one after
+// another along the burst, drawn as the rounds of the aircraft's own guns are on the ground (command.js AIRCRAFT
+// guns): an autocannon's as a small shell's tracer, a machine gun's as an MG tracer. Where they land: an autocannon
+// round's spark, flash and puff, an MG round's spurt of dirt; and each kind of gun heard firing.
+const STRAFE_FLY = 0.2, STRAFE_STEP = 0.035;   // a round's flight time, and the gap between rounds
 let strafesV = [];
+const strafeGuns = na => { const A = window.ZCOMMAND && ZCOMMAND.AIRCRAFT[na]; return (A && A.guns && A.guns.length) ? A.guns : [['mg', 12.7]]; };
 function strafeFx(e) {
-  strafesV.push({ sx: e.sx, sy: e.sy - PLANE_H, p: e.p, t0: now, hit: 0 });
-  soundAt('mg', e.sx, e.sy, 1, 1, false, { cal: e.c || 20 });
-  soundAt('mg', e.sx, e.sy, 0.8, 1, false, { cal: e.c || 20 });
+  const guns = strafeGuns(e.na);
+  strafesV.push({ sx: e.sx, sy: e.sy - PLANE_H, p: e.p, t0: now, hit: 0, team: e.t, guns });
+  for (const [kind, cal] of guns.filter((g, i) => guns.findIndex(h => h[0] === g[0] && h[1] === g[1]) === i)) {   // each gun once
+    if (kind === 'cannon') { const S = clamp(Math.pow(cal / 75, 0.55), 0.45, 1.75); soundAt('cannon', e.sx, e.sy, 0.75, S, false, { mm: cal, v: 1.5 }); }
+    else soundAt('mg', e.sx, e.sy, 0.9, 1, false, { cal });
+  }
 }
 function drawStrafes() {
   strafesV = strafesV.filter(f => now - f.t0 < STRAFE_FLY + f.p.length * STRAFE_STEP + 0.1);
-  ctx.save(); ctx.lineCap = 'round';
   for (const f of strafesV) {
     f.p.forEach(([x, y], j) => {
-      const q = (now - f.t0 - j * STRAFE_STEP) / STRAFE_FLY;
+      const q = (now - f.t0 - j * STRAFE_STEP) / STRAFE_FLY, [kind, cal] = f.guns[j % f.guns.length];
       if (q < 0) return;
-      if (q >= 1) {   // landed: a spurt of dirt and a spark, once
+      if (q >= 1) {   // landed, once
         if (f.hit <= j) {
           f.hit = j + 1;
-          for (let n = 0; n < 2; n++) addP(x, y, rand(-30, 30), rand(-30, 30), rand(0.4, 0.8), rand(4, 7), 'rgba(140,120,90,0.6)', 'smoke');
-          addP(x, y, rand(-80, 80), rand(-80, 80), 0.15, 3, '#ffd27a', 'spark');
+          if (kind === 'cannon') {
+            addP(x, y, 0, 0, 0.08, 10, '#fff1b8', 'flash');
+            for (let n = 0; n < 3; n++) addP(x, y, rand(-90, 90), rand(-90, 90), rand(0.1, 0.25), 2.5, '#ffd27a', 'spark');
+            addP(x, y, rand(-15, 15), rand(-15, 15), rand(0.6, 1), rand(7, 10), 'rgba(150,130,100,0.6)', 'smoke');
+          } else {
+            for (let n = 0; n < 2; n++) addP(x, y, rand(-30, 30), rand(-30, 30), rand(0.4, 0.7), rand(3, 6), 'rgba(140,120,90,0.6)', 'smoke');
+            if (Math.random() < 0.4) addP(x, y, rand(-70, 70), rand(-70, 70), 0.12, 2.5, '#ffd27a', 'spark');
+          }
         }
         return;
       }
-      const a = Math.max(0, q - 0.3), x0 = lerp(f.sx, x, a), y0 = lerp(f.sy, y, a), x1 = lerp(f.sx, x, q), y1 = lerp(f.sy, y, q);
-      ctx.strokeStyle = 'rgba(255,214,120,0.9)'; ctx.lineWidth = 2.5;
-      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      // a round in flight, as drawBullet draws one: its trail grows with the way it has come (trav)
+      const dist = Math.hypot(x - f.sx, y - f.sy);
+      drawBullet({ x: lerp(f.sx, x, q), y: lerp(f.sy, y, q), a: Math.atan2(y - f.sy, x - f.sx), team: f.team,
+        kind: kind === 'cannon' ? 'shell' : 'mg', r: kind === 'cannon' ? 2.5 : cal >= 12 ? 4 : 3, trav: dist * q, mine: false });
     });
   }
-  ctx.restore();
 }
 // aircraft heard as they pass: an engine drone, louder the nearer they come to where you are
 function planesHeard(e) {

@@ -1937,11 +1937,11 @@ function createGame(opts = {}) {
         for (const t of tanks) if (t.alive && t.team !== k.team && Math.hypot(t.x - ix, t.y - iy) < t.r) t.damage(F.dmg, owner);
       }
       if (owner) owner.via = null;
-      ev({ e: 'sf', x: r1(ax), y: r1(ay), sx: r1(px), sy: r1(py), p: hits, c: F.cal });
+      ev({ e: 'sf', x: r1(ax), y: r1(ay), sx: r1(px), sy: r1(py), p: hits, t: k.team, na: k.na });   // na: whose guns (command.js AIRCRAFT)
     }
   }
   // An artillery barrage (kind 'barrage'): from t0 + delay, `shells` shells land over `duration` seconds at random
-  // spots in the area, coming in steeply from the side's guns behind it (along the heading). Each one's landing
+  // spots in the area, coming in fast and low from the side's guns behind it (along the heading). Each one's landing
   // marker shows for its last `fall` seconds.
   function barrageRun(k) {
     const S = k.S, ca = Math.cos(k.a), sa = Math.sin(k.a);
@@ -1957,7 +1957,8 @@ function createGame(opts = {}) {
       const sx = tx - ca * S.incoming, sy = ty - sa * S.incoming;
       const owner = k.owner && tanks.includes(k.owner) ? k.owner : null, id = nextId++;
       lobs.push({ id, tx, ty, t: 0, dur: S.fall, E: { name: S.name, splash: S.splash, dmg: S.dmg }, team: k.team, owner, src: null });
-      ev({ e: 'ml', x: r1(tx), y: r1(ty), id, sx: r1(sx), sy: r1(sy), tx: r1(tx), ty: r1(ty), d: r2(S.fall), s: S.splash, mm: S.mm, fa: 1 });
+      // k 's': an artillery shell, seen only for its last `flight` seconds (fl)
+      ev({ e: 'ml', x: r1(tx), y: r1(ty), id, sx: r1(sx), sy: r1(sy), tx: r1(tx), ty: r1(ty), d: r2(S.fall), s: S.splash, mm: S.mm, k: 's', fl: S.flight });
     }
   }
   // (u, v): along the heading and across it, from the area's centre; null if (x, y) is outside the pill
@@ -2004,14 +2005,14 @@ function createGame(opts = {}) {
       h = Math.hypot(x - ox, y - oy) > 1 ? Math.atan2(y - oy, x - ox) : 0;
     }
     stock[s] -= S.cost; strikeCool[s][id] = time + S.cooldown;
-    const k = { S, sid: id, team: s, x, y, a: h, t0: time, runs: null, owner: t };
+    const k = { S, sid: id, team: s, x, y, a: h, t0: time, runs: null, owner: t, na: (t.cls && t.cls.faction) || Z.leadNation(s) };
     strikes.push(k);
     // the aircraft, for everyone: whose, where they are now (they reach the first bomb's spot `delay` seconds from now),
     // their heading and speed, and how long until they're gone
     const back = S.length / 2 + S.speed * S.delay;
     if (S.kind !== 'barrage') ev({ e: 'air', id: nextId++, k: id, t: s, x0: r1(x - Math.cos(h) * back), y0: r1(y - Math.sin(h) * back), a: r3(h), v: S.speed,
       d: r2(S.delay + S.length / S.speed + 6), tx: r1(x), ty: r1(y), n: S.planes,
-      na: (t.cls && t.cls.faction) || Z.leadNation(s), fb: S.flyby ? [r2(Math.max(0, S.delay - S.flyby.before)), S.flyby.near, S.flyby.dur] : 0 });   // whose aircraft (command.js AIRCRAFT): the commander's nation
+      na: k.na, fb: S.flyby ? [r2(Math.max(0, S.delay - S.flyby.before)), S.flyby.near, S.flyby.dur] : 0 });   // whose aircraft (command.js AIRCRAFT): the commander's nation
     for (const o of tanks) if (o.client && o.team === s) pev(o, { e: 'm', text: `${S.name} ordered · ${S.delay} s`, d: 2.5 });
     return null;
   }

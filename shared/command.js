@@ -17,7 +17,10 @@
    bombsPer and the rest don't apply). Its shells land at random spots in the area:
      shells, duration  how many, spread evenly over this many seconds from `delay` on
      incoming          how far behind its landing spot (back along the heading, toward the guns) a shell is first
-                       drawn: it comes in steeply from that side
+                       drawn: it comes in from that side, fast and on a shallow path (an artillery shell, not a
+                       mortar bomb)
+     flight            seconds a shell is seen in the air, over those last `incoming` units (its landing marker
+                       still shows for all of `fall`)
    (A round area: give it the same length and width.) The rest, for either kind:
      name, short     full name, and the label on the command panel
      desc            one line for the panel
@@ -42,7 +45,8 @@
                      area, each fires a burst every `every` seconds at the nearest enemy vehicle ahead of it (`near`
                      to `far` ahead, within `width` either side of its track), or into the ground ahead with none
                      there. A burst is `rounds` rounds walked along `len`, `spread` off their line; each round that
-                     lands on an enemy vehicle does `dmg`. cal: the guns' calibre (mm), for their sound
+                     lands on an enemy vehicle does `dmg`. The rounds look and sound like the aircraft's own guns
+                     (AIRCRAFT guns)
      flyby           the warning everyone near gets: `before` seconds before the aircraft reach the area, anyone (either side)
                      whose view is within `near` world units of the target sees the aircraft roar across their
                      screen, huge and low, corner to corner, in `dur` seconds
@@ -64,6 +68,9 @@
                      the tail, the Italian way)
      band            a fuselage band (colour), or none
      stripes         black and white invasion stripes round the wings and the rear fuselage
+     guns            what it strafes with, [kind, calibre mm] each: 'cannon' (an autocannon: drawn and heard like a
+                     tank's autocannon rounds) or 'mg' (like a vehicle MG's; 12 mm and up as a heavy MG). A burst's
+                     rounds take turns among them
      canopy          (optional) how long the canopy is, x a single-seater's (the Il-2's two-seat glasshouse)
 */
 (function (root) {
@@ -75,14 +82,14 @@ const STRIKES = {
   bombing: { name: 'Bombing run', short: 'Bombing run', desc: 'Three aircraft sweep the area, each bombing an enemy vehicle in it. Kills light vehicles, wrecks heavy ones',
              cost: 50, cooldown: 60, delay: 8, length: 1300, width: 520, planes: 3, bombsPer: 2, salvoGap: 0.08,
              jitter: 40, splash: 95, dmg: 90, fall: 2.5, speed: 950, mm: 250, flyby: { before: 3, near: 1800, dur: 0.9 },
-             strafe: { time: 2.5, near: 200, far: 850, width: 180, every: 0.6, rounds: 6, len: 140, spread: 12, dmg: 4, cal: 20 } },
+             strafe: { time: 2.5, near: 200, far: 850, width: 180, every: 0.6, rounds: 6, len: 140, spread: 12, dmg: 4 } },
   precision: { name: 'Precision strike', short: 'Precision', desc: 'One fast aircraft goes for the enemy vehicle nearest the aim point. Can wreck a heavy outright',
              cost: 35, cooldown: 45, delay: 5, length: 500, width: 240, planes: 1, bombsPer: 2, salvoGap: 0.05, aim: 'centre',
              jitter: 15, splash: 80, dmg: 130, fall: 1.8, speed: 1500, mm: 500, flyby: { before: 2, near: 1800, dur: 0.6 },
-             strafe: { time: 1.6, near: 200, far: 950, width: 150, every: 0.35, rounds: 8, len: 170, spread: 10, dmg: 4, cal: 20 } },
+             strafe: { time: 1.6, near: 200, far: 950, width: 150, every: 0.35, rounds: 8, len: 170, spread: 10, dmg: 4 } },
   barrage:   { kind: 'barrage', name: 'Artillery barrage', short: 'Barrage', desc: 'Howitzers shell the area for 10 s. Anything in it can be hit, at random',
              cost: 40, cooldown: 75, delay: 6, length: 650, width: 650, shells: 16, duration: 10, splash: 85, dmg: 60, fall: 2.2,
-             incoming: 260, mm: 105 },
+             incoming: 1400, flight: 0.6, mm: 105 },
 };
 
 // world units per AIRCRAFT unit: 2.2 puts them at the vehicles' scale (about 8.7 world units a metre)
@@ -93,15 +100,15 @@ const AIR_NEAR = 1.4;
 
 const AIRCRAFT = {
   de: { name: 'Fw 190 F-8', len: 36, span: 42, chord: [10, 5.5], sweep: 2, wingX: 0.14, tip: 'square', nose: 'radial', noseW: 8.5, body: 9,
-        tail: 15, color: '#5f6a58', under: '#7b8471', spinner: '#2c2e2a', mark: 'cross', band: '#c8b03a' },
+        tail: 15, color: '#5f6a58', under: '#7b8471', spinner: '#2c2e2a', mark: 'cross', band: '#c8b03a' , guns: [['cannon', 20], ['mg', 13], ['mg', 13]] },
   su: { name: 'Il-2 Sturmovik', len: 46, span: 58, chord: [12, 5.5], sweep: 6, wingX: 0.06, tip: 'round', nose: 'inline', noseW: 7, body: 9,
-        tail: 16, color: '#5f6b45', under: '#2f3428', spinner: '#4a5038', mark: 'redstar', canopy: 1.6 },
+        tail: 16, color: '#5f6b45', under: '#2f3428', spinner: '#4a5038', mark: 'redstar', canopy: 1.6 , guns: [['cannon', 23], ['mg', 7.62], ['mg', 7.62]] },
   us: { name: 'P-47D Thunderbolt', len: 44, span: 50, chord: [11, 6], sweep: 1.5, wingX: 0.1, tip: 'round', nose: 'radial', noseW: 10, body: 10.5,
-        tail: 17, color: '#6b6a44', under: '#5a5938', spinner: '#d8d2c0', mark: 'usstar', stripes: true },
+        tail: 17, color: '#6b6a44', under: '#5a5938', spinner: '#d8d2c0', mark: 'usstar', stripes: true , guns: [['mg', 12.7]] },
   gb: { name: 'Typhoon Mk Ib', len: 39, span: 51, chord: [11, 6.5], sweep: 1, wingX: 0.12, tip: 'round', nose: 'inline', noseW: 8, body: 9.5,
-        tail: 16, color: '#5d6650', under: '#7c7a68', spinner: '#c8c4a0', mark: 'roundel', band: '#c8c4a0', stripes: true },
+        tail: 16, color: '#5d6650', under: '#7c7a68', spinner: '#c8c4a0', mark: 'roundel', band: '#c8c4a0', stripes: true , guns: [['cannon', 20]] },
   it: { name: 'Macchi C.205 Veltro', len: 35, span: 42, chord: [9, 4.5], sweep: 2, wingX: 0.12, tip: 'round', nose: 'inline', noseW: 5.5, body: 7.5,
-        tail: 13, color: '#8a7f55', under: '#5f6646', spinner: '#e8e4d8', mark: 'fasces', band: '#e8e4d8' },
+        tail: 13, color: '#8a7f55', under: '#5f6646', spinner: '#e8e4d8', mark: 'fasces', band: '#e8e4d8' , guns: [['cannon', 20], ['mg', 12.7]] },
 };
 
 // the strikes in panel order
