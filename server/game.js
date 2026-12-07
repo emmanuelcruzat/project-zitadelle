@@ -16,6 +16,7 @@ const AWARDS = require('../shared/awards.js');
 // time of day and weather: the odds (default, then the map's front's, then the map's own) and what they do to sight
 const COND = require('../shared/conditions.js');
 const SUPPORT = require('../shared/support.js');
+const CMD = require('../shared/command.js');
 const { FRONTS } = require('../shared/fronts.js');
 const COND_ODDS = (() => {
   const f = (FRONTS.find(q => q.id === Z.MAP.front) || {}).conditions || {}, m = Z.MAP.conditions || {};
@@ -90,6 +91,15 @@ function createGame(opts = {}) {
   let time = 0;
   const tanks = [], obstacles = [], bullets = [];
   const lobs = [];   // mortar bombs in the air: they fly over everything and burst where they were aimed
+  // the commander (shared/command.js): each side's stockpile, its commander (a Tank, kept while knocked out),
+  // when it may next order each strike, and the strikes on their way
+  const COMMAND_ON = CMD.COMMAND.enabled && !RANGE;
+  const stock = {}, cmdr = {}, strikeCool = {}, strikes = [];
+  function resetCommand() {
+    for (const s of TEAM_IDS) { stock[s] = CMD.COMMAND.start; strikeCool[s] = {}; if (!(s in cmdr)) cmdr[s] = null; }
+    strikes.length = 0;
+  }
+  resetCommand();
   const obCount = { crate: 0, drum: 0, depot: 0, bunker: 0 };
 
   // attack-line state
@@ -770,6 +780,7 @@ function createGame(opts = {}) {
       battleEnd = time + BATTLE_TIME;
       resetPoints();
       bullets.length = 0; lobs.length = 0;
+      resetCommand();   // fresh stockpiles (commanders stay in command)
       // fresh battle, fresh logistics (before the bots below redeploy)
       for (const c of clients) c.logiEnd = 0;
       for (const t of tanks) t.logiEnd = 0;
@@ -1575,6 +1586,7 @@ function createGame(opts = {}) {
 
     updateObstacles(dt);
     updateLobs(dt);
+    updateCommand(dt);
     updateBullets(dt);
     updatePoints(dt);
     updateBattle(dt);
@@ -1869,6 +1881,61 @@ function createGame(opts = {}) {
       explode(L.tx, L.ty, L.E.splash, L.E.dmg, L.team, L.owner);
       if (L.owner && L.owner.kind === 'tank') L.owner.via = null;
     }
+  }
+  // ---------- the commander ----------
+  // The stockpile fills; strikes on their way drop their bombs as the aircraft pass over. Bomb i of a stick lands
+  // at t0 + delay + i x gap (gap: the time the aircraft take from one bomb's spot to the next) and is let go
+  // `fall` seconds before that, a little short of where it lands (it carries on forward as it falls).
+  function updateCommand(dt) {
+    if (!COMMAND_ON) return;
+    for (const s of TEAM_IDS) if (cmdr[s] && (!tanks.includes(cmdr[s]) || cmdr[s].team !== s)) cmdr[s] = null;   // left, or switched sides
+    if (phase !== 'play') { strikes.length = 0; return; }
+    const C = CMD.COMMAND;
+    for (const s of TEAM_IDS) {
+      const held = points.filter(p => p.owner === s).length;
+      stock[s] = Math.min(C.cap, stock[s] + (C.income + C.perPoint * held) * dt);
+    }
+    for (let i = strikes.length - 1; i >= 0; i--) {
+      const k = strikes[i], S = k.S;
+      while (k.next < S.bombs && time >= k.t0 + S.delay - S.fall + k.next * k.gap) dropBomb(k, k.next++);
+      if (k.next >= S.bombs) strikes.splice(i, 1);
+    }
+  }
+  function dropBomb(k, i) {
+    const S = k.S, ca = Math.cos(k.a), sa = Math.sin(k.a);
+    const f = S.bombs > 1 ? i / (S.bombs - 1) - 0.5 : 0, j = Math.sqrt(Math.random()) * S.jitter, ja = rand(0, TAU);
+    const tx = clamp(k.x + ca * f * S.length + Math.cos(ja) * j, 0, WORLD), ty = clamp(k.y + sa * f * S.length + Math.sin(ja) * j, 0, WORLD);
+    const back = S.speed * S.fall * 0.6, sx = tx - ca * back, sy = ty - sa * back;
+    const owner = k.owner && tanks.includes(k.owner) ? k.owner : null;
+    const id = nextId++;
+    lobs.push({ id, tx, ty, t: 0, dur: S.fall, E: { name: S.name, splash: S.splash, dmg: S.dmg }, team: k.team, owner, src: null });
+    ev({ e: 'ml', x: r1(tx), y: r1(ty), id, sx: r1(sx), sy: r1(sy), tx: r1(tx), ty: r1(ty), d: r2(S.fall), s: S.splash, mm: S.mm, fa: 1 });
+  }
+  // t (the side's commander) orders strike id on (x, y); h: the aircraft's heading, or none: from the side's
+  // rear toward the target. Returns why not, or null.
+  function orderStrike(t, id, x, y, h) {
+    const S = CMD.STRIKES[id], s = t.team;
+    if (!COMMAND_ON || !S) return 'No such strike';
+    if (cmdr[s] !== t) return 'You are not in command';
+    if (phase !== 'play') return 'Only during a battle';
+    if (stock[s] < S.cost) return `Not enough supplies: ${S.cost} needed`;
+    if (time < (strikeCool[s][id] || 0)) return `${S.name} ready in ${Math.ceil(strikeCool[s][id] - time)} s`;
+    if (!Number.isFinite(h)) {
+      const own = rearsOf(s).map(i => REARS[i]);
+      const ox = own.length ? own.reduce((m, r) => m + r.x, 0) / own.length : CENTER, oy = own.length ? own.reduce((m, r) => m + r.y, 0) / own.length : CENTER;
+      h = Math.hypot(x - ox, y - oy) > 1 ? Math.atan2(y - oy, x - ox) : 0;
+    }
+    stock[s] -= S.cost; strikeCool[s][id] = time + S.cooldown;
+    const k = { S, sid: id, team: s, x, y, a: h, t0: time, next: 0, gap: S.bombs > 1 ? S.length / (S.bombs - 1) / S.speed : 0, owner: t };
+    strikes.push(k);
+    // the aircraft, for everyone: whose, where they are now (they reach the first bomb's spot `delay` seconds from now),
+    // their heading and speed, and how long until they're gone
+    const back = S.length / 2 + S.speed * S.delay;
+    ev({ e: 'air', id: nextId++, k: id, t: s, x0: r1(x - Math.cos(h) * back), y0: r1(y - Math.sin(h) * back), a: r3(h), v: S.speed,
+      d: r2(S.delay + S.length / S.speed + 6), tx: r1(x), ty: r1(y), n: S.planes,
+      na: (t.cls && t.cls.faction) || Z.leadNation(s), fb: S.flyby ? [r2(Math.max(0, S.delay - S.flyby.before)), S.flyby.near, S.flyby.dur] : 0 });   // whose aircraft (command.js AIRCRAFT): the commander's nation
+    for (const o of tanks) if (o.client && o.team === s) pev(o, { e: 'm', text: `${S.name} ordered · ${S.delay} s`, d: 2.5 });
+    return null;
   }
   // A bot in a truck: picks something from its build menu (mostly guns) and a spot for it by the objective it's
   // working toward (support.js BOT_PLANS), drives there, stops and builds it facing the enemy; runs from any
@@ -2196,6 +2263,7 @@ function createGame(opts = {}) {
     '/lines - which lines are open and who attacks down each',
     '/tp <point>|<x> <y> - move your tank there',
     '/die - knock out your own tank',
+    '/supply [n|+n] [axis|allies] - set a side\'s command stockpile, or +n to add (default full, your side)',
   ];
   function testCommand(client, text) {
     if (!opts.dev) return 'Test commands need the server in dev mode (npm run dev).';
@@ -2243,6 +2311,13 @@ function createGame(opts = {}) {
         if (!Number.isFinite(x) || !Number.isFinite(y)) return 'Usage: /tp <point id> or /tp <x> <y>';
         t.x = clamp(x, 60, WORLD - 60); t.y = clamp(y, 60, WORLD - 60); t.vx = t.vy = 0;
         return `Moved to ${Math.round(t.x)}, ${Math.round(t.y)}.`;
+      }
+      case 'supply': {
+        if (!COMMAND_ON) return 'No commanders on this map.';
+        const side = sideArg(a[1], t), n = a[0] != null && a[0] !== '' ? Number(a[0]) : CMD.COMMAND.cap;
+        if (!side || !Number.isFinite(n)) return 'Usage: /supply [n|+n] [axis|allies]';
+        stock[side] = clamp(/^\+/.test(a[0] || '') ? stock[side] + n : n, 0, CMD.COMMAND.cap);   // +n adds for (const id in strikeCool[side]) strikeCool[side][id] = 0;
+        return `${side}: ${Math.floor(stock[side])} supplies, strikes ready.`;
       }
       case 'die': {
         if (!t || !t.alive) return 'You need a tank in the battle.';
@@ -2378,6 +2453,21 @@ function createGame(opts = {}) {
           else t.ammoNext = m.s;
         }
         break;
+      // the commander: do = 'claim' | 'resign' | 'strike' (k: which, x/y: where, h: heading, optional)
+      case 'command': {
+        if (!t || !COMMAND_ON) break;
+        const s = t.team, say = (k, text) => pev(k, { e: 'm', text, d: 2.5 });
+        if (m.do === 'claim') {
+          if (cmdr[s] && cmdr[s] !== t) say(t, `${cmdr[s].name} is in command`);
+          else if (!cmdr[s]) { cmdr[s] = t; for (const o of tanks) if (o.client && o.team === s) say(o, o === t ? 'You are in command' : `${t.name} has taken command`); }
+        } else if (m.do === 'resign') {
+          if (cmdr[s] === t) { cmdr[s] = null; for (const o of tanks) if (o.client && o.team === s) say(o, o === t ? 'You gave up command' : `${t.name} gave up command`); }
+        } else if (m.do === 'strike' && typeof m.k === 'string') {
+          const err = orderStrike(t, m.k, num(m.x, 0, WORLD, CENTER), num(m.y, 0, WORLD, CENTER), typeof m.h === 'number' && Number.isFinite(m.h) ? m.h : undefined);
+          if (err) say(t, err);
+        }
+        break;
+      }
       case 'look':
         client.lookX = num(m.x, 0, WORLD, CENTER); client.lookY = num(m.y, 0, WORLD, CENTER);
         break;
@@ -2459,6 +2549,12 @@ function createGame(opts = {}) {
     if (includeBoard) snap.on = clients.size;   // people connected (playing or on the menu)
     // last field: logistics load in seconds, only for your own side's rows (-1 for the enemy's, so it never leaves the server)
     const myTeam = t ? t.team : client.lockTeam;
+    // the commander, for your own side: [stockpile, commander's name ('' none), 1 if it's you, seconds until each
+    // strike (command.js strikeIds order) can be ordered again, your side's strikes on their way: [x, y, heading,
+    // seconds until the first bomb lands, strike index]]
+    if (COMMAND_ON && stock[myTeam] != null) snap.cm = [Math.floor(stock[myTeam]), cmdr[myTeam] ? cmdr[myTeam].name : '', cmdr[myTeam] && cmdr[myTeam] === t ? 1 : 0,
+      CMD.strikeIds().map(id => Math.max(0, Math.ceil((strikeCool[myTeam][id] || 0) - time))),
+      strikes.filter(k => k.team === myTeam).map(k => [r1(k.x), r1(k.y), r3(k.a), r1(Math.max(0, k.t0 + k.S.delay - time)), CMD.strikeIds().indexOf(k.sid)])];
     if (includeBoard) snap.lb = tanks.filter(k => !k.dummy).map(k => [k.id, TEAM_IDS.indexOf(k.team), k.name, k.score, k.kills, k.deaths, k.rank, k.alive ? 1 : 0,
       k.team === myTeam ? Math.round(logiLoad(k)) : -1, k.cls ? k.cls.faction : k.nation || '']);
     if (t) {

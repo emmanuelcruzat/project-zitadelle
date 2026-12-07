@@ -181,6 +181,7 @@ const KEYBINDS = [
   ['xray', 'Armour x-ray', 'f'], ['mark', 'Spotting wheel', 'q'], ['board', 'Scoreboard', 'tab'],
   ['ap', 'Load AP', '1'], ['apcr', 'Load APCR', '2'], ['switch', 'Switch sides', 't'], ['mute', 'Sound on/off', 'm'],
   ['lights', 'Headlights', 'l'], ['build', 'Build menu (support trucks)', 'b'],
+  ['command', 'Take command / command panel', 'c'],
 ];
 // particle budget per effects detail: at most cap alive, and keep this share of new ones
 const FX_DETAIL = { high: { cap: 1500, keep: 1 }, medium: { cap: 900, keep: 0.6 }, low: { cap: 400, keep: 0.3 } };
@@ -358,6 +359,7 @@ addEventListener('keydown', e => {
   if (isKey(k, 'ap') && !e.repeat) setAmmo('ap');
   if (isKey(k, 'apcr') && !e.repeat) setAmmo('apcr');
   if (isKey(k, 'build') && !e.repeat) toggleBuild();
+  if (isKey(k, 'command') && !e.repeat) pressCommand();
   if (isKey(k, 'lights') && !e.repeat && you && you.alive && state === 'play' && CONDS.HEADLIGHTS && CONDS.HEADLIGHTS.enabled) {
     const me = myTank(), on = !(me && me.lights);
     send({ t: 'lights', on: on ? 1 : 0 });
@@ -387,7 +389,7 @@ addEventListener('blur', () => { keys.clear(); mouse.down = mouse.rdown = false;
 canvas.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
 canvas.addEventListener('mousedown', e => {
   if (showBoard) return;
-  if (state === 'play' && buildMouseDown(e)) { Sound.init(); return; }
+  if (state === 'play' && (buildMouseDown(e) || cmdMouseDown(e))) { Sound.init(); return; }
   if (e.button === 0) mouse.down = true;
   if (e.button === 2) {
     mouse.rdown = true;
@@ -395,7 +397,7 @@ canvas.addEventListener('mousedown', e => {
   }
   Sound.init();
 });
-addEventListener('mouseup', e => { if (e.button === 0) { mouse.down = false; if (buildUI && buildUI.drag) placeBuild(); } if (e.button === 2) mouse.rdown = false; });
+addEventListener('mouseup', e => { if (e.button === 0) { mouse.down = false; if (buildUI && buildUI.drag) placeBuild(); if (cmdUI && cmdUI.drag) placeStrike(); } if (e.button === 2) mouse.rdown = false; });
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('wheel', e => {
   e.preventDefault();
@@ -1169,6 +1171,28 @@ const Sound = (() => {
     const o = voice(v, dn, dn * 0.6);           // sound travels: far shots arrive late
     R[kind](o, S, own, x1);
   };
+  // aircraft passing: n single engines' worth of rough, slightly detuned drone (they beat against each other), with
+  // the propellers' throb on it and a low rumble under it. gains: its loudness over its dur seconds (nearer: louder).
+  api.planes = (gains, dur, n = 1) => {
+    if (!ac || api.muted) return;
+    const t = ac.currentTime, srcs = [];
+    const out = ac.createGain(); out.gain.setValueAtTime(gains[0], t); out.gain.setValueCurveAtTime(gains, t, dur);
+    out.connect(master);
+    const rv = ac.createGain(); rv.gain.value = 0.35; out.connect(rv); rv.connect(verbIn);
+    const throb = ac.createGain(); throb.gain.value = 0.75; throb.connect(out);
+    const lfo = ac.createOscillator(), lg = ac.createGain(); lfo.frequency.value = 7 + Math.random() * 2; lg.gain.value = 0.25;
+    lfo.connect(lg); lg.connect(throb.gain); srcs.push(lfo);
+    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 380; lp.Q.value = 1.4; lp.connect(throb);
+    for (let i = 0; i < Math.min(4, n); i++) {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = 'sawtooth'; o.frequency.value = 76 + i * 1.6 + Math.random() * 1.4; g.gain.value = 0.2;
+      o.connect(g); g.connect(lp); srcs.push(o);
+    }
+    const nz1 = ac.createBufferSource(), nf = ac.createBiquadFilter(), ng = ac.createGain();
+    nz1.buffer = noise; nz1.loop = true; nf.type = 'lowpass'; nf.frequency.value = 160; ng.gain.value = 0.5;
+    nz1.connect(nf); nf.connect(ng); ng.connect(out); srcs.push(nz1);
+    for (const src of srcs) { src.start(t); src.stop(t + dur + 0.05); }
+  };
   // UI tick: a tiny burst of filtered noise, like a switch or dial click. One tick per entry in `at`
   // (seconds from now), so [0, 0.05] is a quick double tick.
   api.click = (at = [0], freq = 3400, vol = 0.14) => {
@@ -1438,6 +1462,7 @@ function onMessage(m) {
   if (m.rl) rsvLines = m.rl;
   if (m.bt !== undefined) battleLeft = m.bt;
   tickets = m.tk || null;
+  cmd = m.cm || null;
   suddenDeath = !!m.sd;
   if (m.lg !== undefined) { logi = m.lg; logiAt = performance.now() / 1000; }
 }
@@ -2674,6 +2699,7 @@ function handleEvent(e) {
       addLob(e);
       break;
     case 'ml': addLob(e); break;
+    case 'air': planesV.set(e.id, Object.assign({}, e, { t0: now })); planesHeard(e); break;
     case 'bf': addP(e.x, e.y, 0, 0, 0.1, 22, '#fff1b8', 'flash'); soundAt('cannon', e.x, e.y, 0.9, 1.2); break;
     case 'sp': addP(e.x, e.y, rand(-60, 60), rand(-60, 60), 0.2, 3, '#ffd27a', 'spark'); break;
     case 'k':
@@ -4093,9 +4119,10 @@ function drawWrecks() {
 const lobsV = new Map();   // id -> { sx, sy, tx, ty, t0, dur, s, wh }
 function addLob(e) {
   if (lobsV.has(e.id)) return;
-  lobsV.set(e.id, { sx: e.sx, sy: e.sy, tx: e.tx, ty: e.ty, t0: now, dur: e.d, s: e.s || 70, wh: false });
+  lobsV.set(e.id, { sx: e.sx, sy: e.sy, tx: e.tx, ty: e.ty, t0: now, dur: e.d, s: e.s || 70, wh: false, fa: !!e.fa });
 }
 function lobAt(L, p) {   // ground position, and height (drawn as an offset up the screen)
+  if (L.fa) return { x: lerp(L.sx, L.tx, p), y: lerp(L.sy, L.ty, p), h: PLANE_H * (1 - p * p) };   // dropped from an aircraft
   const dist = Math.hypot(L.tx - L.sx, L.ty - L.sy);
   return { x: lerp(L.sx, L.tx, p), y: lerp(L.sy, L.ty, p), h: Math.sin(Math.PI * p) * Math.min(420, 120 + dist * 0.35) };
 }
@@ -4612,6 +4639,7 @@ function renderWorld() {
   drawScenery('overhead');   // bushes, hedges, trees and the woods' canopy
   drawParticles('top');
   drawLobs();
+  drawPlanes();
   drawRadars(ctx);
   drawPointFlags();   // over everything
 }
@@ -4635,6 +4663,7 @@ function renderWorldUI() {
   ctx.globalAlpha = 1;
   for (const o of vObs) if (o.owner && inView(o.x, o.y, o.r * 4)) drawGunLabel(o);
   drawBuildGhost();
+  drawCommandWorld();
 
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
   for (const tx of SET.floatText ? texts : []) {
@@ -4958,6 +4987,7 @@ function toggleBuild() {
   if (!buildOk()) return;
   if (you.sv[1] > 0) { send({ t: 'build' }); buildUI = null; return; }   // building: stop
   buildUI = buildUI ? null : { sel: -1, a: 0, drag: null };
+  if (buildUI) cmdUI = null;
 }
 function pickBuild(i) {
   const m = buildMenu(), it = m && m[i];
@@ -5069,6 +5099,363 @@ function drawBuildGhost() {
   ctx.lineTo(ax + Math.cos(p.a - 2.4) * 9, ay + Math.sin(p.a - 2.4) * 9);
   ctx.closePath(); ctx.fill();
   ctx.restore();
+}
+// =====================================================================
+// Commander (shared/command.js). The command key takes command when your side has none; for the commander it
+// opens the command panel. Pick a strike (its number key or a click), then click where it should land: in the
+// world or on the minimap. A plain click sends the aircraft in from your side's rear; hold the left button and
+// drag to choose their heading instead. Right click, Esc or the command key closes the panel.
+// =====================================================================
+let cmd = null;            // from the server: [stockpile, commander's name, 1 if you, cooldowns, strikes on their way]
+let cmdUI = null;          // { sel: strike index, drag: { wx, wy, sx, sy } while the button is held }
+let cmdCards = [];         // the panel's clickable boxes: { i: strike index or 'resign', x, y, w, h }
+const planesV = new Map(); // aircraft overhead (the 'air' events)
+const PLANE_H = 180;       // how high the aircraft fly, drawn as an offset up the screen (their bombs fall from it)
+const cmdOk = () => !!(cmd && window.ZCOMMAND && state === 'play' && !phase && you);
+const strikeList = () => ZCOMMAND.strikeIds().map((id, i) => ({ id, i, S: ZCOMMAND.STRIKES[id], cool: (cmd && cmd[3][i]) || 0 }));
+const strikeBlock = it => (cmd[0] < it.S.cost ? 'NOT ENOUGH SUPPLIES' : it.cool > 0 ? `READY IN ${it.cool} S` : '');
+function pressCommand() {
+  if (!cmdOk()) return;
+  if (cmd[2]) { cmdUI = cmdUI ? null : { sel: 0, drag: null }; if (cmdUI) buildUI = null; Sound.tone([cmdUI ? 660 : 520], 0.03, 0.035); return; }
+  if (cmd[1]) { bigMessage(`${cmd[1]} is in command`, 1.5); return; }
+  send({ t: 'command', do: 'claim' });
+}
+function pickStrike(i) {
+  if (!cmdUI || !strikeList()[i]) return;
+  cmdUI.sel = i; cmdUI.drag = null;
+  Sound.tone([740], 0.03, 0.035);
+}
+// the world point under the cursor on the minimap (null: not over it)
+function minimapWorld(mx, my) {
+  const s = minimapSize(), x = W - s - 12, y = H - s - 12;
+  if (mx < x || my < y || mx > x + s || my > y + s) return null;
+  return { wx: (mx - x) / s * WORLD, wy: (my - y) / s * WORLD };
+}
+const cmdPoint = () => minimapWorld(mouse.x, mouse.y) || mouseWorld();
+// the heading the aircraft take when the commander doesn't drag one out: from the side's open rears, on average
+function rearHeading(x, y) {
+  const own = REARS.filter(r => !rearClosed(r) && rearSide(r) === you.team);
+  if (!own.length) return 0;
+  const ox = own.reduce((m, r) => m + r.x, 0) / own.length, oy = own.reduce((m, r) => m + r.y, 0) / own.length;
+  return Math.hypot(x - ox, y - oy) > 1 ? Math.atan2(y - oy, x - ox) : 0;
+}
+// what the commander is aiming: { it, x, y, h, ok }
+function cmdAim() {
+  if (!cmdUI || !cmdOk() || !cmd[2]) return null;
+  const it = strikeList()[cmdUI.sel];
+  if (!it) return null;
+  const d = cmdUI.drag, p = d || cmdPoint(), x = clamp(p.wx, 0, WORLD), y = clamp(p.wy, 0, WORLD);
+  let h = rearHeading(x, y);
+  if (d && Math.hypot(mouse.x - d.sx, mouse.y - d.sy) > 14) { const q = cmdPoint(); h = Math.atan2(q.wy - y, q.wx - x); }
+  return { it, x, y, h, ok: !strikeBlock(it) };
+}
+function placeStrike() {
+  const a = cmdAim();
+  if (cmdUI) cmdUI.drag = null;
+  if (!a) return;
+  if (!a.ok) { const why = strikeBlock(a.it); bigMessage(why.charAt(0) + why.slice(1).toLowerCase(), 1.2); Sound.tone([196], 0.06, 0.04); return; }
+  send({ t: 'command', do: 'strike', k: a.it.id, x: Math.round(a.x), y: Math.round(a.y), h: Math.round(a.h * 1000) / 1000 });
+  cmdUI = null;
+}
+addEventListener('keydown', e => {   // capture: ahead of the AP/APCR keys and the Esc menu while the panel is up
+  if (!cmdUI || state !== 'play' || e.target.tagName === 'INPUT' || escOpen()) return;
+  const k = e.key.toLowerCase();
+  if (k === 'escape') { e.preventDefault(); e.stopImmediatePropagation(); cmdUI = null; return; }
+  if (/^[1-9]$/.test(k)) { e.stopImmediatePropagation(); if (!e.repeat) pickStrike(+k - 1); }
+}, true);
+// mouse: true if the command panel took the event
+function cmdMouseDown(e) {
+  if (!cmdUI) return false;
+  if (e.button === 2) { cmdUI = null; return true; }
+  if (e.button !== 0) return false;
+  const card = cmdCards.find(c => mouse.x >= c.x && mouse.x <= c.x + c.w && mouse.y >= c.y && mouse.y <= c.y + c.h);
+  if (card) {
+    if (card.i === 'resign') { send({ t: 'command', do: 'resign' }); cmdUI = null; } else pickStrike(card.i);
+    return true;
+  }
+  const p = cmdPoint();
+  cmdUI.drag = { wx: p.wx, wy: p.wy, sx: mouse.x, sy: mouse.y };
+  return true;
+}
+// where each bomb of strike S aimed at (x, y) on heading h comes down (before the scatter)
+function stickSpots(S, x, y, h) {
+  const out = [];
+  for (let i = 0; i < S.bombs; i++) {
+    const f = S.bombs > 1 ? i / (S.bombs - 1) - 0.5 : 0;
+    out.push([x + Math.cos(h) * f * S.length, y + Math.sin(h) * f * S.length]);
+  }
+  return out;
+}
+// a stick's footprint: each bomb's blast, the line the aircraft fly, and an arrowhead the way they're going
+function drawStick(S, x, y, h, fill, line) {
+  const spots = stickSpots(S, x, y, h), L = S.length / 2 + S.splash + 60;
+  ctx.save();
+  ctx.fillStyle = fill;
+  for (const [bx, by] of spots) { ctx.beginPath(); ctx.arc(bx, by, S.splash, 0, TAU); ctx.fill(); }
+  ctx.strokeStyle = line; ctx.lineWidth = 2.5 / Math.max(0.4, cam.scale); ctx.setLineDash([14, 10]);
+  ctx.beginPath(); ctx.moveTo(x - Math.cos(h) * L, y - Math.sin(h) * L); ctx.lineTo(x + Math.cos(h) * L, y + Math.sin(h) * L); ctx.stroke();
+  ctx.setLineDash([]);
+  const ax = x + Math.cos(h) * L, ay = y + Math.sin(h) * L, s = 18 / Math.max(0.5, cam.scale);
+  ctx.fillStyle = line; ctx.beginPath();
+  ctx.moveTo(ax + Math.cos(h) * s, ay + Math.sin(h) * s);
+  ctx.lineTo(ax + Math.cos(h + 2.5) * s, ay + Math.sin(h + 2.5) * s);
+  ctx.lineTo(ax + Math.cos(h - 2.5) * s, ay + Math.sin(h - 2.5) * s);
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+// in the world: your side's strikes on their way (with a countdown), and the one being aimed
+function drawCommandWorld() {
+  if (!cmd || !window.ZCOMMAND || phase) return;
+  const list = strikeList();
+  for (const [x, y, h, left, si] of cmd[4]) {
+    const it = list[si];
+    if (!it || !inView(x, y, it.S.length + it.S.splash)) continue;
+    const pulse = 0.5 + 0.5 * Math.sin(now * 6);
+    drawStick(it.S, x, y, h, `rgba(240,160,60,${0.1 + 0.08 * pulse})`, 'rgba(255,190,90,0.85)');
+    ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+    ctx.font = '600 16px Oswald, Impact, sans-serif'; ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+    const txt = left > 0 ? `${it.S.short.toUpperCase()} · ${Math.ceil(left)}` : it.S.short.toUpperCase();
+    ctx.strokeText(txt, x, y - it.S.splash - 20); ctx.fillStyle = '#ffd08a'; ctx.fillText(txt, x, y - it.S.splash - 20);
+    ctx.restore();
+  }
+  const a = cmdAim();
+  if (a) drawStick(a.it.S, a.x, a.y, a.h, a.ok ? 'rgba(230,70,50,0.16)' : 'rgba(120,120,120,0.16)', a.ok ? 'rgba(255,110,80,0.9)' : 'rgba(180,180,180,0.8)');
+}
+// the same on the minimap (x, y: its top left, k: its scale)
+function drawCommandMinimap(x, y, k) {
+  if (!cmd || !window.ZCOMMAND || phase) return;
+  const list = strikeList(), a = cmdAim(), mark = (wx, wy, h, S, col) => {
+    const L = S.length / 2 * k + 4;
+    ctx.strokeStyle = col; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(x + wx * k - Math.cos(h) * L, y + wy * k - Math.sin(h) * L); ctx.lineTo(x + wx * k + Math.cos(h) * L, y + wy * k + Math.sin(h) * L); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x + wx * k, y + wy * k, Math.max(4, S.splash * k), 0, TAU); ctx.stroke();
+  };
+  ctx.save(); ctx.globalAlpha = 1;
+  for (const [wx, wy, h, , si] of cmd[4]) if (list[si]) mark(wx, wy, h, list[si].S, 'rgba(255,190,90,0.95)');
+  if (a) mark(a.x, a.y, a.h, a.it.S, a.ok ? 'rgba(255,110,80,0.95)' : 'rgba(180,180,180,0.9)');
+  ctx.restore();
+}
+// The command badge, right edge above the minimap: your side's stockpile and who's in command. The commander's
+// panel opens above it: one row per strike, and a button to give up command.
+function drawCommandHud() {
+  cmdCards = [];
+  if (!cmdOk()) { cmdUI = null; return; }
+  if (!cmd[2]) cmdUI = null;
+  const C = ZCOMMAND.COMMAND, key = keyLabel(SET.keys.command || 'c').toUpperCase();
+  const pw = 250, px = W - 12 - pw, bottom = H - minimapSize() - 30;
+  const box = (x, y, w, h, on) => {
+    ctx.fillStyle = on ? 'rgba(40,36,22,0.88)' : 'rgba(16,16,12,0.78)'; rrect(ctx, x, y, w, h, 6); ctx.fill();
+    ctx.strokeStyle = on ? 'rgba(240,208,120,0.7)' : 'rgba(230,224,192,0.2)'; ctx.lineWidth = 1; rrect(ctx, x, y, w, h, 6); ctx.stroke();
+  };
+  // the badge
+  const bh = 46, by = bottom - bh;
+  box(px, by, pw, bh, false);
+  drawSupplyIcon(ctx, px + 20, by + 23, 20, cmd[0] <= 0);
+  hudText(`${cmd[0]}/${C.cap}`, px + 38, by + 16, 16, '#f0e8c8', 'left', 600);
+  const sub = cmd[2] ? (cmdUI ? 'IN COMMAND' : `IN COMMAND · [${key}] ORDERS`) : cmd[1] ? `COMMANDER: ${cmd[1].toUpperCase()}` : `NO COMMANDER · [${key}] TAKE COMMAND`;
+  hudText(sub, px + 38, by + 33, 10, cmd[2] ? '#f0d078' : '#b9b195', 'left', 500);
+  const list = strikeList();
+  if (cmd[4].length) {   // a strike on its way: its countdown on the badge
+    const [, , , left, si] = cmd[4][0];
+    hudText(left > 0 ? `${Math.ceil(left)} S` : 'NOW', px + pw - 12, by + 16, 14, '#ffd08a', 'right', 600);
+    hudText(list[si] ? list[si].S.short.toUpperCase() : '', px + pw - 12, by + 33, 9, '#d0a860', 'right', 500);
+  }
+  if (!cmdUI) return;
+  // the panel: rows, the resign button, the hint, stacked up from the badge
+  const rowH = 62, gap = 6, hintH = 30, resH = 26;
+  let y = by - gap - hintH - gap - resH - gap - list.length * (rowH + gap);
+  hudText('COMMAND', px + 4, y - 12, 14, '#f0d078', 'left', 600);
+  for (const it of list) {
+    const why = strikeBlock(it), sel = cmdUI.sel === it.i;
+    box(px, y, pw, rowH, sel);
+    cmdCards.push({ i: it.i, x: px, y, w: pw, h: rowH });
+    hudText(`${it.i + 1}`, px + 14, y + 16, 13, '#b9b195', 'center', 600);
+    hudText(it.S.name.toUpperCase(), px + 28, y + 16, 14, why ? '#9a9480' : '#f0e8c8', 'left', 600);
+    drawSupplyIcon(ctx, px + pw - 44, y + 16, 14, cmd[0] < it.S.cost);
+    hudText(`${it.S.cost}`, px + pw - 32, y + 16, 13, cmd[0] < it.S.cost ? '#ff9a7a' : '#f0e8c8', 'left', 600);
+    ctx.font = '400 10px Oswald, Impact, sans-serif';
+    wrapText(it.S.desc, pw - 40, 2).forEach((l, j) => hudText(l, px + 28, y + 32 + j * 12, 10, '#b9b195', 'left', 400));
+    if (why) hudText(why, px + pw - 12, y + rowH - 9, 9, '#ff9a7a', 'right', 500);
+    y += rowH + gap;
+  }
+  box(px, y, pw, resH, false);
+  cmdCards.push({ i: 'resign', x: px, y, w: pw, h: resH });
+  hudText('GIVE UP COMMAND', px + pw / 2, y + resH / 2, 11, '#d08a6a', 'center', 500);
+  y += resH + gap;
+  hudText('CLICK THE MAP OR MINIMAP TO ORDER', px + pw / 2, y + 8, 10, '#e8dfb8', 'center', 500);
+  hudText('DRAG TO SET THEIR HEADING · RIGHT CLICK CLOSES', px + pw / 2, y + 22, 9, '#a99f78', 'center', 400);
+}
+// one nation's ground-attack aircraft from above (command.js AIRCRAFT), nose along +x, centred on (0, 0);
+// shadow: only its outline, as a flat dark patch
+function drawAircraft(c, A, shadow) {
+  const L = A.len, hs = A.span / 2, [cr, ct] = A.chord, le = L * A.wingX, tipLE = le - A.sweep, tipTE = tipLE - ct;
+  const tf = c.getTransform(), lw = Math.min(0.8, 1.5 / Math.max(0.01, Math.hypot(tf.a, tf.b) / DPR));   // outlines ~1.5 px when drawn big
+  const paint = col => {
+    c.fillStyle = shadow ? 'rgba(0,0,0,0.22)' : col; c.fill();
+    if (!shadow) { c.strokeStyle = 'rgba(0,0,0,0.5)'; c.lineWidth = lw; c.stroke(); }
+  };
+  // a pair of flying surfaces in one outline: root leading edge at x0 with chord r, tips (half span h) of chord t,
+  // swept back by sw
+  const surface = (x0, r, t, h, sw, round) => {
+    const a = x0 - sw, b = a - t;
+    c.beginPath(); c.moveTo(x0, 0);
+    for (const s of [-1, 1]) {
+      if (s === 1) c.lineTo(x0 - r, 0);
+      const [p, q] = s === -1 ? [a, b] : [b, a];
+      c.lineTo(p, s * h * (round ? 0.96 : 1));
+      if (round) c.quadraticCurveTo((a + b) / 2, s * h * 1.06, q, s * h * 0.96); else c.lineTo(q, s * h);
+      if (s === -1) c.lineTo(x0 - r, 0);
+    }
+    c.closePath();
+  };
+  // the mottle on top of the camouflage, inside the current path
+  const mottle = blobs => {
+    if (shadow) return;
+    c.save(); c.clip(); c.fillStyle = A.under;
+    for (const [x, y, rx, ry] of blobs) { c.beginPath(); c.ellipse(x, y, rx, ry, 0.5, 0, TAU); c.fill(); }
+    c.restore();
+  };
+  // black and white invasion stripes across x from x0 to x1, over |y| from y0 to y1, inside the current path
+  const stripes = (x0, x1, y0, y1, across) => {
+    c.save(); c.clip();
+    for (let i = 0; i < 5; i++) {
+      c.fillStyle = i % 2 ? '#141414' : '#ecebe4';
+      if (across) { const w = (x1 - x0) / 5; c.fillRect(x0 + i * w, -y1, w, y1 * 2); }
+      else { const w = (y1 - y0) / 5; for (const s of [-1, 1]) c.fillRect(x1, s === -1 ? -y0 - (i + 1) * w : y0 + i * w, x0 - x1, w); }
+    }
+    c.restore();
+  };
+  // wings
+  surface(le, cr, ct, hs, A.sweep, A.tip === 'round'); paint(A.color);
+  mottle([[le - cr * 0.5, -hs * 0.55, hs * 0.18, cr * 0.35], [tipLE - ct * 0.4, hs * 0.75, hs * 0.14, ct * 0.4], [le - cr * 0.6, hs * 0.25, hs * 0.1, cr * 0.3]]);
+  if (!shadow && A.stripes) { surface(le, cr, ct, hs, A.sweep, A.tip === 'round'); stripes(le + 2, tipTE - 4, hs * 0.28, hs * 0.5, false); }
+  // tailplane
+  const tx = -L * 0.36, th = A.tail / 2;
+  surface(tx, 6, 3.5, th, 1.5, A.tip === 'round'); paint(A.color);
+  // fuselage: a blunt round cowling (radial) or a long tapering nose (inline), widest at the cockpit
+  const nw = A.noseW / 2, bw = A.body / 2, nx = L / 2;
+  c.beginPath(); c.moveTo(nx, -nw);
+  c.quadraticCurveTo(L * 0.18, -bw, L * 0.02, -bw);
+  c.quadraticCurveTo(-L * 0.28, -bw * 0.7, -L / 2, -1.3);
+  c.lineTo(-L / 2, 1.3);
+  c.quadraticCurveTo(-L * 0.28, bw * 0.7, L * 0.02, bw);
+  c.quadraticCurveTo(L * 0.18, bw, nx, nw);
+  c.closePath(); paint(A.color);
+  mottle([[L * 0.2, -bw * 0.4, L * 0.08, bw * 0.5], [-L * 0.2, bw * 0.3, L * 0.1, bw * 0.45]]);
+  if (shadow) return;
+  if (A.stripes) { c.beginPath(); c.rect(-L * 0.32, -bw, L * 0.14, bw * 2); stripes(-L * 0.32, -L * 0.18, 0, bw, true); }
+  if (A.band) { c.fillStyle = A.band; c.fillRect(-L * 0.27, -bw * 0.62, 3, bw * 1.24); }
+  // the nose: a radial's dark cowling ring, or an inline's spinner; and the propeller's blur
+  if (A.nose === 'radial') {
+    c.fillStyle = '#2a2b27'; c.beginPath(); c.ellipse(nx - 0.6, 0, 1.8, nw, 0, 0, TAU); c.fill();
+    c.fillStyle = A.spinner; c.beginPath(); c.arc(nx + 0.6, 0, nw * 0.35, 0, TAU); c.fill();
+  } else {
+    c.fillStyle = A.spinner; c.beginPath(); c.moveTo(nx + 4, 0); c.lineTo(nx, -nw * 0.75); c.lineTo(nx, nw * 0.75); c.closePath(); c.fill();
+  }
+  c.fillStyle = 'rgba(225,222,210,0.28)'; c.beginPath(); c.ellipse(nx + 1.5, 0, 1.1, A.span * 0.16, 0, 0, TAU); c.fill();
+  // canopy
+  const cl = 4.5 * (A.canopy || 1);
+  c.fillStyle = 'rgba(150,180,190,0.85)'; c.strokeStyle = 'rgba(30,35,35,0.7)'; c.lineWidth = 0.6;
+  c.beginPath(); c.ellipse(L * 0.04 - (cl - 4.5) / 2, 0, cl, bw * 0.5, 0, 0, TAU); c.fill(); c.stroke();
+  // national markings, out on each wing
+  const f = 0.66, mx = le - A.sweep * f - (cr + (ct - cr) * f) / 2, m = (cr + (ct - cr) * f) * 0.38;
+  for (const s of [-1, 1]) drawAirMark(c, A.mark, mx, s * hs * f, m);
+}
+function starPath(c, x, y, R, r) {
+  c.beginPath();
+  for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, k = i % 2 ? r : R; c.lineTo(x + Math.cos(a) * k, y + Math.sin(a) * k); }
+  c.closePath();
+}
+function drawAirMark(c, kind, x, y, m) {
+  c.save(); c.translate(x, y);
+  if (kind === 'cross') {   // the Balkenkreuz: black, edged white
+    for (const [col, w, l] of [['#f0f0ea', m * 0.62, m * 1.1], ['#151515', m * 0.36, m * 0.95]]) { c.fillStyle = col; c.fillRect(-l, -w / 2, l * 2, w); c.fillRect(-w / 2, -l, w, l * 2); }
+  } else if (kind === 'redstar') {
+    starPath(c, 0, 0, m * 1.15, m * 0.46); c.fillStyle = '#f0f0ea'; c.fill();
+    starPath(c, 0, 0, m * 0.95, m * 0.38); c.fillStyle = '#c0281e'; c.fill();
+  } else if (kind === 'usstar') {   // star and bars
+    c.fillStyle = '#f0f0ea'; c.fillRect(-m * 0.45, -m * 1.5, m * 0.9, m * 3);
+    c.fillStyle = '#1f2f5e'; c.beginPath(); c.arc(0, 0, m * 0.85, 0, TAU); c.fill();
+    starPath(c, 0, 0, m * 0.8, m * 0.32); c.fillStyle = '#f0f0ea'; c.fill();
+  } else if (kind === 'roundel') {   // upper-wing roundel: blue and red
+    c.fillStyle = '#1f2f5e'; c.beginPath(); c.arc(0, 0, m, 0, TAU); c.fill();
+    c.fillStyle = '#a8282a'; c.beginPath(); c.arc(0, 0, m * 0.45, 0, TAU); c.fill();
+  } else if (kind === 'fasces') {   // the fasces roundel: white, black ring
+    c.fillStyle = '#151515'; c.beginPath(); c.arc(0, 0, m * 0.85, 0, TAU); c.fill();
+    c.fillStyle = '#f0f0ea'; c.beginPath(); c.arc(0, 0, m * 0.65, 0, TAU); c.fill();
+    c.fillStyle = '#151515'; c.fillRect(-m * 0.1, -m * 0.45, m * 0.2, m * 0.9);
+  }
+  c.restore();
+}
+// a flight of up to four in a finger-four: [ahead, to the side], in wingspans
+const PLANE_FORM = [[0, 0], [-0.8, -1.05], [-0.55, 1.8], [-1.35, 2.85]];
+function drawPlanes() {
+  for (const [id, P] of planesV) {
+    const el = now - P.t0;
+    if (el > P.d) { planesV.delete(id); continue; }
+    const ca = Math.cos(P.a), sa = Math.sin(P.a), d = P.v * el, cx = P.x0 + ca * d, cy = P.y0 + sa * d;
+    const AC = ZCOMMAND.AIRCRAFT, A = AC[P.na] || AC[leadNation(P.t)] || Object.values(AC)[0];
+    if (!P.warned && you && P.t !== you.team && Math.hypot(cx - cam.x, cy - cam.y) < 1800) { P.warned = true; bigMessage('Enemy aircraft overhead!', 2); }
+    // the warning flyby, for anyone looking at the target area (either side), once
+    if (P.fb && !P.fbDone && el >= P.fb[0]) { P.fbDone = true; if (Math.hypot(P.tx - cam.x, P.ty - cam.y) < P.fb[1]) startFlyby(P, A); }
+    if (!inView(cx, cy, 500) && !inView(cx, cy - PLANE_H, 500)) continue;
+    for (const shadow of [true, false]) {
+      for (const [fx, fy] of PLANE_FORM.slice(0, P.n || 1)) {
+        const ox = fx * A.span, oy = fy * A.span, x = cx + ca * ox - sa * oy, y = cy + sa * ox + ca * oy;
+        ctx.save(); ctx.translate(x, shadow ? y : y - PLANE_H); ctx.rotate(P.a);
+        if (!shadow) ctx.scale(1.25, 1.25);
+        drawAircraft(ctx, A, shadow);
+        ctx.restore();
+      }
+    }
+  }
+}
+// The warning flyby (command.js STRIKES flyby): the flight roars across the screen corner to corner, huge and
+// low, along whichever diagonal is nearest their heading, with a loud engine pass and a jolt. Screen space, over
+// the world and under the HUD.
+let flybys = [];
+function startFlyby(P, A) {
+  const sx = Math.cos(P.a) < 0 ? -1 : 1, sy = Math.sin(P.a) < 0 ? -1 : 1;
+  flybys.push({ t0: now, dur: P.fb[2], A, n: P.n || 1, sx, sy });
+  const N = 24, g = new Float32Array(N);
+  for (let i = 0; i < N; i++) g[i] = 0.0001 + 0.9 * Math.pow(Math.sin(Math.PI * i / (N - 1)), 2);
+  Sound.planes(g, P.fb[2] + 0.6, P.n || 1);
+  cam.shake = Math.min(18, cam.shake + 8);
+}
+function drawFlybys() {
+  flybys = flybys.filter(f => now - f.t0 < f.dur);
+  for (const f of flybys) {
+    const p = (now - f.t0) / f.dur, A = f.A;
+    const span = Math.min(W, H) * 0.45, k = span / A.span;   // each aircraft's wingspan on screen
+    const half = Math.hypot(W, H) / 2, ang = Math.atan2(f.sy * H, f.sx * W), ux = Math.cos(ang), uy = Math.sin(ang);
+    // the lead flies from beyond one corner to far enough past the other that the whole flight has gone
+    const d = lerp(-(half + span), half + 3 * span, p), lx = W / 2 + ux * d, ly = H / 2 + uy * d;
+    for (const pass of ['shadow', 'ghost', 'plane']) {
+      for (const [fx, fy] of PLANE_FORM.slice(0, f.n)) {
+        const ox = fx * span, oy = fy * span;
+        let x = lx + ux * ox - uy * oy, y = ly + uy * ox + ux * oy;
+        if (pass === 'shadow') { x += span * 0.3; y += span * 0.45; }
+        for (const g of pass === 'ghost' ? [0.16, 0.08] : [0]) {   // a smear behind it: it's going fast
+          ctx.save();
+          ctx.globalAlpha = pass === 'ghost' ? 0.18 : 1;
+          ctx.translate(x - ux * span * g, y - uy * span * g); ctx.rotate(ang);
+          ctx.scale(k * (pass === 'shadow' ? 0.85 : 1), k * (pass === 'shadow' ? 0.85 : 1));
+          drawAircraft(ctx, A, pass === 'shadow');
+          ctx.restore();
+        }
+      }
+    }
+  }
+}
+// aircraft heard as they pass: an engine drone, louder the nearer they come to where you are
+function planesHeard(e) {
+  const N = 48, g = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const tt = e.d * i / (N - 1), px = e.x0 + Math.cos(e.a) * e.v * tt, py = e.y0 + Math.sin(e.a) * e.v * tt;
+    const near = clamp(1 - Math.hypot(px - cam.x, py - cam.y) / 4500, 0, 1);
+    g[i] = 0.0001 + near * near * 0.45 * Math.min(1, i / 4, (N - 1 - i) / 4);
+  }
+  Sound.planes(g, e.d, e.n || 1);
 }
 // the supply symbol: a little pyramid of three boxes (two side by side, one on top), solid white with a dark
 // edge so it reads on anything; grey when dim. (x, y) its centre, s its size
@@ -5285,7 +5672,9 @@ function drawWork(o) {
 }
 function drawHUD() {
   const cx = W / 2;
+  drawFlybys();
   drawSupportHud();
+  drawCommandHud();
   rsvDrops = rsvDrops.filter(d => now - d.t < 1.2);
   // ---- battle status: one group per goal with its attack lines converging on it, and both sides' reserves ----
   const myTeam = you ? you.team : null;
@@ -5737,6 +6126,7 @@ function drawMinimap() {
     ctx.fillStyle = mk.c < 0 ? `rgba(240,194,74,${0.75 + 0.25 * pulse})` : `rgba(235,60,45,${0.75 + 0.25 * pulse})`;
     ctx.beginPath(); ctx.arc(x + mk.x * k, y + mk.y * k, 3.5 + pulse * 1.5, 0, TAU); ctx.fill();
   }
+  drawCommandMinimap(x, y, k);
   ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1;
   ctx.strokeRect(x + view.x0 * k, y + view.y0 * k, (view.x1 - view.x0) * k, (view.y1 - view.y0) * k);
   ctx.restore();
