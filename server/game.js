@@ -1796,6 +1796,12 @@ function createGame(opts = {}) {
       if (t.mgMag) for (let i = 0; i < t.mgMag.length; i++) if (t.mgMag[i] > 0) t.mgMag[i] = Math.max(0.001, t.mgMag[i] - extra);
     }
   };
+  // a supply node: adds to its side's commander stockpile, unless an enemy vehicle is close
+  WORK_EFFECTS.supply = (o, dt) => {
+    if (!COMMAND_ON || phase !== 'play' || stock[o.team] == null) return;
+    if (tanks.some(e => e.alive && e.team !== o.team && Math.hypot(e.x - o.x, e.y - o.y) < o.W.safe)) return;
+    stock[o.team] = Math.min(CMD_CAP, stock[o.team] + o.W.income * dt);
+  };
   WORK_EFFECTS.hq = () => {};   // a forward HQ: deploying there is in checkHq / placeAt
   // a finished forward HQ of team's that no enemy is near enough to make unsafe
   const hqOk = o => !o.dead && o.W && o.W.effect === 'hq' && o.grow >= 1
@@ -1830,6 +1836,7 @@ function createGame(opts = {}) {
     workshop: { w: 1,   back: 1.4,  extra: [120, 240], side: 0.5 },   // well back, where damaged vehicles fall back to
     ammo:     { w: 0.8, back: 1.2,  extra: [100, 200], side: 0.6 },
     hq:       { w: 0.4, back: 2,    extra: [200, 350], side: 0.4 },   // well behind, out of harm's way
+    supply:   { w: 0.8, back: 1.8,  extra: [180, 320], side: 0.5 },   // behind, where the enemy won't get near it
   };
   const planOf = id => (SUPPORT.EMPLACEMENTS[id] ? 'gun' : id);
   // A mortar's crew: every so often, pick the nearest enemy vehicle in range that the side knows about (it sees it,

@@ -1175,12 +1175,15 @@ const Sound = (() => {
     },
     clank(o, S) { playArmour(o, false, 1, S); },                               // stopped by the armour: a heavy steel knock
   };
+  // how steeply each kind fades over its range (HEAR): loudness x (1 - dn)^this. Most sounds 1.5; a shell's zip is
+  // only a loud tear close by, fading fast to a faint hiss
+  const FALL = { zip: 2.6 };
   const COST = { mortar: 0.6, whistle: 0.4, zip: 0.4, ricochet: 0.8, bounce: 1.5, cannon: 1, boom: 4, rocket: 1.5, mg: 0.3, hit: 0.6, clank: 0.6, reload: 0.5 };
 
   // vol: loudness at the source; dn: 0 (on top of you) .. 1 (edge of hearing)
   api.play = (kind, vol = 1, dn = 0, S = 1, own = false, x1) => {
     if (!ac || api.muted || dn >= 1 || budget > 14) return;
-    const v = vol * Math.pow(1 - dn, 1.5);
+    const v = vol * Math.pow(1 - dn, FALL[kind] || 1.5);
     if (v < 0.015) return;
     budget += COST[kind] || 1;
     if (kind === 'cannon' || kind === 'mg') {
@@ -1188,7 +1191,9 @@ const Sound = (() => {
       playGun({ mm, v: kind === 'mg' ? 1.6 : x.v || 1.2, brake: !!x.brake, mg: kind === 'mg', type: kind === 'mg' ? x.mgt || '' : '' }, v, dn, { pan: x.pan, flyby: x.flyby, own });
       return;
     }
-    const o = voice(v, dn, dn * 0.6);           // sound travels: far shots arrive late
+    // sound travels: far shots arrive late. A zip is timed to its shell's explosion (boom), so it's delayed by the
+    // same distance on the boom's scale, and never arrives after its own burst
+    const o = voice(v, dn, dn * 0.6 * (kind === 'zip' ? HEAR.zip / HEAR.boom : 1));
     R[kind](o, S, own, x1);
   };
   // aircraft passing: n single engines' worth of rough, slightly detuned drone (they beat against each other), with
@@ -1314,7 +1319,7 @@ function warmGunSounds(dt) {
   }
 }
 // how far each sound carries (world units); guns carry 1.5x as far as they used to
-const HEAR = { mortar: 2600, whistle: 650, zip: 800, ricochet: 2200, bounce: 400, cannon: 5700, boom: 3800, rocket: 3000, mg: 3000, hit: 1500, clank: 1500, reload: 400 };
+const HEAR = { mortar: 2600, whistle: 650, zip: 2000, ricochet: 2200, bounce: 400, cannon: 5700, boom: 3800, rocket: 3000, mg: 3000, hit: 1500, clank: 1500, reload: 400 };
 // everyone else's guns (main guns, MGs, rockets) play at this fraction of their volume, so your own stand out
 const GUN_SOUNDS = { cannon: 1, mg: 1, rocket: 1 };   // at SET.otherGuns of their volume (settings; default 0.65)
 // the battle is heard once you've joined it, and from the choose-a-side menu over it; not from the theatre map
@@ -5814,6 +5819,22 @@ const WORK_DRAW = {
       c.fillRect(dx * r, dy * r, w * r, h * r); c.strokeRect(dx * r, dy * r, w * r, h * r);
       c.fillStyle = '#c8a24a'; c.fillRect(dx * r + w * r * 0.15, dy * r + h * r * 0.35, w * r * 0.7, h * r * 0.3);   // the stencilled band
     }
+  },
+  // a supply node: wooden crates stacked on pallets, half under a tarpaulin, fuel drums at one end
+  supply(c, o, r) {
+    c.fillStyle = 'rgba(0,0,0,0.25)'; rrect(c, -r * 0.95 + 3, -r * 0.7 + 3, r * 1.9, r * 1.4, 4); c.fill();   // shadow
+    c.fillStyle = '#7a6440'; c.strokeStyle = '#4a3a22'; c.lineWidth = 1.5;   // the pallets
+    rrect(c, -r * 0.95, -r * 0.7, r * 1.9, r * 1.4, 3); c.fill(); c.stroke();
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 2; j++) {   // the crates
+      const x = -r * 0.85 + i * r * 0.5, y = -r * 0.6 + j * r * 0.6, s = r * 0.46;
+      c.fillStyle = '#c29a5a'; c.strokeStyle = '#6e4f24'; c.fillRect(x, y, s, s * 0.95); c.strokeRect(x, y, s, s * 0.95);
+      c.strokeStyle = 'rgba(80,55,25,0.6)'; c.beginPath(); c.moveTo(x, y); c.lineTo(x + s, y + s * 0.95); c.stroke();   // the brace
+    }
+    c.fillStyle = 'rgba(78,84,52,0.92)'; c.strokeStyle = '#2f3220'; c.lineWidth = 2;   // tarpaulin over half of them
+    c.beginPath(); c.moveTo(-r * 0.92, -r * 0.66); c.lineTo(-r * 0.05, -r * 0.7); c.lineTo(r * 0.02, r * 0.68); c.lineTo(-r * 0.92, r * 0.64); c.closePath(); c.fill(); c.stroke();
+    c.strokeStyle = 'rgba(0,0,0,0.25)'; c.beginPath(); c.moveTo(-r * 0.45, -r * 0.68); c.lineTo(-r * 0.45, r * 0.66); c.stroke();
+    c.fillStyle = '#5d6a3a'; c.strokeStyle = '#2d331b'; c.lineWidth = 1.5;   // fuel drums
+    for (const dy of [-0.4, 0, 0.4]) { c.beginPath(); c.arc(r * 0.82, dy * r, r * 0.17, 0, TAU); c.fill(); c.stroke(); }
   },
   // a forward HQ: a command tent with a radio mast and the side's pennant, in a ring of sandbags
   hq(c, o, r) {

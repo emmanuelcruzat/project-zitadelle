@@ -102,7 +102,8 @@ const EMPLACEMENTS = {
              desc            one line for the build menu
              effect          what it does (server/game.js WORK_EFFECTS): 'block' stops vehicles, 'mine' blows up
                              under the first enemy vehicle over it, 'repair' patches up your side's vehicles nearby,
-                             'reload' speeds up their reloading, 'hq' is a place your side can deploy
+                             'reload' speeds up their reloading, 'hq' is a place your side can deploy,
+                             'supply' adds to your side's commander stockpile (shared/command.js)
              disabled        switched off: not on any build menu (bots don't build it either)
              salvage         its builder's truck can dismantle it for its full cost back
              explosive       [radius, damage]: it blows up when destroyed, hurting anyone near (either side)
@@ -124,6 +125,8 @@ const EMPLACEMENTS = {
                reload: radius, speed (reloads and belt changes run this many times as fast)
                hq:     safe (no enemy vehicle within this many world units, or nobody can deploy there),
                        spread (how far from it vehicles are set down)
+               supply: income (supplies a second it adds to the side's stockpile, on top of COMMAND income,
+                       up to the cap; nothing while an enemy vehicle is within safe world units)
              draw            how the client draws it (client.js WORK_DRAW)
 */
 const WORKS = {
@@ -142,8 +145,11 @@ const WORKS = {
   hq:    { disabled: true, name: 'Forward headquarters', short: 'Forward HQ', desc: 'Your side can deploy here while no enemy is close',
            effect: 'hq', draw: 'hq', r: 36, hp: 300, cost: 5, time: 12, max: 1,
            mass: Infinity, body: 0, ramTake: 0.5, safe: 300, spread: 120, score: 30 },
+  supply: { name: 'Supply node', short: 'Supply node', desc: "Stores for your commander: adds to your side's supplies while no enemy is close",
+           effect: 'supply', draw: 'supply', r: 30, hp: 140, cost: 4, time: 10, max: 1, salvage: true,
+           mass: 14, body: 0, ramTake: 1, income: 0.1, safe: 400, score: 20 },
 };
-const COMMON_WORKS = ['traps', 'mines', 'workshop', 'ammo', 'hq'];
+const COMMON_WORKS = ['supply', 'traps', 'mines', 'workshop', 'ammo', 'hq'];
 
 // Horns: a support truck honks with the left mouse button (it has no gun). Each nation's trucks have their own:
 //   tones   pitches (Hz) sounding together; two a little apart give the classic two-note car horn
