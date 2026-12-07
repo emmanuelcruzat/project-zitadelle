@@ -182,6 +182,7 @@ const KEYBINDS = [
   ['ap', 'Load AP', '1'], ['apcr', 'Load APCR', '2'], ['switch', 'Switch sides', 't'], ['mute', 'Sound on/off', 'm'],
   ['lights', 'Headlights', 'l'], ['build', 'Build menu (support trucks)', 'b'],
   ['command', 'Take command / command panel', 'c'],
+  ['squad', 'Squad panel (orders, join a squad)', 'g'],
 ];
 // particle budget per effects detail: at most cap alive, and keep this share of new ones
 const FX_DETAIL = { high: { cap: 1500, keep: 1 }, medium: { cap: 900, keep: 0.6 }, low: { cap: 400, keep: 0.3 } };
@@ -360,6 +361,7 @@ addEventListener('keydown', e => {
   if (isKey(k, 'apcr') && !e.repeat) setAmmo('apcr');
   if (isKey(k, 'build') && !e.repeat) toggleBuild();
   if (isKey(k, 'command') && !e.repeat) pressCommand();
+  if (isKey(k, 'squad') && !e.repeat) pressSquad();
   if (isKey(k, 'lights') && !e.repeat && you && you.alive && state === 'play' && CONDS.HEADLIGHTS && CONDS.HEADLIGHTS.enabled) {
     const me = myTank(), on = !(me && me.lights);
     send({ t: 'lights', on: on ? 1 : 0 });
@@ -389,7 +391,7 @@ addEventListener('blur', () => { keys.clear(); mouse.down = mouse.rdown = false;
 canvas.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
 canvas.addEventListener('mousedown', e => {
   if (showBoard) return;
-  if (state === 'play' && (buildMouseDown(e) || cmdMouseDown(e))) { Sound.init(); return; }
+  if (state === 'play' && (buildMouseDown(e) || cmdMouseDown(e) || sqMouseDown(e))) { Sound.init(); return; }
   if (e.button === 0) mouse.down = true;
   if (e.button === 2) {
     mouse.rdown = true;
@@ -1461,7 +1463,7 @@ function onMessage(m) {
   if (m.t === 'pong') { ping = performance.now() - m.c; return; }
   if (m.t !== 's') return;
   const s = { tm: m.tm, T: new Map(), B: new Map(), O: new Map() };
-  for (const a of m.T) s.T.set(a[0], { id: a[0], team: TEAM_IDS[a[1]], cls: clsByIdx(a[2]), x: a[3], y: a[4], hullA: a[5], turA: a[6], r: a[7], hp: a[8], inv: a[9], name: a[10], mgRel: Array.isArray(a[11]) ? a[11] : undefined, rank: a[12] | 0, fx: a[13] | 0, lights: !!a[14], honk: !!a[15], gunRel: a[16] || 0 });
+  for (const a of m.T) s.T.set(a[0], { id: a[0], team: TEAM_IDS[a[1]], cls: clsByIdx(a[2]), x: a[3], y: a[4], hullA: a[5], turA: a[6], r: a[7], hp: a[8], inv: a[9], name: a[10], mgRel: Array.isArray(a[11]) ? a[11] : undefined, rank: a[12] | 0, fx: a[13] | 0, lights: !!a[14], honk: !!a[15], gunRel: a[16] || 0, sq: a[17] | 0 });
   for (const a of m.B) s.B.set(a[0], { id: a[0], x: a[1], y: a[2], r: a[3], team: TEAM_IDS[a[4]], kind: KINDS[a[5]], a: a[6], mine: a[7] === 1 });
   for (const a of m.O) s.O.set(a[0], { id: a[0], type: OB_TYPES[a[1]], x: a[2], y: a[3], a: a[4], hp: a[5], gunA: a[6], grow: a[7], r: OB[OB_TYPES[a[1]]].r, team: a[8] >= 0 ? TEAM_IDS[a[8]] : null, owner: a[9] || null, ownerId: a[10] || 0 });
   snaps.push(s);
@@ -1508,6 +1510,7 @@ function onMessage(m) {
   if (m.bt !== undefined) battleLeft = m.bt;
   tickets = m.tk || null;
   cmd = m.cm || null;
+  takeSquad(m);
   suddenDeath = !!m.sd;
   if (m.lg !== undefined) { logi = m.lg; logiAt = performance.now() / 1000; }
 }
@@ -4609,8 +4612,9 @@ function drawLabels(t) {
     ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
     ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.lineJoin = 'round';
     ctx.strokeText(t.name, tx, y);
-    ctx.fillStyle = isMe ? '#ffffff' : !you ? '#f0ead2' : '#e6f2d8';
+    ctx.fillStyle = isMe ? '#ffffff' : !you ? '#f0ead2' : isMate(t) ? SQUAD_COL : '#e6f2d8';   // your squad stands out
     ctx.fillText(t.name, tx, y);
+    if (ally && squad && squad[2] === t.id) drawStar(ctx, tx + tw / 2 + 10, y - fs * 0.5, fs * 0.42, '#f0d078');   // its leader
     drawInsignia(ctx, t.cls.faction, t.rank, tx - tw / 2 - 10, y - fs * 0.5, fs * 1.05);
   }
   if (t.hp < 0.999 || isMe) hpBar(t.x, t.y + t.r * 1.3 + 8, t.r * 2.2, t.hp, !you || ally ? '#86c25a' : '#d6553f');
@@ -4776,6 +4780,7 @@ function renderWorldUI() {
   for (const o of vObs) if (o.owner && inView(o.x, o.y, o.r * 4)) drawGunLabel(o);
   drawBuildGhost();
   drawCommandWorld();
+  drawSquadWorld();
 
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
   for (const tx of SET.floatText ? texts : []) {
@@ -5099,7 +5104,7 @@ function toggleBuild() {
   if (!buildOk()) return;
   if (you.sv[1] > 0) { send({ t: 'build' }); buildUI = null; return; }   // building: stop
   buildUI = buildUI ? null : { sel: -1, a: 0, drag: null };
-  if (buildUI) cmdUI = null;
+  if (buildUI) cmdUI = sqUI = null;
 }
 function pickBuild(i) {
   const m = buildMenu(), it = m && m[i];
@@ -5231,7 +5236,7 @@ const condName = id => ((CONDS.TIMES[id] || CONDS.WEATHER[id] || {}).name || id 
 const strikeBlock = it => { const w = strikeWx(it); return w.grounded ? `GROUNDED · ${condName(w.why)}` : cmd[0] < it.S.cost ? 'NOT ENOUGH SUPPLIES' : it.cool > 0 ? `READY IN ${it.cool} S` : ''; };
 function pressCommand() {
   if (!cmdOk()) return;
-  if (cmd[2]) { cmdUI = cmdUI ? null : { sel: 0, drag: null }; if (cmdUI) buildUI = null; Sound.tone([cmdUI ? 660 : 520], 0.03, 0.035); return; }
+  if (cmd[2]) { cmdUI = cmdUI ? null : { sel: 0, drag: null }; if (cmdUI) buildUI = sqUI = null; Sound.tone([cmdUI ? 660 : 520], 0.03, 0.035); return; }
   if (cmd[1]) { bigMessage(`${cmd[1]} is in command`, 1.5); return; }
   send({ t: 'command', do: 'claim' });
 }
@@ -5264,6 +5269,15 @@ function cmdAim() {
   if (d && Math.hypot(mouse.x - d.sx, mouse.y - d.sy) > 14) { const q = cmdPoint(); h = Math.atan2(q.wy - y, q.wx - x); }
   return { it, x, y, h, ok: !strikeBlock(it) };
 }
+// a squad's strike request (squads.js): the strike picked on the panel, on the spot they asked for, from the rear
+function answerRequest(r) {
+  const it = cmdUI && strikeList()[cmdUI.sel];
+  if (!it) return;
+  const why = strikeBlock(it);
+  if (why) { bigMessage(why.charAt(0) + why.slice(1).toLowerCase(), 1.2); Sound.tone([196], 0.06, 0.04); return; }
+  send({ t: 'command', do: 'strike', k: it.id, x: Math.round(r[1]), y: Math.round(r[2]), h: Math.round(rearHeading(r[1], r[2]) * 1000) / 1000 });
+  cmdUI = null;
+}
 function placeStrike() {
   const a = cmdAim();
   if (cmdUI) cmdUI.drag = null;
@@ -5285,7 +5299,9 @@ function cmdMouseDown(e) {
   if (e.button !== 0) return false;
   const card = cmdCards.find(c => mouse.x >= c.x && mouse.x <= c.x + c.w && mouse.y >= c.y && mouse.y <= c.y + c.h);
   if (card) {
-    if (card.i === 'resign') { send({ t: 'command', do: 'resign' }); cmdUI = null; } else pickStrike(card.i);
+    if (card.i === 'resign') { send({ t: 'command', do: 'resign' }); cmdUI = null; }
+    else if (card.i === 'req') answerRequest(card.r);
+    else pickStrike(card.i);
     return true;
   }
   const p = cmdPoint();
@@ -5374,11 +5390,14 @@ function drawCommandHud() {
     const [, , , left, si] = cmd[4][0];
     hudText(left > 0 ? `${Math.ceil(left)} S` : 'NOW', px + pw - 12, by + 16, 14, '#ffd08a', 'right', 600);
     hudText(list[si] ? list[si].S.short.toUpperCase() : '', px + pw - 12, by + 33, 9, '#d0a860', 'right', 500);
+  } else if (cmd[2] && strikeReqs.length) {   // squads asking for a strike
+    hudText(`${strikeReqs.length}`, px + pw - 12, by + 16, 14, '#ffb050', 'right', 600);
+    hudText(strikeReqs.length > 1 ? 'REQUESTS' : 'REQUEST', px + pw - 12, by + 33, 9, '#ffb050', 'right', 500);
   }
   if (!cmdUI) return;
-  // the panel: rows, the resign button, the hint, stacked up from the badge
-  const rowH = 62, gap = 6, hintH = 30, resH = 26;
-  let y = by - gap - hintH - gap - resH - gap - list.length * (rowH + gap);
+  // the panel: rows, the squads' requests, the resign button, the hint, stacked up from the badge
+  const rowH = 62, gap = 6, hintH = 30, resH = 26, reqH = 28, reqs = strikeReqs.slice(0, 4);
+  let y = by - gap - hintH - gap - resH - gap - list.length * (rowH + gap) - (reqs.length ? 18 + reqs.length * (reqH + gap) : 0);
   hudText('COMMAND', px + 4, y - 12, 14, '#f0d078', 'left', 600);
   for (const it of list) {
     const why = strikeBlock(it), sel = cmdUI.sel === it.i;
@@ -5394,12 +5413,271 @@ function drawCommandHud() {
     else { const w = strikeWx(it); if (w.miss > 0 || w.scatter > 1) hudText('POOR VISIBILITY · LESS ACCURATE', px + pw - 12, y + rowH - 9, 9, '#e0c070', 'right', 500); }
     y += rowH + gap;
   }
+  if (reqs.length) {
+    // each request: the selected strike goes on the spot the squad asked for
+    hudText('REQUESTS · CLICK ONE TO SEND THE STRIKE PICKED ABOVE', px + 4, y + 7, 9, '#ffb050', 'left', 500);
+    y += 18;
+    for (const r of reqs) {
+      box(px, y, pw, reqH, false);
+      cmdCards.push({ i: 'req', r, x: px, y, w: pw, h: reqH });
+      hudText(`SQUAD ${r[3].toUpperCase()}`, px + 12, y + reqH / 2, 12, '#ffd08a', 'left', 600);
+      hudText(r[4], px + 120, y + reqH / 2, 11, '#d8cfa8', 'left', 400);
+      hudText(`${r[5]} S`, px + pw - 12, y + reqH / 2, 11, '#b9b195', 'right', 500);
+      y += reqH + gap;
+    }
+  }
   box(px, y, pw, resH, false);
   cmdCards.push({ i: 'resign', x: px, y, w: pw, h: resH });
   hudText('GIVE UP COMMAND', px + pw / 2, y + resH / 2, 11, '#d08a6a', 'center', 500);
   y += resH + gap;
   hudText('CLICK THE MAP OR MINIMAP TO ORDER', px + pw / 2, y + 8, 10, '#e8dfb8', 'center', 500);
   hudText('WHEEL OR DRAG TURNS IT · RIGHT CLICK CLOSES', px + pw / 2, y + 22, 9, '#a99f78', 'center', 400);
+}
+// =====================================================================
+// Squads (shared/squads.js, server/squads.js). Everyone on a side is in a squad, players and bots. The squad key
+// opens the squad panel: your squad, its orders if you lead it (pick one with its number key or a click, then click
+// the map or the minimap), and your side's other squads to join. With the panel closed a small roster sits at the
+// left. Your squad's order shows as a ring in the world and on the minimap, and as a marker at the screen's edge.
+// =====================================================================
+const SQUAD_COL = '#b8f27e';
+let squad = null;          // from the server (squads.view): [id, call sign, leader's id, members, order, request cooldown, open request]
+let squadsSide = [];       // your side's squads: [id, call sign, members, leader's name, players in it]
+let strikeReqs = [];       // in command: the squads' strike requests [id, x, y, squad, who asked, seconds left]
+let sqUI = null;           // the panel: { sel: the order being placed (index), or -1 }
+let sqCards = [];          // its clickable boxes: { k: 'order' | 'clear' | 'stepdown' | 'join' | 'new', i, id, x, y, w, h }
+const sqSeen = { order: 0, reqs: new Set() };
+const sqOn = () => !!(window.ZSQUADS && ZSQUADS.SQUADS.enabled);
+const isMate = t => !!(squad && t.sq && t.sq === squad[0]);
+const sqLead = () => !!(squad && you && squad[2] === you.id);
+const sqOrders = () => (sqOn() ? ZSQUADS.orderIds().map((id, i) => ({ id, i, O: ZSQUADS.ORDERS[id] })) : []);
+const fmtLeft = s => (s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : `${s} S`);
+function takeSquad(m) {
+  squad = m.sq || null;
+  if (m.sql) squadsSide = m.sql;
+  const reqs = m.rq || [], o = squad && squad[4];
+  // a new order from your leader, or a new request for you in command: a short call
+  if (o && o[5] !== sqSeen.order && !sqLead()) Sound.tone([520, 780], 0.05, 0.05);
+  sqSeen.order = o ? o[5] : 0;
+  if (reqs.some(r => !sqSeen.reqs.has(r[0]))) Sound.tone([880, 660, 880], 0.05, 0.05);
+  sqSeen.reqs = new Set(reqs.map(r => r[0]));
+  strikeReqs = reqs;
+}
+function pressSquad() {
+  if (!sqOn() || !squad || state !== 'play') return;
+  sqUI = sqUI ? null : { sel: -1 };
+  if (sqUI) buildUI = cmdUI = null;
+  Sound.tone([sqUI ? 660 : 520], 0.03, 0.035);
+}
+// why an order can't be given now ('' if it can)
+function orderBlock(it) {
+  if (phase) return 'BETWEEN BATTLES';
+  if (!it.O.request) return '';
+  if (!cmd || !cmd[1]) return 'NO COMMANDER';
+  if (cmd[2]) return 'YOU ARE IN COMMAND';
+  return squad[5] > 0 ? `AGAIN IN ${squad[5]} S` : '';
+}
+function pickOrder(i) {
+  const it = sqOrders()[i];
+  if (!sqUI || !it || !sqLead()) return;
+  const why = orderBlock(it);
+  if (why) { bigMessage(why.charAt(0) + why.slice(1).toLowerCase(), 1.2); Sound.tone([196], 0.06, 0.04); return; }
+  sqUI.sel = i;
+  Sound.tone([740], 0.03, 0.035);
+}
+// what the leader is placing: { it, x, y, r } (an order on a capture point covers the whole point)
+function sqAim() {
+  if (!sqUI || sqUI.sel < 0 || !sqLead()) return null;
+  const it = sqOrders()[sqUI.sel];
+  if (!it) return null;
+  const p = cmdPoint();
+  let x = clamp(p.wx, 0, WORLD), y = clamp(p.wy, 0, WORLD), r = it.O.radius;
+  if (!it.O.request) {
+    const i = CAP_POINTS.findIndex((q, j) => !pointClosed(j) && Math.hypot(q.x - x, q.y - y) < q.r);
+    if (i >= 0) { x = CAP_POINTS[i].x; y = CAP_POINTS[i].y; r = CAP_POINTS[i].r; }
+  }
+  return { it, x, y, r };
+}
+function placeOrder() {
+  const a = sqAim();
+  if (!a) return;
+  send({ t: 'squad', do: 'order', k: a.it.id, x: Math.round(a.x), y: Math.round(a.y) });
+  sqUI = null;
+}
+addEventListener('keydown', e => {   // capture: ahead of the AP/APCR keys and the Esc menu while the panel is up
+  if (!sqUI || state !== 'play' || e.target.tagName === 'INPUT' || escOpen()) return;
+  const k = e.key.toLowerCase();
+  if (k === 'escape') { e.preventDefault(); e.stopImmediatePropagation(); sqUI = null; return; }
+  if (/^[1-9]$/.test(k) && sqLead()) { e.stopImmediatePropagation(); if (!e.repeat) pickOrder(+k - 1); }
+}, true);
+// mouse: true if the squad panel took the event
+function sqMouseDown(e) {
+  if (!sqUI) return false;
+  if (e.button === 2) { if (sqUI.sel >= 0) sqUI.sel = -1; else sqUI = null; return true; }
+  if (e.button !== 0) return false;
+  const c = sqCards.find(b => mouse.x >= b.x && mouse.x <= b.x + b.w && mouse.y >= b.y && mouse.y <= b.y + b.h);
+  if (c) {
+    Sound.tone([620], 0.03, 0.03);
+    if (c.k === 'order') pickOrder(c.i);
+    else if (c.k === 'clear') send({ t: 'squad', do: 'order', k: 'clear' });
+    else if (c.k === 'stepdown') send({ t: 'squad', do: 'stepdown' });
+    else if (c.k === 'join') send({ t: 'squad', do: 'join', id: c.id });
+    else if (c.k === 'new') send({ t: 'squad', do: 'new' });
+    return true;
+  }
+  if (sqUI.sel >= 0) { placeOrder(); return true; }
+  return false;
+}
+function drawStar(c, x, y, r, col) {
+  c.beginPath();
+  for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r * 0.45 : r; c.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr); }
+  c.closePath(); c.fillStyle = col; c.fill();
+  c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 1; c.stroke();
+}
+// in the world: your squad's order, your squad's open strike request, the requests you have to answer in command,
+// and the order being placed
+function drawSquadWorld() {
+  if (!sqOn() || !squad || !you) return;
+  const sc = Math.max(0.4, cam.scale), list = sqOrders(), pulse = 0.5 + 0.5 * Math.sin(now * 4);
+  const ring = (x, y, r, col, dash, fill) => {
+    if (!inView(x, y, r)) return;
+    ctx.save();
+    ctx.beginPath(); ctx.arc(x, y, r, 0, TAU);
+    ctx.fillStyle = hexA(col, fill); ctx.fill();
+    ctx.strokeStyle = hexA(col, 0.85); ctx.lineWidth = 3 / sc; ctx.setLineDash(dash.map(d => d / sc)); ctx.stroke();
+    ctx.restore();
+  };
+  const o = squad[4];
+  if (o && list[o[0]]) ring(o[1], o[2], o[3], list[o[0]].O.color, [18, 12], 0.04 + 0.04 * pulse);
+  const S = ZSQUADS.ORDERS.strike;
+  if (squad[6]) ring(squad[6][0], squad[6][1], S.radius, S.color, [8, 8], 0.06);
+  if (cmd && cmd[2]) for (const r of strikeReqs) ring(r[1], r[2], S.radius, S.color, [8, 8], 0.06 + 0.06 * pulse);
+  const a = sqAim();
+  if (a) ring(a.x, a.y, a.r, a.it.O.color, [], 0.12);
+}
+// the same on the minimap (x, y: its top left, k: its scale)
+function drawSquadMinimap(x, y, k) {
+  if (!sqOn() || !squad || !you) return;
+  const list = sqOrders(), S = ZSQUADS.ORDERS.strike;
+  const ring = (wx, wy, r, col, w) => { ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath(); ctx.arc(x + wx * k, y + wy * k, Math.max(5, r * k), 0, TAU); ctx.stroke(); };
+  ctx.save(); ctx.globalAlpha = 1;
+  const o = squad[4];
+  if (o && list[o[0]]) ring(o[1], o[2], o[3], list[o[0]].O.color, 2);
+  if (squad[6]) ring(squad[6][0], squad[6][1], S.radius, S.color, 1.5);
+  if (cmd && cmd[2]) for (const r of strikeReqs) ring(r[1], r[2], S.radius, S.color, 2);
+  const a = sqAim();
+  if (a) ring(a.x, a.y, a.r, a.it.O.color, 1.5);
+  ctx.restore();
+}
+// a marker on the screen for a spot in the world: a diamond on it with a label, or at the screen's edge, pointing
+// at it, when it's off screen
+function edgeMarker(wx, wy, col, label) {
+  let sx = W / 2 + (wx - cam.x) * cam.scale, sy = H / 2 + (wy - cam.y) * cam.scale;
+  const off = sx < 40 || sx > W - 40 || sy < 40 || sy > H - 40;
+  ctx.save();
+  if (off) {
+    const ang = Math.atan2(wy - cam.y, wx - cam.x), ux = Math.cos(ang), uy = Math.sin(ang);
+    const tx = clamp(sx, 14, W - 14), ty = clamp(sy, 14, H - 14), AL = 12, AW = 7;
+    ctx.fillStyle = col; ctx.beginPath();
+    ctx.moveTo(tx, ty); ctx.lineTo(tx - ux * AL - uy * AW, ty - uy * AL + ux * AW); ctx.lineTo(tx - ux * AL + uy * AW, ty - uy * AL - ux * AW);
+    ctx.closePath(); ctx.fill();
+    sx = tx - ux * 28; sy = ty - uy * 28;
+  }
+  const s = 8;
+  ctx.fillStyle = col; ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(sx, sy - s); ctx.lineTo(sx + s, sy); ctx.lineTo(sx, sy + s); ctx.lineTo(sx - s, sy); ctx.closePath(); ctx.fill(); ctx.stroke();
+  hudText(label, sx, sy - s - 9, 11, col, 'center', 600);
+  ctx.restore();
+}
+// one squad member: leader's star, insignia, name, and their vehicle (or KO)
+function sqMemberRow(m, x, y, w) {
+  const [id, name, rank, nat, ci, alive, bot] = m, me = you && id === you.id, c = ci >= 0 ? clsByIdx(ci) : null;
+  if (squad[2] === id) drawStar(ctx, x + 5, y, 5.5, '#f0d078');
+  drawInsignia(ctx, nat, rank, x + 19, y, 13);
+  hudText(name, x + 31, y, 12, !alive ? '#7d7766' : me ? '#ffffff' : SQUAD_COL, 'left', me ? 600 : 500);
+  ctx.font = `${me ? 600 : 500} 12px Oswald, Impact, sans-serif`;
+  if (bot) hudText('AI', x + 35 + ctx.measureText(name).width, y + 1, 8, '#8d8668', 'left', 500);
+  hudText(!alive ? 'KNOCKED OUT' : c ? c.name : '', x + w, y, 10, !alive ? '#d08a6a' : '#a99f78', 'right', 400);
+}
+function drawSquadHud() {
+  sqCards = [];
+  if (!sqOn() || !squad || !you || state !== 'play') { sqUI = null; return; }
+  if (!sqLead() && sqUI) sqUI.sel = -1;
+  const list = sqOrders(), o = squad[4], members = squad[3], lead = sqLead(), key = keyLabel(SET.keys.squad || 'g').toUpperCase();
+  // markers: your squad's order, its open request, and in command the requests to answer
+  if (o && list[o[0]]) edgeMarker(o[1], o[2], list[o[0]].O.color, `${list[o[0]].O.short} · ${fmtLeft(o[4])}`);
+  if (cmd && cmd[2]) for (const r of strikeReqs) edgeMarker(r[1], r[2], ZSQUADS.ORDERS.strike.color, `STRIKE? · ${r[3].toUpperCase()}`);
+  else if (squad[6]) edgeMarker(squad[6][0], squad[6][1], ZSQUADS.ORDERS.strike.color, `STRIKE REQUESTED · ${squad[6][2]} S`);
+  const box = (x, y, w, h, on, dim) => {
+    ctx.fillStyle = on ? 'rgba(40,36,22,0.88)' : 'rgba(16,16,12,0.78)'; rrect(ctx, x, y, w, h, 6); ctx.fill();
+    ctx.strokeStyle = on ? 'rgba(240,208,120,0.7)' : dim ? 'rgba(230,224,192,0.08)' : 'rgba(230,224,192,0.2)'; ctx.lineWidth = 1; rrect(ctx, x, y, w, h, 6); ctx.stroke();
+  };
+  const px = 16;
+  if (!sqUI) {
+    // the roster (the build panel has the left edge while it's open)
+    if (buildUI) return;
+    const rw = 236, y0 = 112, rh = 28 + members.length * 18 + (o ? 16 : 0);
+    box(px, y0, rw, rh, false);
+    hudText(`SQUAD ${squad[1].toUpperCase()}`, px + 10, y0 + 13, 12, SQUAD_COL, 'left', 600);
+    hudText(`[${key}] SQUAD`, px + rw - 10, y0 + 13, 9, '#8d8668', 'right', 500);
+    members.forEach((m, j) => sqMemberRow(m, px + 10, y0 + 32 + j * 18, rw - 20));
+    if (o && list[o[0]]) hudText(`ORDER: ${list[o[0]].O.short} · ${fmtLeft(o[4])}`, px + 10, y0 + 32 + members.length * 18, 10, list[o[0]].O.color, 'left', 600);
+    return;
+  }
+  // the panel
+  const pw = 284, others = squadsSide.filter(q => q[0] !== squad[0]), size = ZSQUADS.SQUADS.size;
+  const otherPlayers = members.filter(m => !m[6] && m[0] !== you.id).length;
+  const ordH = 40, btnH = 24, gap = 4;
+  const ph = 34 + members.length * 20 + 8
+    + (lead ? 22 + list.length * (ordH + gap) + (o ? btnH + gap : 0) + (otherPlayers ? btnH + gap : 0) : 22)
+    + 22 + others.length * (btnH + gap) + btnH + gap + 34;
+  const py = Math.round(clamp(H * 0.42 - ph / 2, 100, Math.max(100, H - ph - 20)));
+  ctx.fillStyle = 'rgba(14,14,10,0.86)'; rrect(ctx, px, py, pw, ph, 8); ctx.fill();
+  ctx.strokeStyle = 'rgba(230,224,192,0.22)'; ctx.lineWidth = 1; rrect(ctx, px, py, pw, ph, 8); ctx.stroke();
+  let y = py + 18;
+  hudText(`SQUAD ${squad[1].toUpperCase()}`, px + 14, y, 15, SQUAD_COL, 'left', 600);
+  hudText(lead ? 'YOU LEAD' : '', px + pw - 14, y, 10, '#f0d078', 'right', 600);
+  y += 22;
+  members.forEach(m => { sqMemberRow(m, px + 14, y, pw - 28); y += 20; });
+  y += 8;
+  const button = (k, label, col, extra = {}) => {
+    box(px + 10, y, pw - 20, btnH, false);
+    sqCards.push(Object.assign({ k, x: px + 10, y, w: pw - 20, h: btnH }, extra));
+    hudText(label, px + pw / 2, y + btnH / 2, 11, col, 'center', 500);
+    y += btnH + gap;
+  };
+  if (lead) {
+    hudText('ORDERS', px + 14, y + 8, 11, '#f0d078', 'left', 600); y += 22;
+    for (const it of list) {
+      const why = orderBlock(it), sel = sqUI.sel === it.i;
+      box(px + 10, y, pw - 20, ordH, sel, !!why);
+      sqCards.push({ k: 'order', i: it.i, x: px + 10, y, w: pw - 20, h: ordH });
+      hudText(`${it.i + 1}`, px + 22, y + 13, 12, '#b9b195', 'center', 600);
+      ctx.fillStyle = it.O.color; ctx.beginPath(); ctx.moveTo(px + 40, y + 7); ctx.lineTo(px + 46, y + 13); ctx.lineTo(px + 40, y + 19); ctx.lineTo(px + 34, y + 13); ctx.closePath(); ctx.fill();
+      hudText(it.O.name.toUpperCase(), px + 54, y + 13, 13, why ? '#9a9480' : '#f0e8c8', 'left', 600);
+      hudText(it.O.desc, px + 54, y + 29, 10, '#a99f78', 'left', 400);
+      if (why) hudText(why, px + pw - 18, y + 13, 9, '#ff9a7a', 'right', 500);
+      y += ordH + gap;
+    }
+    if (o) button('clear', 'CLEAR ORDER', '#d0b070');
+    if (otherPlayers) button('stepdown', 'HAND THE LEAD TO ANOTHER PLAYER', '#d08a6a');
+  } else {
+    const L = members.find(m => m[0] === squad[2]);
+    hudText(L ? `LED BY ${L[1].toUpperCase()}` : '', px + 14, y + 8, 11, '#b9b195', 'left', 500); y += 22;
+  }
+  hudText('SQUADS', px + 14, y + 8, 11, '#f0d078', 'left', 600); y += 22;
+  for (const q of others) {
+    const full = q[2] >= size && q[4] >= size;   // full of players: no room (a bot would make way)
+    box(px + 10, y, pw - 20, btnH, false, full);
+    if (!full) sqCards.push({ k: 'join', id: q[0], x: px + 10, y, w: pw - 20, h: btnH });
+    hudText(q[1].toUpperCase(), px + 20, y + btnH / 2, 12, full ? '#7d7766' : '#e8dfb8', 'left', 600);
+    hudText(`${q[2]}/${size} · ${q[3]}`, px + 120, y + btnH / 2, 10, '#a99f78', 'left', 400);
+    hudText(full ? 'FULL' : 'JOIN', px + pw - 20, y + btnH / 2, 10, full ? '#7d7766' : SQUAD_COL, 'right', 600);
+    y += btnH + gap;
+  }
+  button('new', 'FORM A NEW SQUAD', '#e8dfb8');
+  const placing = sqUI.sel >= 0;
+  hudText(placing ? 'CLICK THE MAP OR MINIMAP TO PLACE IT' : lead ? 'PICK AN ORDER, THEN CLICK WHERE' : 'ONLY THE LEADER GIVES ORDERS', px + pw / 2, y + 8, 10, '#e8dfb8', 'center', 500);
+  hudText(placing ? 'RIGHT CLICK CANCELS' : `RIGHT CLICK OR [${key}] CLOSES`, px + pw / 2, y + 22, 9, '#a99f78', 'center', 400);
 }
 // one nation's ground-attack aircraft from above (command.js AIRCRAFT), nose along +x, centred on (0, 0);
 // shadow: only its outline, as a flat dark patch
@@ -5878,6 +6156,7 @@ function drawHUD() {
   drawFlybys();
   drawSupportHud();
   drawCommandHud();
+  drawSquadHud();
   rsvDrops = rsvDrops.filter(d => now - d.t < 1.2);
   // ---- battle status: one group per goal with its attack lines converging on it, and both sides' reserves ----
   const myTeam = you ? you.team : null;
@@ -6312,8 +6591,10 @@ function drawMinimap() {
   if (you) {
     for (const t of vTanks) {
       if (t.id === you.id || t.team !== you.team) continue;
-      ctx.fillStyle = TEAMS[t.team].mini;
-      ctx.beginPath(); ctx.arc(x + t.x * k, y + t.y * k, 2.5, 0, TAU); ctx.fill();
+      const mate = isMate(t);   // your squad: brighter and bigger, its leader ringed
+      ctx.fillStyle = mate ? SQUAD_COL : TEAMS[t.team].mini;
+      ctx.beginPath(); ctx.arc(x + t.x * k, y + t.y * k, mate ? 3.5 : 2.5, 0, TAU); ctx.fill();
+      if (mate && squad[2] === t.id) { ctx.strokeStyle = SQUAD_COL; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(x + t.x * k, y + t.y * k, 6, 0, TAU); ctx.stroke(); }
     }
     const me = myTank();
     if (me) {
@@ -6330,6 +6611,7 @@ function drawMinimap() {
     ctx.beginPath(); ctx.arc(x + mk.x * k, y + mk.y * k, 3.5 + pulse * 1.5, 0, TAU); ctx.fill();
   }
   drawCommandMinimap(x, y, k);
+  drawSquadMinimap(x, y, k);
   ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1;
   ctx.strokeRect(x + view.x0 * k, y + view.y0 * k, (view.x1 - view.x0) * k, (view.y1 - view.y0) * k);
   ctx.restore();
@@ -7501,7 +7783,7 @@ function saveSel() {
 }
 // ---- chat ----
 const CHAT_LINES = 8;          // messages kept on screen
-let chatOpen = false, chatTeam = true;   // team chat by default; Tab switches
+let chatOpen = false, chatMode = 'team';   // team chat by default; Tab goes team, squad, all
 const chatMsgs = [];
 function openChat() {
   chatOpen = true;
@@ -7518,15 +7800,18 @@ function closeChat() {
   ui.chatinput.blur();
 }
 function updateChatMode() {
-  ui.chatmode.textContent = chatTeam ? 'TEAM' : 'ALL';
-  ui.chatmode.className = 'chatmode ' + (chatTeam ? 'team' : 'all');
+  if (chatMode === 'squad' && !squad) chatMode = 'all';
+  ui.chatmode.textContent = chatMode.toUpperCase();
+  ui.chatmode.className = 'chatmode ' + chatMode;
 }
 function addChat(e) {
   const team = TEAM_IDS[e.t], el = document.createElement('div');
   el.className = 'chatline';
   // team-only messages are written in the team's colour; all-chat text stays plain
   const col = TEAMS[team] ? TEAMS[team].mini : '#ddd';
-  el.innerHTML = `<b style="color:${col}">${escapeHtml(e.n)}</b>: <span${e.tm ? ` style="color:${col}"` : ''}>${escapeHtml(e.x)}</span>`;
+  // squad messages: tagged, and in the squad's colour
+  el.innerHTML = e.sq ? `<span class="sqtag">[SQUAD]</span> <b style="color:${SQUAD_COL}">${escapeHtml(e.n)}</b>: <span style="color:${SQUAD_COL}">${escapeHtml(e.x)}</span>`
+    : `<b style="color:${col}">${escapeHtml(e.n)}</b>: <span${e.tm ? ` style="color:${col}"` : ''}>${escapeHtml(e.x)}</span>`;
   ui.chatlog.appendChild(el);
   chatMsgs.push({ el, t: now });
   while (chatMsgs.length > 40) chatMsgs.shift().el.remove();
@@ -7539,10 +7824,10 @@ function updateChat() {
 }
 ui.chatinput.addEventListener('keydown', e => {
   e.stopPropagation();                                     // typing never reaches the game's key handlers
-  if (e.key === 'Tab') { e.preventDefault(); chatTeam = !chatTeam; updateChatMode(); }
+  if (e.key === 'Tab') { e.preventDefault(); chatMode = chatMode === 'team' ? (squad ? 'squad' : 'all') : chatMode === 'squad' ? 'all' : 'team'; updateChatMode(); }
   else if (e.key === 'Enter') {
     const x = ui.chatinput.value.trim();
-    if (x) send({ t: 'chat', x, tm: chatTeam ? 1 : 0 });
+    if (x) send({ t: 'chat', x, tm: chatMode !== 'all' ? 1 : 0, sq: chatMode === 'squad' ? 1 : 0 });
     closeChat();
   } else if (e.key === 'Escape') closeChat();
 });
