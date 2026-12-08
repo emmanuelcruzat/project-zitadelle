@@ -5,6 +5,10 @@
    keep it, alive or knocked out, until they resign, switch sides or leave. Through the battle the side stockpiles
    supplies on its own; the commander spends them on strikes (STRIKES), aimed at any spot on the map.
 
+   A side with no human players on it is commanded by one of its bots (any player who joins it can take over
+   with the command key). It thinks every so often (BOT_COMMAND) and orders what its STRIKES' `ai` hints suit
+   best, aimed at what its side knows of the enemy.
+
    COMMAND
      enabled    false: no commanders, no stockpile, nothing on screen
      start      supplies each side has when a battle starts
@@ -76,6 +80,16 @@
      fuze            (optional) seconds a bomb lies on the ground after it lands before it goes off (none: on impact)
      weather         which WEATHER_EFFECTS table the time of day and the weather are looked up in ('air' or
                      'artillery')
+     ai              how a bot commander uses it (none: never):
+                       use 'vehicles': on the known enemy vehicles that make the most of the area (each counts
+                         1, plus `prefer` for its class: { class key (shared.js CATS): extra }), only when they're
+                         worth at least `min`. Of those, it goes for
+                         the one worth most over its min, plus `pri`; one it can't afford yet, it saves up for
+                       use 'scout': on an objective, when its side knows of fewer than `known` enemies near them
+                       use 'light': on an objective with fighting round it (vehicles of both sides near), in the
+                         dark, where no flare is burning already
+                       (scout and light only when nothing's worth a 'vehicles' strike)
+                       spare (optional): only while it would leave at least this much in the stockpile
      strafe          (optional) the aircraft shoot on their way in: for the last `time` seconds before they reach the
                      area, each fires a burst every `every` seconds at the nearest enemy vehicle ahead of it (`near`
                      to `far` ahead, within `width` either side of its track), or into the ground ahead with none
@@ -118,24 +132,31 @@ const STRIKES = {
              cost: 50, cooldown: 60, delay: 8, length: 1300, width: 520, planes: 4, bombsPer: 2, salvoGap: 0.08, dropVar: 0.25,
              jitter: 40, splash: 95, dmg: 90, fall: 2.5, speed: 950, mm: 250, flyby: { before: 3, near: 1800, dur: 0.9 },
              strafe: { time: 5, near: 200, far: 850, width: 180, every: 0.6, rounds: 6, len: 140, spread: 12, dmg: 4 },
-             fuze: 0, mark: 30, weather: 'air' },   // fuze off for now (was 0.8)
+             fuze: 0, mark: 30, ai: { use: 'vehicles', min: 2.5, prefer: { ht: 0.5, htd: 0.5, ag: 0.5 }, pri: 1 }, weather: 'air' },   // fuze off for now (was 0.8)
   precision: { name: 'Precision strike', short: 'Precision', desc: 'One fast aircraft goes for the enemy vehicle nearest the aim point. Can wreck a heavy outright',
              cost: 35, cooldown: 45, delay: 5, length: 500, width: 240, planes: 1, bombsPer: 2, salvoGap: 0.05, dropVar: 0.15, aim: 'centre',
              jitter: 15, splash: 80, dmg: 130, fall: 1.8, speed: 1500, mm: 500, flyby: { before: 2, near: 1800, dur: 0.6 },
              strafe: { time: 3, near: 200, far: 950, width: 150, every: 0.35, rounds: 8, len: 170, spread: 10, dmg: 4 },
-             fuze: 0, mark: 30, weather: 'air' },   // fuze off for now (was 0.5)
+             fuze: 0, mark: 30, ai: { use: 'vehicles', min: 1.5, prefer: { ht: 1, htd: 1, ag: 1 }, pri: 0 }, weather: 'air' },   // fuze off for now (was 0.5)
   barrage:   { kind: 'barrage', name: 'Artillery barrage', short: 'Barrage', desc: '122 mm howitzers shell the area for 30 s. Anything in it can be hit, at random',
              cost: 40, cooldown: 75, delay: 6, length: 950, width: 950, shells: 60, duration: 30, salvo: 12, ragged: 1.8, tof: 6, cluster: 1.8,
-             splash: 95, dmg: 75, fall: 4.5, incoming: 1400, flight: 0.6, mm: 122, mark: 30, not: ['su'], weather: 'artillery' },
+             splash: 95, dmg: 75, fall: 4.5, incoming: 1400, flight: 0.6, mm: 122, mark: 30, not: ['su'], ai: { use: 'vehicles', min: 2.5, prefer: { ht: 0.3, htd: 0.3, ag: 0.3 }, pri: 0.8 }, weather: 'artillery' },
   katyusha:  { kind: 'barrage', only: ['su'], name: 'Katyusha rocket strike', short: 'Katyusha', desc: 'BM-13 launchers keep up a steady stream of rockets into the area for 30 s. Anything in it can be hit',
-             cost: 40, cooldown: 75, delay: 6, length: 1100, width: 1100, shells: 48, duration: 30, salvo: 1, ragged: 0.4, tof: 6, cluster: 1.1,
-             splash: 90, dmg: 65, fall: 4.5, incoming: 1800, flight: 1, mm: 132, mark: 30, round: 'rocket', weather: 'artillery' },
+             cost: 40, cooldown: 75, delay: 6, length: 1100, width: 1100, shells: 72, duration: 30, salvo: 1, ragged: 0.3, tof: 6, cluster: 1.1,
+             splash: 90, dmg: 65, fall: 4.5, incoming: 1800, flight: 1, mm: 132, mark: 30, round: 'rocket', ai: { use: 'vehicles', min: 2.5, prefer: { ht: 0.3, htd: 0.3, ag: 0.3 }, pri: 0.8 }, weather: 'artillery' },
   recon:     { kind: 'recon', name: 'Reconnaissance flight', short: 'Recon', desc: 'One aircraft photographs the area. Every enemy vehicle it passes over is marked for your side for 25 s',
-             cost: 15, cooldown: 40, delay: 6, length: 1800, width: 700, planes: 1, speed: 1100, reveal: 25, weather: 'air' },
+             cost: 15, cooldown: 40, delay: 6, length: 1800, width: 700, planes: 1, speed: 1100, reveal: 25, ai: { use: 'scout', known: 3, spare: 45 }, weather: 'air' },
   flares:    { kind: 'flare', name: 'Illumination', short: 'Flares', desc: 'Star shells light the area for about 40 s. Anything in it can be seen as by day',
              cost: 15, cooldown: 45, delay: 5, length: 1200, width: 1200, flares: 4, duration: 15, burn: 25, light: 600, tof: 5, cluster: 1.5, mm: 105,
-             needs: 'dark', weather: 'artillery' },
+             needs: 'dark', ai: { use: 'light', spare: 30 }, weather: 'artillery' },
 };
+
+/* BOT_COMMAND: how a bot commander goes about it. Times in seconds.
+     think      how often it looks for something worth a strike [min, max]
+     gap        and how long after ordering one before it orders another [min, max]
+     scatter    how far off its aim can be (world units): it's working from reports
+     near       how far from an objective counts as at it (world units, past its radius) */
+const BOT_COMMAND = { think: [2, 4], gap: [12, 25], scatter: 120, near: 500 };
 
 /* WEATHER_EFFECTS: how the battle's time of day and weather (shared/conditions.js TIMES and WEATHER ids) affect a
    strike, by its `weather` table. An id left out has no effect. When both the time and the weather have one,
@@ -224,7 +245,7 @@ const strikeIds = () => Object.keys(STRIKES);
 // does a commander of nation na get strike S (its only / not lists)?
 const strikeFor = (S, na) => !!S && (!S.only || S.only.includes(na)) && !(S.not && S.not.includes(na));
 
-const api = { COMMAND, STRIKES, WEATHER_EFFECTS, AIRCRAFT, AIR_SCALE, AIR_NEAR, FLIGHT_SHOW, FORMATION, formSlot, strikeIds, strikeFor, strikeWeather };
+const api = { COMMAND, BOT_COMMAND, STRIKES, WEATHER_EFFECTS, AIRCRAFT, AIR_SCALE, AIR_NEAR, FLIGHT_SHOW, FORMATION, formSlot, strikeIds, strikeFor, strikeWeather };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.ZCOMMAND = api;
 })(typeof self !== 'undefined' ? self : this);

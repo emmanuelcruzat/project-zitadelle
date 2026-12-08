@@ -1070,7 +1070,11 @@ const Sound = (() => {
     // a Katyusha rocket leaving its rail: the 'Stalin organ' howl. Detuned voices like organ pipes shriek up as the
     // motor lights, then wail slowly down, warbling as the motor chugs, over a rushing roar. One every moment or
     // so (they fire one after another) and the howls run together into one long, rising and falling wail.
-    launch(o) {
+    launch(o0) {
+      // muffled: it all goes through a low-pass (cutoff Hz), the launchers being well back behind the lines
+      const MUFFLE = 900, mf = ac.createBiquadFilter(); mf.type = 'lowpass'; mf.frequency.value = MUFFLE; mf.Q.value = 0.5;
+      mf.connect(o0.out);
+      const o = { out: mf, t: o0.t };
       const t = o.t, dur = 1.9;
       for (const [f, v] of [[340, 0.1], [353, 0.09], [512, 0.065], [684, 0.04]]) {
         const s = ac.createOscillator(); s.type = 'sawtooth';
@@ -1539,7 +1543,7 @@ function onMessage(m) {
   tickets = m.tk || null;
   cmd = m.cm || null;
   const was = flaresV;
-  flaresV = (m.fl || []).map(([x, y, r, left, burn]) => ({ x, y, r, end: now + left, burn }));
+  flaresV = (m.fl || []).map(([x, y, r, left, burn, ti]) => ({ x, y, r, end: now + left, burn, team: TEAM_IDS[ti] }));
   // one that's just burst (new since the last snapshot, near the start of its burn): heard popping and fizzing
   for (const f of flaresV) if (f.end - now > f.burn - 1 && !was.some(q => Math.abs(q.x - f.x) < 1 && Math.abs(q.y - f.y) < 1)) soundAt('flare', f.x, f.y, 0.9);
   suddenDeath = !!m.sd;
@@ -1559,7 +1563,8 @@ const particles = [], texts = [], wrecks = [], feed = [];
 const cam = { x: CENTER, y: CENTER, scale: 1, shake: 0 };
 let msg = { text: '', t: 0, dur: 0 };
 // team: optional side whose emblem is drawn in front of the text
-function bigMessage(text, dur = 2.5, team = null) { msg = { text, t: now, dur, team }; }
+// style (optional): { color, flash: true (blinks on and off, for a warning) }
+function bigMessage(text, dur = 2.5, team = null, style = null) { msg = { text, t: now, dur, team, style }; }
 // ---- damage direction: a red arc around your tank on the side a hit came from ----
 const DMG_DIR_LEN = 1.6;
 let dmgDirs = [];
@@ -2085,15 +2090,20 @@ function headBeams() {
   return out.length ? out : null;
 }
 // the flares themselves, over the spot they light and sinking slowly as they burn (drawn as an offset up the
-// screen, like the aircraft), with a thin trail of smoke above
+// screen, like the aircraft), with a trail above in their side's tracer colour (red for the Allies, white-yellow
+// for the Axis, as for shells: drawBullet)
 function drawFlares() {
   for (const f of flaresV) {
     const a = flareBright(f);
     if (a <= 0 || !inView(f.x, f.y, f.r)) continue;
     const q = clamp((f.end - now) / f.burn, 0, 1), x = f.x + Math.sin(now * 0.4 + f.y) * 8, y = f.y - (60 + 220 * q);
     ctx.save();
-    ctx.strokeStyle = `rgba(210,210,205,${0.25 * a})`; ctx.lineWidth = 3;   // the smoke trail it leaves as it sinks
-    ctx.beginPath(); ctx.moveTo(x, y - 3); ctx.quadraticCurveTo(x - 10, y - 60, x + 4, y - 60 - 160 * (1 - q)); ctx.stroke();
+    const su = f.team === 'allies', ty = y - 60 - 160 * (1 - q);   // the trail it leaves as it sinks
+    const g = ctx.createLinearGradient(x, y, x, ty);
+    g.addColorStop(0, su ? `rgba(240,60,30,${0.7 * a})` : `rgba(255,165,45,${0.7 * a})`);
+    g.addColorStop(1, su ? 'rgba(240,50,25,0)' : 'rgba(255,160,40,0)');
+    ctx.strokeStyle = g; ctx.lineWidth = 3.5; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x, y - 3); ctx.quadraticCurveTo(x - 10, y - 60, x + 4, ty); ctx.stroke();
     ctx.globalCompositeOperation = 'lighter';   // the burning flare: a hard white point and its glare
     const rr = 26 * a; ctx.globalAlpha = a;
     ctx.drawImage(glowSprite('flare'), x - rr, y - rr, rr * 2, rr * 2);
@@ -4280,6 +4290,9 @@ function lobAt(L, p) {   // ground position, and height (drawn as an offset up t
 // deep, heavy boom, heard by everyone, a little apart, panned toward where the guns are (so you can tell whose
 // side they're on). ARTY_HEARD: how far off they sound (0 on top of you .. 1 the edge of hearing) and how loud
 const ARTY_HEARD = { dn: 0.5, vol: 1.1 };
+// the same for a Katyusha's launches: further off than the guns sound (a long howl carries, so it's set further
+// back to sound as distant as a gun's short boom: quieter, darker, more echo, arriving later)
+const ROCKETS_HEARD = { dn: 0.72, vol: 1.1 };
 function distantGuns(e) {
   if (!hearBattle()) return;
   const dx = e.gx != null ? e.gx - cam.x : rand(-1, 1), pan = clamp(dx / 2500, -0.75, 0.75);
@@ -4287,7 +4300,7 @@ function distantGuns(e) {
   if (e.r) {   // rockets: the launchers' howl, a rocket every moment or so, rippling off
     for (let i = 0; i < (e.n || 1); i++) {
       at += rand(60, 160);
-      setTimeout(() => Sound.play('launch', ARTY_HEARD.vol, ARTY_HEARD.dn, 1, false, { pan: pan + rand(-0.08, 0.08) }), at);
+      setTimeout(() => Sound.play('launch', ROCKETS_HEARD.vol, ROCKETS_HEARD.dn, 1, false, { pan: pan + rand(-0.08, 0.08) }), at);
     }
     return;
   }
@@ -5421,7 +5434,7 @@ const strikeBlock = (it, x, y) => {
 function pressCommand() {
   if (!cmdOk()) return;
   if (cmd[2]) { cmdUI = cmdUI ? null : { sel: (myStrikes()[0] || { i: 0 }).i, drag: null }; if (cmdUI) buildUI = null; Sound.tone([cmdUI ? 660 : 520], 0.03, 0.035); return; }
-  if (cmd[1]) { bigMessage(`${cmd[1]} is in command`, 1.5); return; }
+  if (cmd[1] && !cmd[7]) { bigMessage(`${cmd[1]} is in command`, 1.5); return; }   // (a bot's command you can take over)
   send({ t: 'command', do: 'claim' });
 }
 function pickStrike(i) {   // i: the strike's index in strikeIds
@@ -5496,12 +5509,17 @@ function pillPath(S, x, y, h, k = 1, ox = 0, oy = 0) {
 // does strike S fly in (aircraft, with a heading the commander can set), or is it the artillery's (no direction)?
 const strikeFlies = S => S.kind !== 'barrage' && S.kind !== 'flare';
 // the area, and for aircraft its centre line and an arrowhead past its far end the way they are going
-function drawStick(S, x, y, h, fill, line) {
+// (an outline, not filled in). left: how much of an artillery strike is still to come, 1..0: its circle empties
+// clockwise from twelve o'clock as it runs out
+function drawStick(S, x, y, h, line, left = 1) {
   const L = S.length / 2 + 70, sc = Math.max(0.4, cam.scale);
   ctx.save();
-  pillPath(S, x, y, h); ctx.fillStyle = fill; ctx.fill();
-  ctx.strokeStyle = line; ctx.lineWidth = 3 / sc; ctx.stroke();
-  if (!strikeFlies(S)) { ctx.restore(); return; }
+  ctx.strokeStyle = line; ctx.lineWidth = 3 / sc;
+  if (!strikeFlies(S)) {
+    if (left > 0) { ctx.beginPath(); ctx.arc(x, y, S.width / 2, -Math.PI / 2 + (1 - left) * TAU, Math.PI * 1.5); ctx.stroke(); }
+    ctx.restore(); return;
+  }
+  pillPath(S, x, y, h); ctx.stroke();
   ctx.lineWidth = 2 / sc; ctx.setLineDash([14, 10]);
   ctx.beginPath(); ctx.moveTo(x - Math.cos(h) * L, y - Math.sin(h) * L); ctx.lineTo(x + Math.cos(h) * L, y + Math.sin(h) * L); ctx.stroke();
   ctx.setLineDash([]);
@@ -5517,11 +5535,10 @@ function drawStick(S, x, y, h, fill, line) {
 function drawCommandWorld() {
   if (!cmd || !window.ZCOMMAND || phase) return;
   const list = strikeList();
-  for (const [x, y, h, left, si] of cmd[4]) {
+  for (const [x, y, h, left, si, rest] of cmd[4]) {
     const it = list[si];
     if (!it || !inView(x, y, it.S.length)) continue;
-    const pulse = 0.5 + 0.5 * Math.sin(now * 6);
-    drawStick(it.S, x, y, h, `rgba(240,160,60,${0.1 + 0.08 * pulse})`, 'rgba(255,190,90,0.85)');
+    drawStick(it.S, x, y, h, 'rgba(255,190,90,0.85)', rest ?? 1);
     ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
     ctx.font = '600 16px Oswald, Impact, sans-serif'; ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.75)';
     const txt = left > 0 ? `${it.S.short.toUpperCase()} · ${Math.ceil(left)}` : it.S.short.toUpperCase();
@@ -5530,17 +5547,18 @@ function drawCommandWorld() {
     ctx.restore();
   }
   const a = cmdAim();
-  if (a) drawStick(a.it.S, a.x, a.y, a.h, a.ok ? 'rgba(230,70,50,0.16)' : 'rgba(120,120,120,0.16)', a.ok ? 'rgba(255,110,80,0.9)' : 'rgba(180,180,180,0.8)');
+  if (a) drawStick(a.it.S, a.x, a.y, a.h, a.ok ? 'rgba(255,110,80,0.9)' : 'rgba(180,180,180,0.8)');
 }
 // the same on the minimap (x, y: its top left, k: its scale)
 function drawCommandMinimap(x, y, k) {
   if (!cmd || !window.ZCOMMAND || phase) return;
-  const list = strikeList(), a = cmdAim(), mark = (wx, wy, h, S, col) => {
+  const list = strikeList(), a = cmdAim(), mark = (wx, wy, h, S, col, left = 1) => {
     ctx.strokeStyle = col; ctx.lineWidth = 2;
-    pillPath(S, wx, wy, h, k, x, y); ctx.stroke();
+    if (strikeFlies(S)) { pillPath(S, wx, wy, h, k, x, y); ctx.stroke(); }
+    else if (left > 0) { ctx.beginPath(); ctx.arc(x + wx * k, y + wy * k, S.width / 2 * k, -Math.PI / 2 + (1 - left) * TAU, Math.PI * 1.5); ctx.stroke(); }
   };
   ctx.save(); ctx.globalAlpha = 1;
-  for (const [wx, wy, h, , si] of cmd[4]) if (list[si]) mark(wx, wy, h, list[si].S, 'rgba(255,190,90,0.95)');
+  for (const [wx, wy, h, , si, rest] of cmd[4]) if (list[si]) mark(wx, wy, h, list[si].S, 'rgba(255,190,90,0.95)', rest ?? 1);
   if (a) mark(a.x, a.y, a.h, a.it.S, a.ok ? 'rgba(255,110,80,0.95)' : 'rgba(180,180,180,0.9)');
   ctx.restore();
 }
@@ -5567,7 +5585,7 @@ function drawCommandHud() {
     const full = cmd[0] >= (cmd[5] || C.cap);
     hudText(full ? 'FULL' : `+${Math.round(cmd[6] * 60)}/MIN`, px + 38 + ctx.measureText(stockTxt).width + 8, by + 17, 11, full ? '#b9b195' : '#9fd27a', 'left', 600);
   }
-  const sub = cmd[2] ? (cmdUI ? 'IN COMMAND' : `IN COMMAND · [${key}] ORDERS`) : cmd[1] ? `COMMANDER: ${cmd[1].toUpperCase()}` : `NO COMMANDER · [${key}] TAKE COMMAND`;
+  const sub = cmd[2] ? (cmdUI ? 'IN COMMAND' : `IN COMMAND · [${key}] ORDERS`) : cmd[1] ? `COMMANDER: ${cmd[1].toUpperCase()}${cmd[7] ? ` · [${key}] TAKE OVER` : ''}` : `NO COMMANDER · [${key}] TAKE COMMAND`;
   hudText(sub, px + 38, by + 33, 10, cmd[2] ? '#f0d078' : '#b9b195', 'left', 500);
   const list = strikeList();
   if (cmd[4].length) {   // a strike on its way: its countdown on the badge
@@ -5755,7 +5773,7 @@ function drawPlanes() {
     if (el > P.d) { planesV.delete(id); continue; }
     const AC = ZCOMMAND.AIRCRAFT, A = AC[P.na] || AC[leadNation(P.t)] || Object.values(AC)[0];
     const lead = planeAt(P, 0, el, 0);
-    if (!P.warned && lead.a > 0.3 && you && P.t !== you.team && Math.hypot(lead.x - cam.x, lead.y - cam.y) < 1800) { P.warned = true; bigMessage('Enemy aircraft overhead!', 2); }
+    if (!P.warned && lead.a > 0.3 && you && P.t !== you.team && Math.hypot(lead.x - cam.x, lead.y - cam.y) < 1800) { P.warned = true; bigMessage('ENEMY AIRCRAFT OVERHEAD', 2.5, null, { color: '#ff4a3a' }); }
     // the warning flyby, for anyone looking at the target area (either side), once
     if (P.fb && !P.fbDone && el >= P.fb[0]) { P.fbDone = true; if (Math.hypot(P.tx - cam.x, P.ty - cam.y) < P.fb[1]) startFlyby(P, A); }
     if (!inView(lead.x, lead.y, 2500)) continue;
@@ -6339,13 +6357,14 @@ function drawHUD() {
 
   if (msg.text && now - msg.t < msg.dur) {
     const age = now - msg.t;
-    ctx.globalAlpha = clamp(msg.dur - age, 0, 1) * clamp(age * 6, 0, 1);
+    const st = msg.style || {}, col = st.color || '#f3ead0';
+    ctx.globalAlpha = clamp(msg.dur - age, 0, 1) * clamp(age * 6, 0, 1) * (st.flash && Math.floor(age * 6) % 2 ? 0.25 : 1);
     if (msg.team && TEAMS[msg.team]) {
       ctx.font = '600 22px Oswald, Impact, sans-serif';
       const tw = ctx.measureText(msg.text).width, es = 11, gap = 10, x0 = cx - (tw + es * 2 + gap) / 2;
       ctx.save(); ctx.translate(x0 + es, H * 0.24); drawFactionMark(ctx, msg.team, es); ctx.restore();
-      hudText(msg.text, x0 + es * 2 + gap, H * 0.24, 22, '#f3ead0', 'left');
-    } else hudText(msg.text, cx, H * 0.24, 22, '#f3ead0');
+      hudText(msg.text, x0 + es * 2 + gap, H * 0.24, 22, col, 'left');
+    } else hudText(msg.text, cx, H * 0.24, 22, col);
     ctx.globalAlpha = 1;
   }
   drawAwards();
@@ -7151,6 +7170,13 @@ function drawBoard() {
       ctx.save(); ctx.beginPath(); ctx.rect(nameX - f(6), y - rowH / 2, cL - f(12) - (nameX - f(6)), rowH); ctx.clip();
       hudText(r[2], nameX, y, 13, mine ? '#fff6c8' : '#e8e0c0', 'left', mine ? 600 : 400);
       ctx.restore();
+      if (r[10]) {   // in command of their side (Company Commander): a gold CC tag after the name (kept clear of the columns)
+        ctx.font = `${mine ? 600 : 400} 13px Oswald, Impact, sans-serif`;
+        const tw = f(22), th = f(14), tx = Math.min(nameX + ctx.measureText(r[2]).width + f(8), cL - f(12) - tw);
+        ctx.fillStyle = 'rgba(200,162,58,0.95)'; rrect(ctx, tx, y - th / 2, tw, th, f(3)); ctx.fill();
+        ctx.font = `600 ${Math.round(f(9))}px Oswald, Impact, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#231d0c'; ctx.fillText('CC', tx + tw / 2, y + f(0.5));   // Company Commander
+      }
       // an ally's logistics load (the server only sends your own side's)
       if (r[8] >= 0) drawLogiRing(ctx, cL, y, f(6), f(2.5), r[8] / logiLimit());
       hudText(fmt(r[3]), cS, y, 13, '#e8e0c0', 'right', 400);

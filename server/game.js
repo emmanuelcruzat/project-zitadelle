@@ -98,7 +98,7 @@ function createGame(opts = {}) {
   const COMMAND_ON = CMD.COMMAND.enabled && !RANGE;
   const stock = {}, cmdr = {}, strikeCool = {}, strikes = [];
   const gain = {};     // supplies a second each side's stockpile is filling by (its income, capture points and supply nodes)
-  const lights = [];   // flares burning over the field (a 'flare' strike): { x, y, r, end, burn }
+  const lights = [];   // flares burning over the field (a 'flare' strike): { x, y, r, end, burn, team }
   // is (x, y) lit by a flare? Anything there is seen as on a clear day
   const litAt = (x, y) => lights.some(l => time < l.end && Math.hypot(x - l.x, y - l.y) < l.r);
   // how much further than usual something at e can be seen from in the dark (its headlights, or a flare over it)
@@ -1927,7 +1927,10 @@ function createGame(opts = {}) {
   function updateCommand(dt) {
     if (!COMMAND_ON) return;
     for (const s of TEAM_IDS) if (cmdr[s] && (!tanks.includes(cmdr[s]) || cmdr[s].team !== s)) cmdr[s] = null;   // left, or switched sides
+    // a side with no human players: one of its bots takes command (and keeps it until a player takes over)
+    for (const s of TEAM_IDS) if (!cmdr[s] && !tanks.some(t => t.client && t.team === s)) cmdr[s] = tanks.find(t => t.isBot && !t.dummy && t.team === s) || null;
     if (phase !== 'play') { strikes.length = 0; return; }
+    for (const s of TEAM_IDS) if (cmdr[s] && cmdr[s].isBot) botCommand(s);
     const C = CMD.COMMAND;
     for (const s of TEAM_IDS) {
       const held = points.filter(p => p.owner === s).length, base = C.income + C.perPoint * held;
@@ -1937,7 +1940,7 @@ function createGame(opts = {}) {
     for (let i = lights.length - 1; i >= 0; i--) if (time >= lights[i].end) lights.splice(i, 1);
     for (let i = strikes.length - 1; i >= 0; i--) {
       const k = strikes[i], S = k.S;
-      if (S.kind === 'barrage') { barrageRun(k); if (k.next >= S.shells) strikes.splice(i, 1); continue; }
+      if (S.kind === 'barrage') { barrageRun(k); if (k.next >= S.shells && time >= k.end) strikes.splice(i, 1); continue; }
       if (S.kind === 'flare') { flareRun(k); if (k.next >= S.flares) strikes.splice(i, 1); continue; }
       if (S.kind === 'recon') { reconRun(k); if (time >= k.t0 + S.delay + S.length / S.speed) strikes.splice(i, 1); continue; }
       if (S.strafe) strafeRun(k);
@@ -1999,6 +2002,8 @@ function createGame(opts = {}) {
         k.plan.push({ fire: land - Math.min(S.tof || 0, S.delay), fired: false, n: m, lands: Array.from({ length: m }, () => land + rand(0, S.ragged || 0)).sort((x, y) => x - y) });
       }
       k.next = 0;
+      // from the first shell landing to the last (how much of it is left: strikeLeft)
+      k.first = Math.min(...k.plan.map(sv => sv.lands[0])); k.end = Math.max(...k.plan.map(sv => sv.lands[sv.lands.length - 1]));
     }
     for (const sv of k.plan) {
       if (!sv.fired && time >= sv.fire) { sv.fired = true; ev(gunsFire(k, sv.n)); }
@@ -2035,12 +2040,13 @@ function createGame(opts = {}) {
     if (!k.plan) {
       k.plan = Array.from({ length: S.flares }, (_, i) => k.t0 + S.delay + (S.flares > 1 ? S.duration * i / (S.flares - 1) : 0));
       k.fired = 0; k.next = 0;
+      k.first = k.plan[0]; k.end = k.plan[k.plan.length - 1];   // the first flare to the last
     }
     while (k.fired < S.flares && time >= k.plan[k.fired] - Math.min(S.tof || 0, S.delay)) { k.fired++; ev(gunsFire(k, 1)); }
     while (k.next < S.flares && time >= k.plan[k.next]) {
       k.next++;
       const [x, y] = pillSpot(k);
-      lights.push({ x, y, r: S.light, end: time + S.burn, burn: S.burn });
+      lights.push({ x, y, r: S.light, end: time + S.burn, burn: S.burn, team: k.team });
     }
   }
   // A reconnaissance flight (kind 'recon'): as the aircraft flies the length of the area, each enemy vehicle in
@@ -2096,6 +2102,71 @@ function createGame(opts = {}) {
     lobs.push({ id, tx, ty, t: 0, dur: S.fall, E: { name: S.name, splash: S.splash, dmg: S.dmg, fuze: S.fuze || 0 }, team: k.team, owner, src: null });
     ev({ e: 'ml', x: r1(tx), y: r1(ty), id, sx: r1(sx), sy: r1(sy), tx: r1(tx), ty: r1(ty), d: r2(S.fall), s: S.splash, mm: S.mm, fa: 1, f: k.fid, i: ri, t: k.team, mk: S.mark });   // f, i: whose aircraft
   }
+  // how much of an artillery strike (a barrage's shells, illumination's flares) is still to come, 1..0 (1 before
+  // it starts, and for air strikes)
+  const strikeLeft = k => k.end == null ? 1 : k.end > k.first ? clamp((k.end - time) / (k.end - k.first), 0, 1) : time < k.end ? 1 : 0;
+  // the heading from side s's open rears (on average) toward (x, y): the way its aircraft and shells come in
+  function rearHeading(s, x, y) {
+    const own = rearsOf(s).map(i => REARS[i]);
+    const ox = own.length ? own.reduce((m, r) => m + r.x, 0) / own.length : CENTER, oy = own.length ? own.reduce((m, r) => m + r.y, 0) / own.length : CENTER;
+    return Math.hypot(x - ox, y - oy) > 1 ? Math.atan2(y - oy, x - ox) : 0;
+  }
+  // ---------- a bot commander ----------
+  // A side with no human players is commanded by one of its bots (see updateCommand). Every so often it looks over
+  // what its side knows of the enemy and orders the strike its `ai` hint suits best (command.js STRIKES, BOT_COMMAND).
+  const botCmd = {};   // side -> { next: when it next thinks, after: when it may next order }
+  // does side s know where enemy vehicle e is (marked, or in sight of one of its vehicles)?
+  function knownTo(s, e) {
+    if (isSpotted(s, e)) return true;
+    const far = seenFar(e), cov = coverOf(e);
+    return tanks.some(k => k.alive && k.team === s && Math.hypot(k.x - e.x, k.y - e.y) * far < 900 * k.fov * COND.sightOf(cond) / cov && !bldLine(k.x, k.y, e.x, e.y));
+  }
+  function botCommand(s) {
+    const B = CMD.BOT_COMMAND, t = cmdr[s];
+    const st = botCmd[s] || (botCmd[s] = { next: time + rand(...B.think), after: time + rand(...B.gap) });
+    if (time < st.next) return;
+    st.next = time + rand(...B.think);
+    if (time < st.after) return;
+    const na = (t.cls && t.cls.faction) || Z.leadNation(s), dark = COND.darkOf(cond);
+    const foes = tanks.filter(e => e.alive && e.team !== s && !e.dummy && knownTo(s, e));
+    const goals = GOALS.filter(goalOpen).map(i => points[i]);
+    const nearGoal = (p, o) => Math.hypot(o.x - p.x, o.y - p.y) < p.r + B.near;
+    const mine = strikes.filter(k => k.team === s);
+    let best = null, extra = null;   // the best strike on vehicles (affordable or not); a scout or light one
+    for (const id of CMD.strikeIds()) {
+      const S = CMD.STRIKES[id], A = S.ai;
+      if (!A || !CMD.strikeFor(S, na) || time < (strikeCool[s][id] || 0)) continue;
+      if (A.use !== 'vehicles' && stock[s] < S.cost + (A.spare || 0)) continue;
+      if (S.needs === 'dark' && !dark) continue;
+      if (CMD.strikeWeather(S, cond).grounded) continue;
+      const busy = (x, y) => mine.some(k => Math.hypot(k.x - x, k.y - y) < Math.max(k.S.width, S.width) / 2);   // one of ours is on its way there
+      if (A.use === 'vehicles') {
+        for (const f of foes) {   // centred on each known enemy in turn: what else would it catch?
+          if (busy(f.x, f.y)) continue;
+          const k = { S, x: f.x, y: f.y, a: rearHeading(s, f.x, f.y) };
+          let v = 0;
+          for (const e of foes) if (inPill(k, e.x, e.y)) v += 1 + ((A.prefer && CATS[e.cls.cat] && A.prefer[CATS[e.cls.cat].key]) || 0);
+          const sc = v - A.min + (A.pri || 0);
+          if (v >= A.min && (!best || sc > best.score)) best = { id, x: f.x, y: f.y, score: sc };
+        }
+      } else if (A.use === 'scout') {
+        if (!goals.length || foes.filter(e => goals.some(p => nearGoal(p, e))).length >= A.known) continue;
+        const p = goals[Math.floor(Math.random() * goals.length)];
+        if (!busy(p.x, p.y) && !extra) extra = { id, x: p.x, y: p.y };
+      } else if (A.use === 'light') {
+        for (const p of goals) {
+          const fight = tanks.some(e => e.alive && e.team !== s && nearGoal(p, e)) && tanks.some(e => e.alive && e.team === s && nearGoal(p, e));
+          if (!fight || litAt(p.x, p.y) || busy(p.x, p.y)) continue;
+          extra = { id, x: p.x, y: p.y };
+        }
+      }
+    }
+    if (best && stock[s] < CMD.STRIKES[best.id].cost) return;   // saving up for it
+    best = best || extra;
+    if (!best) return;
+    const r = Math.sqrt(Math.random()) * B.scatter, a = rand(0, TAU);   // it's working from reports
+    if (!orderStrike(t, best.id, clamp(best.x + Math.cos(a) * r, 0, WORLD), clamp(best.y + Math.sin(a) * r, 0, WORLD))) st.after = time + rand(...B.gap);
+  }
   // t (the side's commander) orders strike id on (x, y); h: the aircraft's heading, or none: from the side's
   // rear toward the target. Returns why not, or null.
   function orderStrike(t, id, x, y, h) {
@@ -2110,11 +2181,7 @@ function createGame(opts = {}) {
     if (wx.grounded) return `${S.name}: grounded (${((COND.TIMES[wx.why] || COND.WEATHER[wx.why] || {}).name || wx.why).toLowerCase()})`;
     if (stock[s] < S.cost) return `Not enough supplies: ${S.cost} needed`;
     if (time < (strikeCool[s][id] || 0)) return `${S.name} ready in ${Math.ceil(strikeCool[s][id] - time)} s`;
-    if (!Number.isFinite(h)) {
-      const own = rearsOf(s).map(i => REARS[i]);
-      const ox = own.length ? own.reduce((m, r) => m + r.x, 0) / own.length : CENTER, oy = own.length ? own.reduce((m, r) => m + r.y, 0) / own.length : CENTER;
-      h = Math.hypot(x - ox, y - oy) > 1 ? Math.atan2(y - oy, x - ox) : 0;
-    }
+    if (!Number.isFinite(h)) h = rearHeading(s, x, y);
     stock[s] -= S.cost; strikeCool[s][id] = time + S.cooldown;
     const k = { S, sid: id, team: s, x, y, a: h, t0: time, runs: null, owner: t, wx, na };
     strikes.push(k);
@@ -2668,9 +2735,9 @@ function createGame(opts = {}) {
       case 'command': {
         if (!t || !COMMAND_ON) break;
         const s = t.team, say = (k, text) => pev(k, { e: 'm', text, d: 2.5 });
-        if (m.do === 'claim') {
-          if (cmdr[s] && cmdr[s] !== t) say(t, `${cmdr[s].name} is in command`);
-          else if (!cmdr[s]) { cmdr[s] = t; for (const o of tanks) if (o.client && o.team === s) say(o, o === t ? 'You are in command' : `${t.name} has taken command`); }
+        if (m.do === 'claim') {   // (a player can take over from a bot)
+          if (cmdr[s] && cmdr[s] !== t && !cmdr[s].isBot) say(t, `${cmdr[s].name} is in command`);
+          else if (cmdr[s] !== t) { cmdr[s] = t; for (const o of tanks) if (o.client && o.team === s) say(o, o === t ? 'You are in command' : `${t.name} has taken command`); }
         } else if (m.do === 'resign') {
           if (cmdr[s] === t) { cmdr[s] = null; for (const o of tanks) if (o.client && o.team === s) say(o, o === t ? 'You gave up command' : `${t.name} gave up command`); }
         } else if (m.do === 'strike' && typeof m.k === 'string') {
@@ -2756,21 +2823,22 @@ function createGame(opts = {}) {
     if (phase === 'play' && suddenDeath) snap.sd = 1;
     if (HOLD) snap.tk = [Math.ceil(tickets.axis), Math.ceil(tickets.allies)];
     snap.lg = r1(Math.max(0, (client.logiEnd || 0) - time));                     // your logistics load (s)
-    // leaderboard: [id, team, name, score, kills, deaths, rank, alive, logistics load (allies only, else -1), nation]
+    // leaderboard: [id, team, name, score, kills, deaths, rank, alive, logistics load (allies only, else -1), nation,
+    // 1 if in command of their side]
     if (includeBoard) snap.on = clients.size;   // people connected (playing or on the menu)
     // last field: logistics load in seconds, only for your own side's rows (-1 for the enemy's, so it never leaves the server)
     const myTeam = t ? t.team : client.lockTeam;
     // the commander, for your own side: [stockpile, commander's name ('' none), 1 if it's you, seconds until each
     // strike (command.js strikeIds order) can be ordered again, your side's strikes on their way: [x, y, heading,
-    // seconds until the aircraft reach the area, strike index]], the most it can stockpile, supplies a second it is gaining
+    // seconds until the aircraft reach the area, strike index, how much of an artillery strike is left 1..0]], the most it can stockpile, supplies a second it is gaining, 1 if a bot is in command
     if (COMMAND_ON && stock[myTeam] != null) snap.cm = [Math.floor(stock[myTeam]), cmdr[myTeam] ? cmdr[myTeam].name : '', cmdr[myTeam] && cmdr[myTeam] === t ? 1 : 0,
       CMD.strikeIds().map(id => Math.max(0, Math.ceil((strikeCool[myTeam][id] || 0) - time))),
-      strikes.filter(k => k.team === myTeam).map(k => [r1(k.x), r1(k.y), r3(k.a), r1(Math.max(0, k.t0 + k.S.delay - time)), CMD.strikeIds().indexOf(k.sid)]),
-      capOf(myTeam), r2(gain[myTeam] || 0)];
-    // flares burning (for everyone): [x, y, radius, seconds left, seconds each burns]
-    if (lights.length) snap.fl = lights.map(l => [r1(l.x), r1(l.y), l.r, r1(Math.max(0, l.end - time)), l.burn]);
+      strikes.filter(k => k.team === myTeam).map(k => [r1(k.x), r1(k.y), r3(k.a), r1(Math.max(0, k.t0 + k.S.delay - time)), CMD.strikeIds().indexOf(k.sid), r3(strikeLeft(k))]),
+      capOf(myTeam), r2(gain[myTeam] || 0), cmdr[myTeam] && cmdr[myTeam].isBot ? 1 : 0];
+    // flares burning (for everyone): [x, y, radius, seconds left, seconds each burns, whose (TEAM_IDS index)]
+    if (lights.length) snap.fl = lights.map(l => [r1(l.x), r1(l.y), l.r, r1(Math.max(0, l.end - time)), l.burn, TEAM_IDS.indexOf(l.team)]);
     if (includeBoard) snap.lb = tanks.filter(k => !k.dummy).map(k => [k.id, TEAM_IDS.indexOf(k.team), k.name, k.score, k.kills, k.deaths, k.rank, k.alive ? 1 : 0,
-      k.team === myTeam ? Math.round(logiLoad(k)) : -1, k.cls ? k.cls.faction : k.nation || '']);
+      k.team === myTeam ? Math.round(logiLoad(k)) : -1, k.cls ? k.cls.faction : k.nation || '', cmdr[k.team] === k ? 1 : 0]);
     if (t) {
       // per component (armor.js COMPONENT_IDS order): pt seconds until repaired (0 = working), ph health 0..1
       snap.you = { pt: ARMOR.COMPONENT_IDS.map(k => Math.ceil(t.parts[k].down)), ph: ARMOR.COMPONENT_IDS.map(k => r2(t.parts[k].hp / t.parts[k].max)), id: t.id, alive: t.alive ? 1 : 0, score: t.score, rank: t.rank, deaths: t.deaths, c: t.cls.idx, kills: t.kills, fov: r3(t.fov), team: t.team, kc: Math.max(0, Math.ceil((t.kitAt || 0) - time)),
