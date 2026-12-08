@@ -126,7 +126,9 @@ const EMPLACEMENTS = {
                hq:     safe (no enemy vehicle within this many world units, or nobody can deploy there),
                        spread (how far from it vehicles are set down)
                supply: income (supplies a second it adds to the side's stockpile, on top of COMMAND income,
-                       up to the cap; nothing while an enemy vehicle is within safe world units)
+                       up to the cap; nothing while an enemy vehicle is within safe world units), capacity
+                       (raises the side's cap by this much while it stands, enemies near or not; when it goes,
+                       a stockpile above the lower cap is kept but stops filling)
              draw            how the client draws it (client.js WORK_DRAW)
 */
 const WORKS = {
@@ -145,9 +147,9 @@ const WORKS = {
   hq:    { disabled: true, name: 'Forward headquarters', short: 'Forward HQ', desc: 'Your side can deploy here while no enemy is close',
            effect: 'hq', draw: 'hq', r: 36, hp: 300, cost: 5, time: 12, max: 1,
            mass: Infinity, body: 0, ramTake: 0.5, safe: 300, spread: 120, score: 30 },
-  supply: { name: 'Supply node', short: 'Supply node', desc: "Stores for your commander: adds to your side's supplies while no enemy is close",
+  supply: { name: 'Supply node', short: 'Supply node', desc: "Stores for your commander: adds to your side's supplies while no enemy is close, and lets it hold 25 more",
            effect: 'supply', draw: 'supply', r: 30, hp: 140, cost: 4, time: 10, max: 1, salvage: true,
-           mass: 14, body: 0, ramTake: 1, income: 0.1, safe: 400, score: 20 },
+           mass: 14, body: 0, ramTake: 1, income: 0.1, capacity: 25, safe: 400, score: 20 },
 };
 const COMMON_WORKS = ['supply', 'traps', 'mines', 'workshop', 'ammo', 'hq'];
 

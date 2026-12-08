@@ -20,20 +20,40 @@
      salvo             the guns fire together, this many shells at a time: the salvos are spread evenly over
                        `duration`, and a salvo's shells land within `ragged` seconds of each other
      tof               seconds from a salvo firing to its shells landing (at most `delay`): everyone hears each
-                       salvo fire, faintly, far off, that long before it lands
+                       salvo fire (a deep boom, from the side the guns are on) that long before it lands
      cluster           how much the shells bunch toward the centre: 1 spreads them evenly over the area, higher
                        packs more of them near the middle (each one's offset from the centre, as a fraction of
                        the way to the edge, is a random 0..1 raised to this power)
+     round             (optional) 'rocket': rockets instead of shells (a launcher's howl when they're fired, a rocket
+                       with a flame and smoke trail coming in, seen for `flight` seconds)
      incoming          how far behind its landing spot (back along the heading, toward the guns) a shell is first
                        drawn: it comes in from that side, fast and on a shallow path (an artillery shell, not a
                        mortar bomb)
      flight            seconds a shell is seen in the air, over those last `incoming` units (its landing marker
                        still shows for all of `fall`)
-   (A round area: give it the same length and width.) The rest, for either kind:
+   (A round area: give it the same length and width.)
+   One with kind: 'recon' is a single unarmed aircraft (planes: 1) that flies the length of the area and drops
+   nothing: each enemy vehicle in the area it passes over (within the area's width) is marked for its side
+     reveal          for this many seconds: bots of that side engage it from further off, and its players see a
+                     marker on it. Bad weather's `miss` is the chance it isn't made out.
+   One with kind: 'flare' is the side's artillery firing star shells: no damage. They burst over random spots in
+   the area (bunched by `cluster`, as for a barrage) and hang there, sinking slowly, lighting the ground round
+   them for everyone:
+     flares, duration  how many, bursting over this many seconds from `delay` on
+     burn              seconds each one burns
+     light             the radius each one lights (world units)
+     tof               seconds from the guns firing to a shell bursting (everyone hears them fire, far off)
+   Anything inside the light is seen as on a clear day (by bots, gun crews and players). A strike ordered on a lit
+   spot flies under its weather table's `lit` effect instead of the time of day's, if it has one (WEATHER_EFFECTS;
+   none does now: aircraft stay grounded at night, flares or not).
+   The rest, for any kind:
      name, short     full name, and the label on the command panel
      desc            one line for the panel
      cost            supplies it takes from the stockpile
      cooldown        seconds after ordering one before the side can order the next of this kind
+     needs           (optional) 'dark': only when the time of day or the weather darkens or veils the field
+     only, not       (optional) nations (AIRCRAFT ids) whose commanders get it, or don't: the commander's own
+                     nation (that of the vehicle they're in) decides (strikeFor)
      delay           seconds from the order until the aircraft reach the target area (flying in). The ordering
                      side sees the area the whole time; the enemy only sees and hears the aircraft.
      length, width   the target area: a pill this long (along the aircraft's heading, which is from the side's own
@@ -49,6 +69,8 @@
      splash, dmg     each bomb's blast radius (world units) and damage at its centre (40% at the edge, as for
                      mortar bombs; a tank has about 100 x its class hp). It never hurts the ordering side.
      fall            seconds each bomb falls from release to impact (its landing marker shows for that long)
+     mark            (optional) the landing marker's radius, on screen at normal zoom (world units; default 14,
+                     a mortar bomb's)
      speed           the aircraft's ground speed (world units/s)
      mm              bomb size, for the sound of it coming down
      fuze            (optional) seconds a bomb lies on the ground after it lands before it goes off (none: on impact)
@@ -96,15 +118,23 @@ const STRIKES = {
              cost: 50, cooldown: 60, delay: 8, length: 1300, width: 520, planes: 4, bombsPer: 2, salvoGap: 0.08, dropVar: 0.25,
              jitter: 40, splash: 95, dmg: 90, fall: 2.5, speed: 950, mm: 250, flyby: { before: 3, near: 1800, dur: 0.9 },
              strafe: { time: 5, near: 200, far: 850, width: 180, every: 0.6, rounds: 6, len: 140, spread: 12, dmg: 4 },
-             fuze: 0, weather: 'air' },   // fuze off for now (was 0.8)
+             fuze: 0, mark: 30, weather: 'air' },   // fuze off for now (was 0.8)
   precision: { name: 'Precision strike', short: 'Precision', desc: 'One fast aircraft goes for the enemy vehicle nearest the aim point. Can wreck a heavy outright',
              cost: 35, cooldown: 45, delay: 5, length: 500, width: 240, planes: 1, bombsPer: 2, salvoGap: 0.05, dropVar: 0.15, aim: 'centre',
              jitter: 15, splash: 80, dmg: 130, fall: 1.8, speed: 1500, mm: 500, flyby: { before: 2, near: 1800, dur: 0.6 },
              strafe: { time: 3, near: 200, far: 950, width: 150, every: 0.35, rounds: 8, len: 170, spread: 10, dmg: 4 },
-             fuze: 0, weather: 'air' },   // fuze off for now (was 0.5)
+             fuze: 0, mark: 30, weather: 'air' },   // fuze off for now (was 0.5)
   barrage:   { kind: 'barrage', name: 'Artillery barrage', short: 'Barrage', desc: '122 mm howitzers shell the area for 30 s. Anything in it can be hit, at random',
              cost: 40, cooldown: 75, delay: 6, length: 950, width: 950, shells: 60, duration: 30, salvo: 12, ragged: 1.8, tof: 6, cluster: 1.8,
-             splash: 95, dmg: 75, fall: 2.2, incoming: 1400, flight: 0.6, mm: 122, weather: 'artillery' },
+             splash: 95, dmg: 75, fall: 4.5, incoming: 1400, flight: 0.6, mm: 122, mark: 30, not: ['su'], weather: 'artillery' },
+  katyusha:  { kind: 'barrage', only: ['su'], name: 'Katyusha rocket strike', short: 'Katyusha', desc: 'BM-13 launchers keep up a steady stream of rockets into the area for 30 s. Anything in it can be hit',
+             cost: 40, cooldown: 75, delay: 6, length: 1100, width: 1100, shells: 48, duration: 30, salvo: 1, ragged: 0.4, tof: 6, cluster: 1.1,
+             splash: 90, dmg: 65, fall: 4.5, incoming: 1800, flight: 1, mm: 132, mark: 30, round: 'rocket', weather: 'artillery' },
+  recon:     { kind: 'recon', name: 'Reconnaissance flight', short: 'Recon', desc: 'One aircraft photographs the area. Every enemy vehicle it passes over is marked for your side for 25 s',
+             cost: 15, cooldown: 40, delay: 6, length: 1800, width: 700, planes: 1, speed: 1100, reveal: 25, weather: 'air' },
+  flares:    { kind: 'flare', name: 'Illumination', short: 'Flares', desc: 'Star shells light the area for about 40 s. Anything in it can be seen as by day',
+             cost: 15, cooldown: 45, delay: 5, length: 1200, width: 1200, flares: 4, duration: 15, burn: 25, light: 600, tof: 5, cluster: 1.5, mm: 105,
+             needs: 'dark', weather: 'artillery' },
 };
 
 /* WEATHER_EFFECTS: how the battle's time of day and weather (shared/conditions.js TIMES and WEATHER ids) affect a
@@ -114,6 +144,8 @@ const STRIKES = {
      miss       chance each aircraft fails to find its target and bombs its own lane instead (1: never finds one)
      scatter    multiplies how far its bombs land off their aim (jitter)
      strafe     multiplies how long it strafes on the way in (0: not at all)
+   lit: (optional) the effect that takes the time of day's place when the target is lit by flares (a 'flare'
+   strike); the weather's own effect still applies (flares don't lift fog or a storm).
    Artillery fires on map coordinates: weather doesn't touch it. */
 const WEATHER_EFFECTS = {
   air: {
@@ -125,12 +157,12 @@ const WEATHER_EFFECTS = {
   },
   artillery: {},
 };
-// a strike's weather effect under conditions c ({ t: time id, w: weather id }): { grounded, why (the condition's id
-// that grounds it), miss, scatter, strafe }
-function strikeWeather(S, c) {
+// a strike's weather effect under conditions c ({ t: time id, w: weather id }), lit: its target is under flares:
+// { grounded, why (the condition's id that grounds it), miss, scatter, strafe }
+function strikeWeather(S, c, lit) {
   const T = WEATHER_EFFECTS[S && S.weather] || {}, out = { grounded: false, why: null, miss: 0, scatter: 1, strafe: 1 };
   for (const id of [c && c.t, c && c.w]) {
-    const e = T[id];
+    const e = lit && T.lit && id === (c && c.t) ? T.lit : T[id];
     if (!e) continue;
     if (e.grounded && !out.grounded) { out.grounded = true; out.why = id; }
     out.miss = 1 - (1 - out.miss) * (1 - (e.miss || 0));
@@ -189,8 +221,10 @@ function formSlot(i, n) {
 
 // the strikes in panel order
 const strikeIds = () => Object.keys(STRIKES);
+// does a commander of nation na get strike S (its only / not lists)?
+const strikeFor = (S, na) => !!S && (!S.only || S.only.includes(na)) && !(S.not && S.not.includes(na));
 
-const api = { COMMAND, STRIKES, WEATHER_EFFECTS, AIRCRAFT, AIR_SCALE, AIR_NEAR, FLIGHT_SHOW, FORMATION, formSlot, strikeIds, strikeWeather };
+const api = { COMMAND, STRIKES, WEATHER_EFFECTS, AIRCRAFT, AIR_SCALE, AIR_NEAR, FLIGHT_SHOW, FORMATION, formSlot, strikeIds, strikeFor, strikeWeather };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.ZCOMMAND = api;
 })(typeof self !== 'undefined' ? self : this);

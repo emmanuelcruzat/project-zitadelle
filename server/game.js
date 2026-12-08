@@ -22,11 +22,12 @@ const COND_ODDS = (() => {
   const f = (FRONTS.find(q => q.id === Z.MAP.front) || {}).conditions || {}, m = Z.MAP.conditions || {};
   return { time: Object.assign({}, f.time, m.time), weather: Object.assign({}, f.weather, m.weather) };
 })();
-// this battle's conditions: the test range is always clear day; ZITADELLE_TIME / ZITADELLE_WEATHER force one (testing)
-function pickConditions() {
+// this battle's conditions: the test range is always clear day; force ({ t, w }, either optional: the /map and
+// /next test commands), else ZITADELLE_TIME / ZITADELLE_WEATHER, force one (testing)
+function pickConditions(force) {
   if (RANGE) return { t: 'day', w: 'clear' };
   const c = COND.pickConditions(COND_ODDS);
-  const ft = process.env.ZITADELLE_TIME, fw = process.env.ZITADELLE_WEATHER;
+  const ft = (force && force.t) || process.env.ZITADELLE_TIME, fw = (force && force.w) || process.env.ZITADELLE_WEATHER;
   if (ft && COND.TIMES[ft]) c.t = ft;
   if (fw && COND.WEATHER[fw]) c.w = fw;
   return c;
@@ -96,12 +97,22 @@ function createGame(opts = {}) {
   // when it may next order each strike, and the strikes on their way
   const COMMAND_ON = CMD.COMMAND.enabled && !RANGE;
   const stock = {}, cmdr = {}, strikeCool = {}, strikes = [];
+  const gain = {};     // supplies a second each side's stockpile is filling by (its income, capture points and supply nodes)
+  const lights = [];   // flares burning over the field (a 'flare' strike): { x, y, r, end, burn }
+  // is (x, y) lit by a flare? Anything there is seen as on a clear day
+  const litAt = (x, y) => lights.some(l => time < l.end && Math.hypot(x - l.x, y - l.y) < l.r);
+  // how much further than usual something at e can be seen from in the dark (its headlights, or a flare over it)
+  const seenFar = e => (e.lights || (lights.length && litAt(e.x, e.y))) ? COND.sightOf(cond) : 1;
   // the stockpile's start and cap: dev mode has its own (COMMAND devStart, devCap)
   const CMD_START = opts.dev && CMD.COMMAND.devStart != null ? CMD.COMMAND.devStart : CMD.COMMAND.start;
   const CMD_CAP = opts.dev && CMD.COMMAND.devCap != null ? CMD.COMMAND.devCap : CMD.COMMAND.cap;
+  // side s's cap: CMD_CAP, plus each of its standing supply nodes' capacity (support.js WORKS)
+  const capOf = s => CMD_CAP + obstacles.reduce((m, o) => m + (!o.dead && o.team === s && o.W && o.grow >= 1 && o.W.capacity ? o.W.capacity : 0), 0);
+  // add n to side s's stockpile, up to its cap (one over the cap, from a node that's gone, is kept but doesn't grow)
+  const fillStock = (s, n) => { stock[s] = Math.max(stock[s], Math.min(capOf(s), stock[s] + n)); };
   function resetCommand() {
-    for (const s of TEAM_IDS) { stock[s] = CMD_START; strikeCool[s] = {}; if (!(s in cmdr)) cmdr[s] = null; }
-    strikes.length = 0;
+    for (const s of TEAM_IDS) { stock[s] = CMD_START; strikeCool[s] = {}; gain[s] = 0; if (!(s in cmdr)) cmdr[s] = null; }
+    strikes.length = 0; lights.length = 0;
   }
   resetCommand();
   const obCount = { crate: 0, drum: 0, depot: 0, bunker: 0 };
@@ -168,7 +179,7 @@ function createGame(opts = {}) {
   const taken = new Set();
   let suddenDeath = false;
   let firstKill = false;      // someone has made this battle's first kill (First Blood)
-  let cond = pickConditions(); // this battle's time of day and weather { t, w } (shared/conditions.js)
+  let cond = pickConditions(opts.cond); // this battle's time of day and weather { t, w } (shared/conditions.js)
   // capture and hold: each side's tickets
   const tickets = { axis: TICKETS, allies: TICKETS };
   // the next battle's map, { id, name }: chosen when a battle ends (opts.pickNext), so the break can announce it.
@@ -780,6 +791,7 @@ function createGame(opts = {}) {
         if (!switching) { switching = true; opts.onSwitch(nextMap.id); }
         return;
       }
+      const want = nextMap && nextMap.cond;   // conditions /map or /next asked for
       phase = 'play'; winner = null; winWhy = 0; nextMap = null;
       battleEnd = time + BATTLE_TIME;
       resetPoints();
@@ -790,7 +802,7 @@ function createGame(opts = {}) {
       for (const t of tanks) t.logiEnd = 0;
       for (let i = obstacles.length - 1; i >= 0; i--) if (obstacles[i].E || obstacles[i].W) obstacles.splice(i, 1);   // built guns and works go with the battle
       firstKill = false;
-      cond = pickConditions();
+      cond = pickConditions(want);
       // Nobody carries a vehicle over from the last battle: it would skip the new battle's reserves and
       // logistics load (a free Jagdtiger). Bots redeploy through the usual rules; players are taken off the
       // field (no death counted, no wreck) and choose a vehicle and point on the deploy map.
@@ -1302,7 +1314,7 @@ function createGame(opts = {}) {
           * (ws.ratio >= 1 ? 1 : tracksTarget ? 1.3 : ws.ratio >= 0.7 ? 1.6 : 2.6)
           / (isSpotted(t.team, e) ? SPOT_REACH : 1)
           * (!isSpotted(t.team, e) ? coverOf(e) : 1)   // hard to pick out among the trees or against a hedge
-          * (e.lights ? COND.sightOf(cond) : 1);   // headlights in the dark: seen as far as on a clear day
+          * seenFar(e);   // headlights or a flare in the dark: seen as far as on a clear day
         if (d < bd) { bd = d; best = e; }
       }
       ai.tgt = best;
@@ -1719,7 +1731,7 @@ function createGame(opts = {}) {
         * (bldLine(o.x, o.y, t.x, t.y) ? 1.6 : 1)
         * (!isSpotted(o.team, t) ? coverOf(t) : 1)
         / (isSpotted(o.team, t) ? SPOT_REACH : 1)
-        * (t.lights ? COND.sightOf(cond) : 1);
+        * seenFar(t);
       if (d < bd) { bd = d; best = t; }
     }
     o.cd -= dt;
@@ -1797,10 +1809,11 @@ function createGame(opts = {}) {
     }
   };
   // a supply node: adds to its side's commander stockpile, unless an enemy vehicle is close
+  const nodeFeeds = o => !o.dead && o.W && o.W.effect === 'supply' && o.grow >= 1
+    && !tanks.some(e => e.alive && e.team !== o.team && Math.hypot(e.x - o.x, e.y - o.y) < o.W.safe);
   WORK_EFFECTS.supply = (o, dt) => {
-    if (!COMMAND_ON || phase !== 'play' || stock[o.team] == null) return;
-    if (tanks.some(e => e.alive && e.team !== o.team && Math.hypot(e.x - o.x, e.y - o.y) < o.W.safe)) return;
-    stock[o.team] = Math.min(CMD_CAP, stock[o.team] + o.W.income * dt);
+    if (!COMMAND_ON || phase !== 'play' || stock[o.team] == null || !nodeFeeds(o)) return;
+    fillStock(o.team, o.W.income * dt);
   };
   WORK_EFFECTS.hq = () => {};   // a forward HQ: deploying there is in checkHq / placeAt
   // a finished forward HQ of team's that no enemy is near enough to make unsafe
@@ -1854,8 +1867,9 @@ function createGame(opts = {}) {
         if (!t.alive || t.team === o.team || t.invuln > 0) continue;
         const d = Math.hypot(t.x - o.x, t.y - o.y);
         if (d < E.minRange || d > E.maxRange || d >= bd) continue;
-        const known = isSpotted(o.team, t) || (d < sight / coverOf(t) && !bldLine(o.x, o.y, t.x, t.y))
-          || tanks.some(k => k.alive && k.team === o.team && Math.hypot(k.x - t.x, k.y - t.y) < 900 * k.fov * COND.sightOf(cond) / coverOf(t) && !bldLine(k.x, k.y, t.x, t.y));
+        const far = seenFar(t);
+        const known = isSpotted(o.team, t) || (d * far < sight / coverOf(t) && !bldLine(o.x, o.y, t.x, t.y))
+          || tanks.some(k => k.alive && k.team === o.team && Math.hypot(k.x - t.x, k.y - t.y) * far < 900 * k.fov * COND.sightOf(cond) / coverOf(t) && !bldLine(k.x, k.y, t.x, t.y));
         if (known) { bd = d; best = t; }
       }
       o.tgt = best;
@@ -1877,7 +1891,7 @@ function createGame(opts = {}) {
     const id = nextId++;
     lobs.push({ id, tx, ty, t: 0, dur, E, team: o.team, owner, src: o });
     // the launch (at the tube) and the bomb's flight and landing marker (at the target), so both ends are seen
-    const lob = { id, sx: r1(o.x), sy: r1(o.y), tx: r1(tx), ty: r1(ty), d: r2(dur), s: E.splash, mm: E.calMm };
+    const lob = { id, sx: r1(o.x), sy: r1(o.y), tx: r1(tx), ty: r1(ty), d: r2(dur), s: E.splash, mm: E.calMm, t: o.team };
     ev(Object.assign({ e: 'mf', x: r1(o.x), y: r1(o.y) }, lob));
     ev(Object.assign({ e: 'ml', x: r1(tx), y: r1(ty) }, lob));
     if (tg.ai && Math.random() < 0.5) tg.ai.shotBy = { o, at: time };
@@ -1916,12 +1930,16 @@ function createGame(opts = {}) {
     if (phase !== 'play') { strikes.length = 0; return; }
     const C = CMD.COMMAND;
     for (const s of TEAM_IDS) {
-      const held = points.filter(p => p.owner === s).length;
-      stock[s] = Math.min(CMD_CAP, stock[s] + (C.income + C.perPoint * held) * dt);
+      const held = points.filter(p => p.owner === s).length, base = C.income + C.perPoint * held;
+      fillStock(s, base * dt);
+      gain[s] = base + obstacles.reduce((m, o) => m + (o.team === s && nodeFeeds(o) ? o.W.income : 0), 0);   // (the nodes add theirs in workThink)
     }
+    for (let i = lights.length - 1; i >= 0; i--) if (time >= lights[i].end) lights.splice(i, 1);
     for (let i = strikes.length - 1; i >= 0; i--) {
       const k = strikes[i], S = k.S;
       if (S.kind === 'barrage') { barrageRun(k); if (k.next >= S.shells) strikes.splice(i, 1); continue; }
+      if (S.kind === 'flare') { flareRun(k); if (k.next >= S.flares) strikes.splice(i, 1); continue; }
+      if (S.kind === 'recon') { reconRun(k); if (time >= k.t0 + S.delay + S.length / S.speed) strikes.splice(i, 1); continue; }
       if (S.strafe) strafeRun(k);
       if (!k.runs) { if (time >= k.t0 + S.delay - S.fall) planStrike(k); else continue; }
       for (const r of k.runs) while (r.n < S.bombsPer && time >= r.at - S.fall + r.n * S.salvoGap) dropBomb(k, r, r.n++);
@@ -1983,22 +2001,65 @@ function createGame(opts = {}) {
       k.next = 0;
     }
     for (const sv of k.plan) {
-      if (!sv.fired && time >= sv.fire) { sv.fired = true; ev({ e: 'af', n: sv.n, t: k.team }); }
+      if (!sv.fired && time >= sv.fire) { sv.fired = true; ev(gunsFire(k, sv.n)); }
       while (sv.lands.length && time >= sv.lands[0] - S.fall) {
         sv.lands.shift(); k.next++;
-        let tx = k.x, ty = k.y;
-        for (let n = 0; n < 20; n++) {   // a random spot in the pill, bunched toward the centre by S.cluster
-          const off = () => (Math.random() < 0.5 ? -1 : 1) * Math.pow(Math.random(), S.cluster || 1) / 2;
-          const u = off() * S.length, v = off() * S.width, x = k.x + ca * u - sa * v, y = k.y + sa * u + ca * v;
-          if (inPill(k, x, y)) { tx = x; ty = y; break; }
-        }
-        tx = clamp(tx, 0, WORLD); ty = clamp(ty, 0, WORLD);
+        const [tx, ty] = pillSpot(k);
         const sx = tx - ca * S.incoming, sy = ty - sa * S.incoming;
         const owner = k.owner && tanks.includes(k.owner) ? k.owner : null, id = nextId++;
         lobs.push({ id, tx, ty, t: 0, dur: S.fall, E: { name: S.name, splash: S.splash, dmg: S.dmg }, team: k.team, owner, src: null });
         // k 's': an artillery shell, seen only for its last `flight` seconds (fl)
-        ev({ e: 'ml', x: r1(tx), y: r1(ty), id, sx: r1(sx), sy: r1(sy), tx: r1(tx), ty: r1(ty), d: r2(S.fall), s: S.splash, mm: S.mm, k: 's', fl: S.flight });
+        ev({ e: 'ml', x: r1(tx), y: r1(ty), id, sx: r1(sx), sy: r1(sy), tx: r1(tx), ty: r1(ty), d: r2(S.fall), s: S.splash, mm: S.mm, k: S.round === 'rocket' ? 'r' : 's', fl: S.flight, t: k.team, mk: S.mark });
       }
+    }
+  }
+  // the 'af' event: n of strike k's guns firing (heard by everyone), with where the guns are (gx, gy: well back
+  // from the area along the heading, so the sound comes from that side) and their calibre
+  const GUNS_BACK = 3000;
+  const gunsFire = (k, n) => ({ e: 'af', n, t: k.team, mm: k.S.mm || 105, r: k.S.round === 'rocket' ? 1 : 0,
+    gx: r1(k.x - Math.cos(k.a) * GUNS_BACK), gy: r1(k.y - Math.sin(k.a) * GUNS_BACK) });
+  // a random spot in strike k's area, bunched toward the centre by S.cluster
+  function pillSpot(k) {
+    const S = k.S, ca = Math.cos(k.a), sa = Math.sin(k.a);
+    for (let n = 0; n < 20; n++) {
+      const off = () => (Math.random() < 0.5 ? -1 : 1) * Math.pow(Math.random(), S.cluster || 1) / 2;
+      const u = off() * S.length, v = off() * S.width, x = k.x + ca * u - sa * v, y = k.y + sa * u + ca * v;
+      if (inPill(k, x, y)) return [clamp(x, 0, WORLD), clamp(y, 0, WORLD)];
+    }
+    return [clamp(k.x, 0, WORLD), clamp(k.y, 0, WORLD)];
+  }
+  // Illumination (kind 'flare'): star shells burst over random spots in the area, spread evenly over `duration`
+  // from t0 + delay, each lighting `light` round it for `burn` seconds (lights). Everyone hears each one fired.
+  function flareRun(k) {
+    const S = k.S;
+    if (!k.plan) {
+      k.plan = Array.from({ length: S.flares }, (_, i) => k.t0 + S.delay + (S.flares > 1 ? S.duration * i / (S.flares - 1) : 0));
+      k.fired = 0; k.next = 0;
+    }
+    while (k.fired < S.flares && time >= k.plan[k.fired] - Math.min(S.tof || 0, S.delay)) { k.fired++; ev(gunsFire(k, 1)); }
+    while (k.next < S.flares && time >= k.plan[k.next]) {
+      k.next++;
+      const [x, y] = pillSpot(k);
+      lights.push({ x, y, r: S.light, end: time + S.burn, burn: S.burn });
+    }
+  }
+  // A reconnaissance flight (kind 'recon'): as the aircraft flies the length of the area, each enemy vehicle in
+  // the area it passes over (abreast of it, within the area's width) is marked for its side for `reveal` seconds,
+  // and that side's players get a marker that follows it. Poor visibility: it may not make one out.
+  function reconRun(k) {
+    const S = k.S, tIn = k.t0 + S.delay;
+    if (time < tIn) return;
+    const pu = -S.length / 2 + S.speed * (time - tIn);   // where the aircraft is, along the area
+    k.seen = k.seen || new Set();
+    for (const e of tanks) {
+      if (!e.alive || e.team === k.team || k.seen.has(e)) continue;
+      const p = inPill(k, e.x, e.y);
+      if (!p || p.u > pu) continue;   // not in the area, or the aircraft isn't over it yet
+      k.seen.add(e);
+      if (Math.random() < k.wx.miss) continue;   // couldn't make it out
+      spotted[k.team].set(e, Math.max(spotted[k.team].get(e) || 0, time + S.reveal));
+      const mk = { e: 'mk', x: r1(e.x), y: r1(e.y), c: e.cls.cat, by: S.short, id: e.id, d: S.reveal };
+      for (const o of tanks) if (o.client && o.team === k.team) pev(o, mk);
     }
   }
   // (u, v): along the heading and across it, from the area's centre; null if (x, y) is outside the pill
@@ -2033,7 +2094,7 @@ function createGame(opts = {}) {
     const owner = k.owner && tanks.includes(k.owner) ? k.owner : null;
     const id = nextId++;
     lobs.push({ id, tx, ty, t: 0, dur: S.fall, E: { name: S.name, splash: S.splash, dmg: S.dmg, fuze: S.fuze || 0 }, team: k.team, owner, src: null });
-    ev({ e: 'ml', x: r1(tx), y: r1(ty), id, sx: r1(sx), sy: r1(sy), tx: r1(tx), ty: r1(ty), d: r2(S.fall), s: S.splash, mm: S.mm, fa: 1, f: k.fid, i: ri });   // f, i: whose aircraft
+    ev({ e: 'ml', x: r1(tx), y: r1(ty), id, sx: r1(sx), sy: r1(sy), tx: r1(tx), ty: r1(ty), d: r2(S.fall), s: S.splash, mm: S.mm, fa: 1, f: k.fid, i: ri, t: k.team, mk: S.mark });   // f, i: whose aircraft
   }
   // t (the side's commander) orders strike id on (x, y); h: the aircraft's heading, or none: from the side's
   // rear toward the target. Returns why not, or null.
@@ -2041,8 +2102,11 @@ function createGame(opts = {}) {
     const S = CMD.STRIKES[id], s = t.team;
     if (!COMMAND_ON || !S) return 'No such strike';
     if (cmdr[s] !== t) return 'You are not in command';
+    const na = (t.cls && t.cls.faction) || Z.leadNation(s);   // the commander's nation: its aircraft, its guns
+    if (!CMD.strikeFor(S, na)) return `${S.name}: not for your nation`;
     if (phase !== 'play') return 'Only during a battle';
-    const wx = CMD.strikeWeather(S, cond);
+    if (S.needs === 'dark' && !COND.darkOf(cond)) return `${S.name}: only in the dark`;
+    const wx = CMD.strikeWeather(S, cond, litAt(x, y));
     if (wx.grounded) return `${S.name}: grounded (${((COND.TIMES[wx.why] || COND.WEATHER[wx.why] || {}).name || wx.why).toLowerCase()})`;
     if (stock[s] < S.cost) return `Not enough supplies: ${S.cost} needed`;
     if (time < (strikeCool[s][id] || 0)) return `${S.name} ready in ${Math.ceil(strikeCool[s][id] - time)} s`;
@@ -2052,13 +2116,13 @@ function createGame(opts = {}) {
       h = Math.hypot(x - ox, y - oy) > 1 ? Math.atan2(y - oy, x - ox) : 0;
     }
     stock[s] -= S.cost; strikeCool[s][id] = time + S.cooldown;
-    const k = { S, sid: id, team: s, x, y, a: h, t0: time, runs: null, owner: t, wx, na: (t.cls && t.cls.faction) || Z.leadNation(s) };
+    const k = { S, sid: id, team: s, x, y, a: h, t0: time, runs: null, owner: t, wx, na };
     strikes.push(k);
     // the aircraft, for everyone: whose, where they are now (they reach the first bomb's spot `delay` seconds from now),
     // their heading and speed, and how long until they're gone
     const back = S.length / 2 + S.speed * S.delay;
     k.fid = nextId++;   // the flight (its strafing names it, so it's drawn coming from its aircraft)
-    if (S.kind !== 'barrage') ev({ e: 'air', id: k.fid, k: id, t: s, x0: r1(x - Math.cos(h) * back), y0: r1(y - Math.sin(h) * back), a: r3(h), v: S.speed,
+    if (S.kind !== 'barrage' && S.kind !== 'flare') ev({ e: 'air', id: k.fid, k: id, t: s, x0: r1(x - Math.cos(h) * back), y0: r1(y - Math.sin(h) * back), a: r3(h), v: S.speed,
       d: r2(S.delay + S.length / S.speed + 6), tx: r1(x), ty: r1(y), n: S.planes,
       na: k.na, fb: S.flyby ? [r2(Math.max(0, S.delay - S.flyby.before)), S.flyby.near, S.flyby.dur] : 0 });   // whose aircraft (command.js AIRCRAFT): the commander's nation
     for (const o of tanks) if (o.client && o.team === s) pev(o, { e: 'm', text: `${S.name} ordered · ${S.delay} s`, d: 2.5 });
@@ -2384,8 +2448,9 @@ function createGame(opts = {}) {
     '/win [axis|allies] - end the battle, that side winning (default yours)',
     '/time <s> - the battle clock to s seconds left',
     '/break <s> - between battles: the break to s seconds left (0: on to the next now)',
-    '/next <map> [swap|normal] - the next battle\'s map, and which way round',
-    '/map <map> [swap|normal] - that map now: ends this battle and skips the break',
+    '/next <map> [swap|normal] [time] [weather] - the next battle\'s map, which way round, its time of day and weather',
+    '/map <map> [swap|normal] [time] [weather] - that map now: ends this battle and skips the break',
+    `    time: ${Object.keys(COND.TIMES).join(', ')} · weather: ${Object.keys(COND.WEATHER).join(', ')} (left out: at random)`,
     '/cap <point|all> [axis|allies|none] - give a point (or every objective) to a side',
     '/lines - which lines are open and who attacks down each',
     '/tp <point>|<x> <y> - move your tank there',
@@ -2413,8 +2478,18 @@ function createGame(opts = {}) {
         phaseEnd = time + Math.max(0, s); return `Next battle in ${Math.max(0, s)} s.`;
       }
       case 'next': case 'map': {
-        if (!a[0] || !opts.chooseNext) return 'Usage: /' + cmd + ' <map> [swap|normal]';
-        const { name: r, error } = opts.chooseNext(a[0], a[1] ? /^swap/i.test(a[1]) : null);
+        const use = 'Usage: /' + cmd + ' <map> [swap|normal] [time] [weather]';
+        if (!a[0] || !opts.chooseNext) return use;
+        // the rest, in any order: which way round, the time of day, the weather
+        let swap = null; const want = {};
+        for (const w of a.slice(1).map(x => x.toLowerCase()).filter(Boolean)) {
+          if (/^swap/.test(w)) swap = true;
+          else if (/^normal/.test(w)) swap = false;
+          else if (COND.TIMES[w]) want.t = w;
+          else if (COND.WEATHER[w]) want.w = w;
+          else return `${use}. Times: ${Object.keys(COND.TIMES).join(', ')}. Weather: ${Object.keys(COND.WEATHER).join(', ')}.`;
+        }
+        const { name: r, error } = opts.chooseNext(a[0], swap, want.t || want.w ? want : null);
         if (error) return error;
         if (phase === 'end') nextMap = opts.pickNext();
         if (cmd.toLowerCase() === 'map') {
@@ -2442,9 +2517,9 @@ function createGame(opts = {}) {
       }
       case 'supply': {
         if (!COMMAND_ON) return 'No commanders on this map.';
-        const side = sideArg(a[1], t), n = a[0] != null && a[0] !== '' ? Number(a[0]) : CMD_CAP;
+        const side = sideArg(a[1], t), n = a[0] != null && a[0] !== '' ? Number(a[0]) : capOf(side);
         if (!side || !Number.isFinite(n)) return 'Usage: /supply [n|+n] [axis|allies]';
-        stock[side] = clamp(/^\+/.test(a[0] || '') ? stock[side] + n : n, 0, CMD_CAP);   // +n adds
+        stock[side] = clamp(/^\+/.test(a[0] || '') ? stock[side] + n : n, 0, capOf(side));   // +n adds
         for (const id in strikeCool[side]) strikeCool[side][id] = 0;
         return `${side}: ${Math.floor(stock[side])} supplies, strikes ready.`;
       }
@@ -2687,11 +2762,13 @@ function createGame(opts = {}) {
     const myTeam = t ? t.team : client.lockTeam;
     // the commander, for your own side: [stockpile, commander's name ('' none), 1 if it's you, seconds until each
     // strike (command.js strikeIds order) can be ordered again, your side's strikes on their way: [x, y, heading,
-    // seconds until the aircraft reach the area, strike index]], the most it can stockpile
+    // seconds until the aircraft reach the area, strike index]], the most it can stockpile, supplies a second it is gaining
     if (COMMAND_ON && stock[myTeam] != null) snap.cm = [Math.floor(stock[myTeam]), cmdr[myTeam] ? cmdr[myTeam].name : '', cmdr[myTeam] && cmdr[myTeam] === t ? 1 : 0,
       CMD.strikeIds().map(id => Math.max(0, Math.ceil((strikeCool[myTeam][id] || 0) - time))),
       strikes.filter(k => k.team === myTeam).map(k => [r1(k.x), r1(k.y), r3(k.a), r1(Math.max(0, k.t0 + k.S.delay - time)), CMD.strikeIds().indexOf(k.sid)]),
-      CMD_CAP];
+      capOf(myTeam), r2(gain[myTeam] || 0)];
+    // flares burning (for everyone): [x, y, radius, seconds left, seconds each burns]
+    if (lights.length) snap.fl = lights.map(l => [r1(l.x), r1(l.y), l.r, r1(Math.max(0, l.end - time)), l.burn]);
     if (includeBoard) snap.lb = tanks.filter(k => !k.dummy).map(k => [k.id, TEAM_IDS.indexOf(k.team), k.name, k.score, k.kills, k.deaths, k.rank, k.alive ? 1 : 0,
       k.team === myTeam ? Math.round(logiLoad(k)) : -1, k.cls ? k.cls.faction : k.nation || '']);
     if (t) {

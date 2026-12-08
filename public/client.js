@@ -403,7 +403,7 @@ canvas.addEventListener('wheel', e => {
   e.preventDefault();
   if (state !== 'play' || showBoard) return;
   if (buildUI && buildUI.sel >= 0) { buildUI.a += Math.sign(e.deltaY) * BUILD_TURN; return; }   // turn what you're about to build
-  if (cmdUI) { const a = cmdAim(); if (a) cmdUI.h = a.h + Math.sign(e.deltaY) * BUILD_TURN; return; }   // turn the strike area
+  if (cmdUI) { const a = cmdAim(); if (a && strikeFlies(a.it.S)) cmdUI.h = a.h + Math.sign(e.deltaY) * BUILD_TURN; return; }   // turn the strike area (aircraft only)
   const f = Math.pow(1.15, -Math.sign(e.deltaY));
   if (view2.sight) view2.sightZoom = clamp(view2.sightZoom * f, SIGHT_MIN, SIGHT_MAX);
   else view2.zoom = clamp(view2.zoom * f, 1, ZOOM_MAX);
@@ -524,11 +524,13 @@ const Sound = (() => {
   };
 
   // ---- voice building blocks ----
-  function voice(vol, dn, delay) {
+  function voice(vol, dn, delay, pan) {   // pan: optional, -1 (left) .. 1 (right)
     const t = ac.currentTime + 0.005 + delay;
     const out = ac.createGain(); out.gain.value = vol;
     const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 700 + 17000 * Math.pow(1 - dn, 2.4);
-    out.connect(lp); lp.connect(master);
+    out.connect(lp);
+    if (pan && ac.createStereoPanner) { const pn = ac.createStereoPanner(); pn.pan.value = clamp(pan, -0.85, 0.85); lp.connect(pn); pn.connect(master); }
+    else lp.connect(master);
     const wet = ac.createGain(); wet.gain.value = 0.3 + 0.9 * dn;
     lp.connect(wet); wet.connect(verbIn);
     return { out, t };
@@ -1065,6 +1067,33 @@ const Sound = (() => {
   // ---- sound recipes ----
   const R = {
     // S: 1 a rack's rocket .. 1.8 the Sturmtiger's 380mm: lower, longer, with a heavy launch thump
+    // a Katyusha rocket leaving its rail: the 'Stalin organ' howl. Detuned voices like organ pipes shriek up as the
+    // motor lights, then wail slowly down, warbling as the motor chugs, over a rushing roar. One every moment or
+    // so (they fire one after another) and the howls run together into one long, rising and falling wail.
+    launch(o) {
+      const t = o.t, dur = 1.9;
+      for (const [f, v] of [[340, 0.1], [353, 0.09], [512, 0.065], [684, 0.04]]) {
+        const s = ac.createOscillator(); s.type = 'sawtooth';
+        s.frequency.setValueAtTime(f * 0.55, t);
+        s.frequency.exponentialRampToValueAtTime(f * 1.9, t + 0.35);    // the shriek as it lights
+        s.frequency.exponentialRampToValueAtTime(f * 1.25, t + dur);    // and the long wail down
+        const lfo = ac.createOscillator(), lg = ac.createGain();       // the motor's chugging warble
+        lfo.frequency.value = 15 + Math.random() * 8; lg.gain.value = f * 0.05;
+        lfo.connect(lg); lg.connect(s.frequency);
+        const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = f * 2.2; bp.Q.value = 0.9;
+        const g = ac.createGain(); env(g, t, v, 0.12, dur);
+        s.connect(bp); bp.connect(g); g.connect(o.out);
+        s.start(t); lfo.start(t); s.stop(t + dur + 0.2); lfo.stop(t + dur + 0.2);
+      }
+      nz(o, 'bandpass', 700, 2400, 0.4, 0.4, 0.05, 1.6);              // the motor's rushing roar
+      nz(o, 'lowpass', 1200, 300, 1.5, 0.5, 0.03, 1.5, true);
+    },
+    flare(o) {   // a star shell bursting overhead: a sharp crack, then the flare catching with a long fizzing hiss
+      nz(o, 'lowpass', 2400, 300, 0.25, 0.9, 0.002, 0.3, true);
+      osc(o, 'sine', 160, 60, 0.2, 0.5, 0.002, 0.25);
+      nz(o, 'highpass', 3200, 5200, 2.2, 0.32, 0.25, 2.2, false, 0.12);
+      nz(o, 'bandpass', 1400, 900, 2.2, 0.16, 0.3, 2.0, false, 0.15);
+    },
     rocket(o, S = 1) {
       const L = Math.min(1.8, S);
       osc(o, 'sine', 95 / L, 40 / L, 0.3 * L, 0.9, 0.003, 0.35 * L);
@@ -1178,7 +1207,7 @@ const Sound = (() => {
   // how steeply each kind fades over its range (HEAR): loudness x (1 - dn)^this. Most sounds 1.5; a shell's zip is
   // only a loud tear close by, fading fast to a faint hiss
   const FALL = { zip: 2.6 };
-  const COST = { mortar: 0.6, whistle: 0.4, zip: 0.4, ricochet: 0.8, bounce: 1.5, cannon: 1, boom: 4, rocket: 1.5, mg: 0.3, hit: 0.6, clank: 0.6, reload: 0.5 };
+  const COST = { launch: 1.2, flare: 1, mortar: 0.6, whistle: 0.4, zip: 0.4, ricochet: 0.8, bounce: 1.5, cannon: 1, boom: 4, rocket: 1.5, mg: 0.3, hit: 0.6, clank: 0.6, reload: 0.5 };
 
   // vol: loudness at the source; dn: 0 (on top of you) .. 1 (edge of hearing)
   api.play = (kind, vol = 1, dn = 0, S = 1, own = false, x1) => {
@@ -1193,7 +1222,7 @@ const Sound = (() => {
     }
     // sound travels: far shots arrive late. A zip is timed to its shell's explosion (boom), so it's delayed by the
     // same distance on the boom's scale, and never arrives after its own burst
-    const o = voice(v, dn, dn * 0.6 * (kind === 'zip' ? HEAR.zip / HEAR.boom : 1));
+    const o = voice(v, dn, dn * 0.6 * (kind === 'zip' ? HEAR.zip / HEAR.boom : 1), kind === 'launch' && x1 ? x1.pan : 0);
     R[kind](o, S, own, x1);
   };
   // aircraft passing: n single engines' worth of rough, slightly detuned drone (they beat against each other), with
@@ -1319,7 +1348,7 @@ function warmGunSounds(dt) {
   }
 }
 // how far each sound carries (world units); guns carry 1.5x as far as they used to
-const HEAR = { mortar: 2600, whistle: 650, zip: 2000, ricochet: 2200, bounce: 400, cannon: 5700, boom: 3800, rocket: 3000, mg: 3000, hit: 1500, clank: 1500, reload: 400 };
+const HEAR = { launch: 5700, flare: 3000, mortar: 2600, whistle: 650, zip: 2000, ricochet: 2200, bounce: 400, cannon: 5700, boom: 3800, rocket: 3000, mg: 3000, hit: 1500, clank: 1500, reload: 400 };
 // everyone else's guns (main guns, MGs, rockets) play at this fraction of their volume, so your own stand out
 const GUN_SOUNDS = { cannon: 1, mg: 1, rocket: 1 };   // at SET.otherGuns of their volume (settings; default 0.65)
 // the battle is heard once you've joined it, and from the choose-a-side menu over it; not from the theatre map
@@ -1509,6 +1538,10 @@ function onMessage(m) {
   if (m.bt !== undefined) battleLeft = m.bt;
   tickets = m.tk || null;
   cmd = m.cm || null;
+  const was = flaresV;
+  flaresV = (m.fl || []).map(([x, y, r, left, burn]) => ({ x, y, r, end: now + left, burn }));
+  // one that's just burst (new since the last snapshot, near the start of its burn): heard popping and fizzing
+  for (const f of flaresV) if (f.end - now > f.burn - 1 && !was.some(q => Math.abs(q.x - f.x) < 1 && Math.abs(q.y - f.y) < 1)) soundAt('flare', f.x, f.y, 0.9);
   suddenDeath = !!m.sd;
   if (m.lg !== undefined) { logi = m.lg; logiAt = performance.now() / 1000; }
 }
@@ -1576,7 +1609,8 @@ let spots = [], markWheel = null;
 const MARK_SLOTS = CAT_ORDER.slice();
 MARK_SLOTS.splice(Math.ceil(MARK_SLOTS.length / 2), 0, 'cancel');
 function addSpot(e) {
-  spots.push({ x: e.x, y: e.y, c: e.c, by: e.by, t: now });
+  // id: the vehicle it's on (the marker follows it while it's in sight); d: how long it lasts
+  spots.push({ x: e.x, y: e.y, c: e.c, by: e.by, t: now, id: e.id, len: e.d || SPOT_LEN });
   if (spots.length > 12) spots.shift();
   Sound.tone(e.c < 0 ? [740, 880] : [988, 740], 0.06, 0.05);
 }
@@ -1611,9 +1645,10 @@ function drawMarkWheel() {
   ctx.restore();
 }
 function drawSpots() {
-  spots = spots.filter(mk => now - mk.t < SPOT_LEN);
+  spots = spots.filter(mk => now - mk.t < mk.len);
   for (const mk of spots) {
-    const age = now - mk.t, a = clamp(age / 0.2, 0, 1) * clamp((SPOT_LEN - age) / 1.5, 0, 1);
+    if (mk.id != null) { const t = vTanks.find(q => q.id === mk.id); if (t) { mk.x = t.x; mk.y = t.y; } }
+    const age = now - mk.t, a = clamp(age / 0.2, 0, 1) * clamp((mk.len - age) / 1.5, 0, 1);
     let sx = W / 2 + (mk.x - cam.x) * cam.scale, sy = H / 2 + (mk.y - cam.y) * cam.scale;
     const s = 12, off = sx < 30 || sx > W - 30 || sy < 30 || sy > H - 30, ping = mk.c < 0;   // (ping: a quick mark, amber)
     const ang = Math.atan2(mk.y - cam.y, mk.x - cam.x), ux = Math.cos(ang), uy = Math.sin(ang);
@@ -1923,6 +1958,12 @@ const CONDS = window.ZCOND || { TIMES: { day: { name: 'Day', sight: 1, light: '#
 let cond = { t: 'day', w: 'clear' };
 let frameDt = 0.016;
 const precip = { drops: [], kind: '', camX: 0, camY: 0 };
+// flares burning over the field (the snapshot's fl): { x, y, r, end, burn }; how bright one is now (0..1: it
+// flickers, and fades as it burns out)
+let flaresV = [];
+const flareBright = f => { const left = f.end - now; return left <= 0 ? 0 : clamp(left / 2, 0, 1) * (0.9 + 0.1 * Math.sin(now * 23 + f.x)); };
+// is (x, y) lit by a flare?
+const flareLit = (x, y) => flaresV.some(f => f.end > now && Math.hypot(x - f.x, y - f.y) < f.r);
 function condParts() { return [CONDS.TIMES[cond.t] || CONDS.TIMES.day, CONDS.WEATHER[cond.w] || CONDS.WEATHER.clear]; }
 // do the conditions darken or veil the ground at all (anything but a clear day)?
 function condDark() { const [T, Wt] = condParts(); return !!(T.veil || Wt.veil || (T.light && T.light !== '#ffffff') || Wt.light); }
@@ -1931,7 +1972,7 @@ const condSightR = () => 900 * (you ? you.fov : 1.1) * CONDS.sightOf(cond);
 // how clearly a spot in the world shows through the veil: 1 inside your sight, down to 1 - veilA well beyond it
 function condVisibility(x, y) {
   const [T, Wt] = condParts(), v = Math.max(T.veilA || 0, Wt.veilA || 0), me = myTank();
-  if (!v || !me) return 1;
+  if (!v || !me || (flaresV.length && flareLit(x, y))) return 1;   // a flare over it: seen as by day
   const R = condSightR(), d = Math.hypot(x - me.x, y - me.y);
   return 1 - v * clamp((d - R * 0.7) / (R * 0.4), 0, 1);
 }
@@ -1946,7 +1987,9 @@ function drawConditions(fade) {
   // light: multiply the whole scene (time, then weather). The time's light eases off inside your sight circle,
   // halfway back to full light, so what you can see reads clearly while the dark closes in beyond it
   // headlight beams in view: the darkness and the veil are drawn on a layer with the beams cut out of it
-  const beams = condDark() ? headBeams() : null, dst = beams ? beamLayer() : ctx;
+  // and the pools of light under flares, the same way
+  const hb = condDark() ? headBeams() : null, fp = condDark() ? flarePools() : null;
+  const beams = hb || fp ? { b: hb || [], f: fp || [] } : null, dst = beams ? beamLayer() : ctx;
   if (beams) { dst.globalCompositeOperation = 'copy'; dst.fillStyle = '#ffffff'; dst.fillRect(0, 0, W, H); }
   for (const l of [T.light, Wt.light]) {
     if (!l || l === '#ffffff') continue;
@@ -1960,7 +2003,7 @@ function drawConditions(fade) {
     ctx.fillRect(0, 0, W, H);
   }
   if (beams) {   // the beams light the ground back up to full, then the dark layer multiplies over the scene
-    dst.globalCompositeOperation = 'lighter'; drawBeams(dst, beams, 1);
+    dst.globalCompositeOperation = 'lighter'; drawLights(dst, beams, 1);
     ctx.globalCompositeOperation = 'multiply'; ctx.drawImage(dst.canvas, 0, 0, W, H);
   }
   ctx.globalCompositeOperation = 'source-over';
@@ -1974,14 +2017,14 @@ function drawConditions(fade) {
     g.addColorStop(0, hexA(v.veil, 0)); g.addColorStop(0.6, hexA(v.veil, va * 0.6)); g.addColorStop(1, hexA(v.veil, va));
     if (beams) {   // the veil with the beams cut out of it
       dst.globalCompositeOperation = 'copy'; dst.fillStyle = g; dst.fillRect(0, 0, W, H);
-      dst.globalCompositeOperation = 'destination-out'; drawBeams(dst, beams, 1);
+      dst.globalCompositeOperation = 'destination-out'; drawLights(dst, beams, 1);
       ctx.drawImage(dst.canvas, 0, 0, W, H);
     } else { ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); }
   }
   if (beams) {   // the beam itself, faint in the air (stronger in rain and fog), and each lamp's glare
     ctx.globalCompositeOperation = 'lighter';
-    drawBeams(ctx, beams, (Wt.haze ? 0.16 : 0.08));
-    for (const b of beams) {
+    drawBeams(ctx, beams.b, (Wt.haze ? 0.16 : 0.08));
+    for (const b of beams.b) {
       const rr = 16 * sc, gl = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, rr);
       gl.addColorStop(0, `rgba(${CONDS.HEADLIGHTS.color},0.95)`); gl.addColorStop(1, `rgba(${CONDS.HEADLIGHTS.color},0)`);
       ctx.fillStyle = gl; ctx.fillRect(b.x - rr, b.y - rr, rr * 2, rr * 2);
@@ -2015,7 +2058,7 @@ function drawConditions(fade) {
   ctx.restore();
 }
 // soft round glows, drawn once and stretched (and faded with globalAlpha) wherever one is needed
-const GLOWS = { fire: ['rgba(255,200,120,1)', 'rgba(255,140,60,0)'], tracer: ['rgba(255,210,150,1)', 'rgba(255,160,80,0)'] };
+const GLOWS = { flare: ['rgba(255,250,235,1)', 'rgba(255,240,210,0)'], fire: ['rgba(255,200,120,1)', 'rgba(255,140,60,0)'], tracer: ['rgba(255,210,150,1)', 'rgba(255,160,80,0)'] };
 const glowSprites = {};
 function glowSprite(id) {
   const had = glowSprites[id];
@@ -2040,6 +2083,43 @@ function headBeams() {
     }
   }
   return out.length ? out : null;
+}
+// the flares themselves, over the spot they light and sinking slowly as they burn (drawn as an offset up the
+// screen, like the aircraft), with a thin trail of smoke above
+function drawFlares() {
+  for (const f of flaresV) {
+    const a = flareBright(f);
+    if (a <= 0 || !inView(f.x, f.y, f.r)) continue;
+    const q = clamp((f.end - now) / f.burn, 0, 1), x = f.x + Math.sin(now * 0.4 + f.y) * 8, y = f.y - (60 + 220 * q);
+    ctx.save();
+    ctx.strokeStyle = `rgba(210,210,205,${0.25 * a})`; ctx.lineWidth = 3;   // the smoke trail it leaves as it sinks
+    ctx.beginPath(); ctx.moveTo(x, y - 3); ctx.quadraticCurveTo(x - 10, y - 60, x + 4, y - 60 - 160 * (1 - q)); ctx.stroke();
+    ctx.globalCompositeOperation = 'lighter';   // the burning flare: a hard white point and its glare
+    const rr = 26 * a; ctx.globalAlpha = a;
+    ctx.drawImage(glowSprite('flare'), x - rr, y - rr, rr * 2, rr * 2);
+    ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(x, y, 2.6, 0, TAU); ctx.fill();
+    ctx.restore();
+  }
+}
+// the pools of light under the flares in view: [{ x, y, r, a }] in screen pixels, a: brightness
+const FLARE_LIGHT = '255,246,226';
+function flarePools() {
+  const out = [], sc = cam.scale;
+  for (const f of flaresV) {
+    const a = flareBright(f), r = f.r * sc, x = W / 2 + (f.x - cam.x) * sc, y = H / 2 + (f.y - cam.y) * sc;
+    if (a <= 0 || x < -r || y < -r || x > W + r || y > H + r) continue;
+    out.push({ x, y, r, a });
+  }
+  return out.length ? out : null;
+}
+// the beams and the flares' pools of light together (L: { b: beams, f: pools }), at strength a
+function drawLights(c, L, a) {
+  drawBeams(c, L.b, a);
+  for (const p of L.f) {
+    const g = c.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r), k = a * p.a;
+    g.addColorStop(0, `rgba(${FLARE_LIGHT},${k})`); g.addColorStop(0.55, `rgba(${FLARE_LIGHT},${k * 0.8})`); g.addColorStop(1, `rgba(${FLARE_LIGHT},0)`);
+    c.fillStyle = g; c.fillRect(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2);
+  }
 }
 // each beam: a cone fading with distance, brightest along its middle; a = strength (1 for the masks)
 function drawBeams(c, beams, a) {
@@ -2748,7 +2828,7 @@ function handleEvent(e) {
     case 'ml': addLob(e); break;
     case 'sf': strafeFx(e); break;
     case 'bl': bombLanded(e); break;
-    case 'af': distantGuns(e.n || 1); break;
+    case 'af': distantGuns(e); break;
     case 'air': planesV.set(e.id, Object.assign({}, e, { t0: now })); planesHeard(e); break;
     case 'bf': addP(e.x, e.y, 0, 0, 0.1, 22, '#fff1b8', 'flash'); soundAt('cannon', e.x, e.y, 0.9, 1.2); break;
     case 'sp': addP(e.x, e.y, rand(-60, 60), rand(-60, 60), 0.2, 3, '#ffd27a', 'spark'); break;
@@ -4177,7 +4257,7 @@ function drawWrecks() {
 const lobsV = new Map();   // id -> { sx, sy, tx, ty, t0, dur, s, wh }
 function addLob(e) {
   if (lobsV.has(e.id)) return;
-  const L = { sx: e.sx, sy: e.sy, tx: e.tx, ty: e.ty, t0: now, dur: e.d, s: e.s || 70, wh: false, fa: !!e.fa, shell: e.k === 's', fl: e.fl || e.d, h0: PLANE_H };
+  const L = { sx: e.sx, sy: e.sy, tx: e.tx, ty: e.ty, t0: now, dur: e.d, s: e.s || 70, wh: false, team: e.t, mk: e.mk || 14, fa: !!e.fa, shell: e.k === 's' || e.k === 'r', rocket: e.k === 'r', fl: e.fl || e.d, h0: PLANE_H };
   // a bomb: from under its aircraft as that's drawn in the air (planeAt), at its height
   const P = e.fa && e.f ? planesV.get(e.f) : null;
   if (P) {
@@ -4196,15 +4276,24 @@ function lobAt(L, p) {   // ground position, and height (drawn as an offset up t
   const dist = Math.hypot(L.tx - L.sx, L.ty - L.sy);
   return { x: lerp(L.sx, L.tx, p), y: lerp(L.sy, L.ty, p), h: Math.sin(Math.PI * p) * Math.min(420, 120 + dist * 0.35) };
 }
-// a salvo of artillery firing, far off behind the lines (the 'af' events): each gun a faint, dull thump, heard by
-// everyone, a little apart, from somewhere off to one side or the other
-function distantGuns(n) {
+// a salvo of artillery firing, behind the lines (the 'af' events: e.n guns of e.mm, at e.gx, e.gy): each gun a
+// deep, heavy boom, heard by everyone, a little apart, panned toward where the guns are (so you can tell whose
+// side they're on). ARTY_HEARD: how far off they sound (0 on top of you .. 1 the edge of hearing) and how loud
+const ARTY_HEARD = { dn: 0.5, vol: 1.1 };
+function distantGuns(e) {
   if (!hearBattle()) return;
-  const pan = rand(-0.5, 0.5);
+  const dx = e.gx != null ? e.gx - cam.x : rand(-1, 1), pan = clamp(dx / 2500, -0.75, 0.75);
   let at = 0;
-  for (let i = 0; i < n; i++) {
-    at += rand(70, 280);
-    setTimeout(() => Sound.play('cannon', 0.9, 0.8, 1.6, false, { mm: 105, v: 1, pan: pan + rand(-0.1, 0.1) }), at);
+  if (e.r) {   // rockets: the launchers' howl, a rocket every moment or so, rippling off
+    for (let i = 0; i < (e.n || 1); i++) {
+      at += rand(60, 160);
+      setTimeout(() => Sound.play('launch', ARTY_HEARD.vol, ARTY_HEARD.dn, 1, false, { pan: pan + rand(-0.08, 0.08) }), at);
+    }
+    return;
+  }
+  for (let i = 0; i < (e.n || 1); i++) {
+    at += rand(90, 320);
+    setTimeout(() => Sound.play('cannon', ARTY_HEARD.vol, ARTY_HEARD.dn, 1.6, false, { mm: e.mm || 105, v: 1, pan: pan + rand(-0.08, 0.08) }), at);
   }
 }
 // bombs that have landed and lie there, their fuzes burning (the 'bl' events), until they go off
@@ -4232,39 +4321,42 @@ function drawBombsDown() {
     ctx.restore();
   }
 }
-// the landing markers, on the ground (under vehicles)
+// the landing markers, over everything on the ground (vehicles, bushes, trees), in the colour of the side that
+// fired it
 function drawLobMarks() {
   for (const [id, L] of lobsV) {
     const p = (now - L.t0) / L.dur;
     if (p >= 1.15) { lobsV.delete(id); continue; }
-    if (p >= 1 || !inView(L.tx, L.ty, 60)) continue;
+    if (p >= 1 || !inView(L.tx, L.ty, 60 + L.mk)) continue;
     // the whistle, for anyone near where it comes down
     const left = L.dur * (1 - p);
     if (!L.wh && (L.shell ? left <= L.fl : left < 2.4)) { L.wh = true; soundAt(L.shell ? 'zip' : 'whistle', L.tx, L.ty, L.shell ? 0.8 : 0.7, left); }   // a shell zips in, a bomb whistles
     // a ring, and a disc inside it that grows from nothing to fill it as the bomb comes down
-    const R = 14;
+    const R = L.mk, col = (TEAMS[L.team] && TEAMS[L.team].mini) || '#ff6e46';
     ctx.save();
-    ctx.fillStyle = 'rgba(255,110,70,0.55)';
+    ctx.fillStyle = hexA(col, 0.6);
     ctx.beginPath(); ctx.arc(L.tx, L.ty, R * clamp(p, 0, 1), 0, TAU); ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.lineWidth = 4;
     ctx.beginPath(); ctx.arc(L.tx, L.ty, R, 0, TAU); ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,110,70,0.9)'; ctx.lineWidth = 2;
+    ctx.strokeStyle = hexA(col, 0.95); ctx.lineWidth = 2;
     ctx.stroke();
     ctx.restore();
   }
 }
 // the bombs themselves, over everything (they fly above the trees)
-function drawLobs() {
+// body: only the mortar bombs, shells and rockets themselves, no shadows or smoke (drawn again over their tracers when
+// those glow through the dark, so a shell still looks like a shell)
+function drawLobs(body) {
   for (const L of lobsV.values()) {
     const p = (now - L.t0) / L.dur;
-    if (p < 0 || p >= 1) continue;
+    if (p < 0 || p >= 1 || (body && L.fa)) continue;
     const a = lobAt(L, p), b = lobAt(L, Math.min(1, p + 0.02));
-    if (L.shell) { if (a.q > 0) drawArtyShell(a, b); continue; }
+    if (L.shell) { if (a.q > 0) (L.rocket ? drawRocketIn : drawArtyShell)(a, b, body); continue; }
     if (!inView(a.x, a.y - a.h, 40) && !inView(a.x, a.y, 40)) continue;
     const k = 1 + a.h / 300;   // nearer the camera at the top of its arc
     ctx.save();
     ctx.fillStyle = 'rgba(0,0,0,0.25)';   // the shadow
-    ctx.beginPath(); ctx.ellipse(a.x, a.y, 4, 2.5, 0, 0, TAU); ctx.fill();
+    if (!body) { ctx.beginPath(); ctx.ellipse(a.x, a.y, 4, 2.5, 0, 0, TAU); ctx.fill(); }
     ctx.translate(a.x, a.y - a.h); ctx.rotate(Math.atan2((b.y - b.h) - (a.y - a.h), b.x - a.x)); ctx.scale(k, k);
     ctx.fillStyle = '#2b2c28'; ctx.strokeStyle = '#111'; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.ellipse(0, 0, 5, 2.6, 0, 0, TAU); ctx.fill(); ctx.stroke();
@@ -4272,14 +4364,80 @@ function drawLobs() {
     ctx.restore();
   }
 }
+// a mortar bomb's or artillery shell's tracer, like a tank shell's (drawBullet): a trail along the way it has
+// just come, red for the Allies' rounds and white-yellow for the Axis', with a hot core near its head. Drawn
+// over the time of day and weather when those darken the field (they give off light). Rockets (a Katyusha's)
+// too, behind their motor's flame. Not for air-dropped bombs.
+const LOB_TRACER = { mortar: 0.22, shell: 0.12, width: 2.4 };   // seconds of flight the trail spans, its core's width
+function drawLobTracers() {
+  for (const L of lobsV.values()) {
+    if (L.fa) continue;
+    const p = (now - L.t0) / L.dur;
+    if (p <= 0 || p >= 1) continue;
+    const span = (L.shell ? LOB_TRACER.shell : LOB_TRACER.mortar) / L.dur, N = 8, pts = [];
+    for (let i = N; i >= 0; i--) {
+      const q = p - span * i / N;
+      if (q < 0) continue;
+      const a = lobAt(L, q);
+      if (L.shell && !(a.q > 0)) continue;
+      pts.push([a.x, a.y - a.h]);
+    }
+    if (pts.length < 2) continue;
+    {   // it ends at the round's tail, not over the round itself
+      const h = pts[pts.length - 1], g = pts[pts.length - 2], d = Math.hypot(h[0] - g[0], h[1] - g[1]), back = L.rocket ? 22 : L.shell ? 7 : 6;   // (a rocket's: behind its flame)
+      if (d > 0) { const f = Math.min(back, d * 0.9) / d; h[0] -= (h[0] - g[0]) * f; h[1] -= (h[1] - g[1]) * f; }
+    }
+    const [hx, hy] = pts[pts.length - 1], [tx, ty] = pts[0];
+    if (!inView(hx, hy, 160)) continue;
+    const su = L.team === 'allies', w = LOB_TRACER.width;
+    const path = from => { ctx.beginPath(); ctx.moveTo(pts[from][0], pts[from][1]); for (let i = from + 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]); };
+    ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const grad = ctx.createLinearGradient(tx, ty, hx, hy);
+    grad.addColorStop(0, su ? 'rgba(240,50,25,0)' : 'rgba(255,160,40,0)');
+    grad.addColorStop(1, su ? 'rgba(240,60,30,0.7)' : 'rgba(255,165,45,0.7)');
+    ctx.strokeStyle = grad; ctx.lineWidth = w * 3; path(0); ctx.stroke();
+    const mid = Math.floor(pts.length / 2), [mx, my] = pts[mid];
+    const core = ctx.createLinearGradient(mx, my, hx, hy);
+    core.addColorStop(0, su ? 'rgba(255,150,120,0)' : 'rgba(255,245,200,0)');
+    core.addColorStop(1, su ? '#ffd0bc' : '#fffbe6');
+    ctx.strokeStyle = core; ctx.lineWidth = w; path(mid); ctx.stroke();
+    ctx.restore();
+  }
+}
+// a rocket coming in (a Katyusha's: round 'rocket'; a: where it is, b: a moment later): a long finned body, its
+// motor's flame and a trail of smoke behind it, and its shadow on the ground
+function drawRocketIn(a, b, body) {   // body: only the rocket and its flame (no shadow, no smoke)
+  if (!inView(a.x, a.y - a.h, 220) && !inView(a.x, a.y, 220)) return;
+  const ang = Math.atan2((b.y - b.h) - (a.y - a.h), b.x - a.x), x = a.x, y = a.y - a.h;
+  ctx.save();
+  if (!body) {
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.beginPath(); ctx.ellipse(a.x, a.y, 9, 2.5, Math.atan2(b.y - a.y, b.x - a.x), 0, TAU); ctx.fill();
+  }
+  ctx.translate(x, y); ctx.rotate(ang);
+  if (!body) {
+    const g = ctx.createLinearGradient(-150, 0, -10, 0);   // the smoke trail
+    g.addColorStop(0, 'rgba(200,195,185,0)'); g.addColorStop(1, 'rgba(200,195,185,0.55)');
+    ctx.strokeStyle = g; ctx.lineWidth = 5; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-150, 0); ctx.lineTo(-10, 0); ctx.stroke();
+  }
+  const fl = 8 + Math.random() * 5;   // the motor's flame
+  ctx.fillStyle = 'rgba(255,200,90,0.95)';
+  ctx.beginPath(); ctx.moveTo(-9, -2.2); ctx.lineTo(-9 - fl, 0); ctx.lineTo(-9, 2.2); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#5a5e4a'; ctx.strokeStyle = '#151511'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(12, 0); ctx.quadraticCurveTo(9, -2.6, 6, -2.6); ctx.lineTo(-9, -2.6); ctx.lineTo(-9, 2.6); ctx.lineTo(6, 2.6); ctx.quadraticCurveTo(9, 2.6, 12, 0);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#3a3c30'; ctx.fillRect(-10, -4.5, 4, 9);   // the fins
+  ctx.restore();
+}
 // an artillery shell in flight (a: where it is, b: a moment later): a pointed shell with a copper band and a faint
 // streak of hot air behind it, and its shadow racing along the ground
-function drawArtyShell(a, b) {
+function drawArtyShell(a, b, noShadow) {
   if (!inView(a.x, a.y - a.h, 140) && !inView(a.x, a.y, 140)) return;
   const ang = Math.atan2((b.y - b.h) - (a.y - a.h), b.x - a.x), x = a.x, y = a.y - a.h;
   ctx.save();
   ctx.fillStyle = 'rgba(0,0,0,0.22)';
-  ctx.beginPath(); ctx.ellipse(a.x, a.y, 7, 2.5, Math.atan2(b.y - a.y, b.x - a.x), 0, TAU); ctx.fill();
+  if (!noShadow) { ctx.beginPath(); ctx.ellipse(a.x, a.y, 7, 2.5, Math.atan2(b.y - a.y, b.x - a.x), 0, TAU); ctx.fill(); }
   ctx.translate(x, y); ctx.rotate(ang);
   const g = ctx.createLinearGradient(-70, 0, -6, 0);
   g.addColorStop(0, 'rgba(230,220,200,0)'); g.addColorStop(1, 'rgba(230,220,200,0.45)');
@@ -4761,12 +4919,13 @@ function renderWorld() {
   drawScenery('buildings');
   drawParticles('bottom');
   for (const o of vObs) if (inView(o.x, o.y, o.r * 1.5)) drawObstacle(o);
-  drawLobMarks();
   drawBombsDown();
   if (!condDark()) for (const b of vBullets) if (inView(b.x, b.y, 30)) drawBullet(b);   // else over the weather
   for (const t of vTanks) if (inView(t.x, t.y, t.r * 4)) drawTankWorld(t);
   drawScenery('overhead');   // bushes, hedges, trees and the woods' canopy
   drawParticles('top');
+  drawLobMarks();   // over the vehicles and the trees, so a warning is never hidden
+  if (!condDark()) drawLobTracers();   // else over the weather
   drawLobs();
   drawStrafes();
   drawPlanes();
@@ -4778,9 +4937,12 @@ function renderWorld() {
 function renderWorldUI() {
   if (condDark()) {   // rounds, tracers, muzzle flashes, fire and sparks shine through the dark and the weather
     for (const b of vBullets) if (inView(b.x, b.y, 30)) drawBullet(b);
+    drawLobTracers();
+    drawLobs(true);   // the shells and bombs back over their tracers
     drawParticles('lit');
     ctx.globalAlpha = 1;
   }
+  drawFlares();   // over the dark: they're what lights it
   if (condDark()) CAP_POINTS.forEach((p, i) => { if (inView(p.x, p.y, p.r + 120) && !pointClosed(i)) drawPointRing(p, i); });
   xrayA = clamp(xrayA + ((armorView && state === 'play' && !escOpen()) ? 1 : -1) * 0.12, 0, 1);   // ~150 ms in, ~150 ms out
   if (xrayA > 0 && you && state === 'play') drawArmorXray();
@@ -5243,18 +5405,27 @@ const planesV = new Map(); // aircraft overhead (the 'air' events)
 const PLANE_H = 260;       // how high the aircraft fly, drawn as an offset up the screen (their bombs fall from it)
 const cmdOk = () => !!(cmd && window.ZCOMMAND && state === 'play' && !phase && you);
 const strikeList = () => ZCOMMAND.strikeIds().map((id, i) => ({ id, i, S: ZCOMMAND.STRIKES[id], cool: (cmd && cmd[3][i]) || 0 }));
-// the battle's weather and time of day on a strike (command.js strikeWeather), and the name of what grounds it
-const strikeWx = it => ZCOMMAND.strikeWeather(it.S, cond);
+// the ones your nation's commander gets (command.js strikeFor), in panel order: what the panel lists and the number keys pick
+const myStrikes = () => { const na = you ? myNation(you.team) : null; return strikeList().filter(it => ZCOMMAND.strikeFor(it.S, na)); };
+// the battle's weather and time of day on a strike (command.js strikeWeather), at (x, y) if given (a flare over
+// it can lift the night), and the name of what grounds it
+const strikeWx = (it, x, y) => ZCOMMAND.strikeWeather(it.S, cond, x != null && flareLit(x, y));
 const condName = id => ((CONDS.TIMES[id] || CONDS.WEATHER[id] || {}).name || id || '').toUpperCase();
-const strikeBlock = it => { const w = strikeWx(it); return w.grounded ? `GROUNDED · ${condName(w.why)}` : cmd[0] < it.S.cost ? 'NOT ENOUGH SUPPLIES' : it.cool > 0 ? `READY IN ${it.cool} S` : ''; };
+// why it can't be ordered (at (x, y), if given), or ''
+const strikeBlock = (it, x, y) => {
+  if (it.S.needs === 'dark' && !(CONDS.darkOf && CONDS.darkOf(cond))) return 'ONLY IN THE DARK';
+  const w = strikeWx(it, x, y);
+  if (w.grounded) return x == null && !ZCOMMAND.strikeWeather(it.S, cond, true).grounded ? `${condName(w.why)} · ONLY UNDER FLARES` : `GROUNDED · ${condName(w.why)}`;
+  return cmd[0] < it.S.cost ? 'NOT ENOUGH SUPPLIES' : it.cool > 0 ? `READY IN ${it.cool} S` : '';
+};
 function pressCommand() {
   if (!cmdOk()) return;
-  if (cmd[2]) { cmdUI = cmdUI ? null : { sel: 0, drag: null }; if (cmdUI) buildUI = null; Sound.tone([cmdUI ? 660 : 520], 0.03, 0.035); return; }
+  if (cmd[2]) { cmdUI = cmdUI ? null : { sel: (myStrikes()[0] || { i: 0 }).i, drag: null }; if (cmdUI) buildUI = null; Sound.tone([cmdUI ? 660 : 520], 0.03, 0.035); return; }
   if (cmd[1]) { bigMessage(`${cmd[1]} is in command`, 1.5); return; }
   send({ t: 'command', do: 'claim' });
 }
-function pickStrike(i) {
-  if (!cmdUI || !strikeList()[i]) return;
+function pickStrike(i) {   // i: the strike's index in strikeIds
+  if (!cmdUI || !myStrikes().some(it => it.i === i)) return;
   cmdUI.sel = i; cmdUI.drag = null;
   Sound.tone([740], 0.03, 0.035);
 }
@@ -5278,15 +5449,17 @@ function cmdAim() {
   const it = strikeList()[cmdUI.sel];
   if (!it) return null;
   const d = cmdUI.drag, p = d || cmdPoint(), x = clamp(p.wx, 0, WORLD), y = clamp(p.wy, 0, WORLD);
-  let h = cmdUI.h ?? rearHeading(x, y);   // turned with the wheel, else from the rear
-  if (d && Math.hypot(mouse.x - d.sx, mouse.y - d.sy) > 14) { const q = cmdPoint(); h = Math.atan2(q.wy - y, q.wx - x); }
-  return { it, x, y, h, ok: !strikeBlock(it) };
+  // aircraft: turned with the wheel or dragged out, else from the rear; artillery always fires from the rear
+  const fly = strikeFlies(it.S);
+  let h = (fly && cmdUI.h) ?? rearHeading(x, y);
+  if (fly && d && Math.hypot(mouse.x - d.sx, mouse.y - d.sy) > 14) { const q = cmdPoint(); h = Math.atan2(q.wy - y, q.wx - x); }
+  return { it, x, y, h, ok: !strikeBlock(it, x, y) };
 }
 function placeStrike() {
   const a = cmdAim();
   if (cmdUI) cmdUI.drag = null;
   if (!a) return;
-  if (!a.ok) { const why = strikeBlock(a.it); bigMessage(why.charAt(0) + why.slice(1).toLowerCase(), 1.2); Sound.tone([196], 0.06, 0.04); return; }
+  if (!a.ok) { const why = strikeBlock(a.it, a.x, a.y); bigMessage(why.charAt(0) + why.slice(1).toLowerCase(), 1.2); Sound.tone([196], 0.06, 0.04); return; }
   send({ t: 'command', do: 'strike', k: a.it.id, x: Math.round(a.x), y: Math.round(a.y), h: Math.round(a.h * 1000) / 1000 });
   cmdUI = null;
 }
@@ -5294,7 +5467,7 @@ addEventListener('keydown', e => {   // capture: ahead of the AP/APCR keys and t
   if (!cmdUI || state !== 'play' || e.target.tagName === 'INPUT' || escOpen()) return;
   const k = e.key.toLowerCase();
   if (k === 'escape') { e.preventDefault(); e.stopImmediatePropagation(); cmdUI = null; return; }
-  if (/^[1-9]$/.test(k)) { e.stopImmediatePropagation(); if (!e.repeat) pickStrike(+k - 1); }
+  if (/^[1-9]$/.test(k)) { e.stopImmediatePropagation(); if (!e.repeat) { const it = myStrikes()[+k - 1]; if (it) pickStrike(it.i); } }
 }, true);
 // mouse: true if the command panel took the event
 function cmdMouseDown(e) {
@@ -5320,12 +5493,15 @@ function pillPath(S, x, y, h, k = 1, ox = 0, oy = 0) {
   ctx.arc(cx - ca * hl, cy - sa * hl, R, h + Math.PI / 2, h + Math.PI * 1.5);
   ctx.closePath();
 }
-// the area, its centre line, and an arrowhead past its far end the way the aircraft are going
+// does strike S fly in (aircraft, with a heading the commander can set), or is it the artillery's (no direction)?
+const strikeFlies = S => S.kind !== 'barrage' && S.kind !== 'flare';
+// the area, and for aircraft its centre line and an arrowhead past its far end the way they are going
 function drawStick(S, x, y, h, fill, line) {
   const L = S.length / 2 + 70, sc = Math.max(0.4, cam.scale);
   ctx.save();
   pillPath(S, x, y, h); ctx.fillStyle = fill; ctx.fill();
   ctx.strokeStyle = line; ctx.lineWidth = 3 / sc; ctx.stroke();
+  if (!strikeFlies(S)) { ctx.restore(); return; }
   ctx.lineWidth = 2 / sc; ctx.setLineDash([14, 10]);
   ctx.beginPath(); ctx.moveTo(x - Math.cos(h) * L, y - Math.sin(h) * L); ctx.lineTo(x + Math.cos(h) * L, y + Math.sin(h) * L); ctx.stroke();
   ctx.setLineDash([]);
@@ -5384,7 +5560,13 @@ function drawCommandHud() {
   const bh = 46, by = bottom - bh;
   box(px, by, pw, bh, false);
   drawSupplyIcon(ctx, px + 20, by + 23, 20, cmd[0] <= 0);
-  hudText(`${cmd[0]}/${cmd[5] || C.cap}`, px + 38, by + 16, 16, '#f0e8c8', 'left', 600);
+  const stockTxt = `${cmd[0]}/${cmd[5] || C.cap}`;
+  hudText(stockTxt, px + 38, by + 16, 16, '#f0e8c8', 'left', 600);
+  if (cmd[6] != null) {   // how fast it's filling, a minute's worth (or FULL at the cap)
+    ctx.font = '600 16px Oswald, Impact, sans-serif';
+    const full = cmd[0] >= (cmd[5] || C.cap);
+    hudText(full ? 'FULL' : `+${Math.round(cmd[6] * 60)}/MIN`, px + 38 + ctx.measureText(stockTxt).width + 8, by + 17, 11, full ? '#b9b195' : '#9fd27a', 'left', 600);
+  }
   const sub = cmd[2] ? (cmdUI ? 'IN COMMAND' : `IN COMMAND · [${key}] ORDERS`) : cmd[1] ? `COMMANDER: ${cmd[1].toUpperCase()}` : `NO COMMANDER · [${key}] TAKE COMMAND`;
   hudText(sub, px + 38, by + 33, 10, cmd[2] ? '#f0d078' : '#b9b195', 'left', 500);
   const list = strikeList();
@@ -5396,13 +5578,15 @@ function drawCommandHud() {
   if (!cmdUI) return;
   // the panel: rows, the resign button, the hint, stacked up from the badge
   const rowH = 62, gap = 6, hintH = 30, resH = 26;
-  let y = by - gap - hintH - gap - resH - gap - list.length * (rowH + gap);
+  const rows = myStrikes();
+  if (!rows.some(it => it.i === cmdUI.sel) && rows.length) cmdUI.sel = rows[0].i;   // (a strike of another nation's: you changed vehicle)
+  let y = by - gap - hintH - gap - resH - gap - rows.length * (rowH + gap);
   hudText('COMMAND', px + 4, y - 12, 14, '#f0d078', 'left', 600);
-  for (const it of list) {
+  for (const [n, it] of rows.entries()) {
     const why = strikeBlock(it), sel = cmdUI.sel === it.i;
     box(px, y, pw, rowH, sel);
     cmdCards.push({ i: it.i, x: px, y, w: pw, h: rowH });
-    hudText(`${it.i + 1}`, px + 14, y + 16, 13, '#b9b195', 'center', 600);
+    hudText(`${n + 1}`, px + 14, y + 16, 13, '#b9b195', 'center', 600);
     hudText(it.S.name.toUpperCase(), px + 28, y + 16, 14, why ? '#9a9480' : '#f0e8c8', 'left', 600);
     drawSupplyIcon(ctx, px + pw - 44, y + 16, 14, cmd[0] < it.S.cost);
     hudText(`${it.S.cost}`, px + pw - 32, y + 16, 13, cmd[0] < it.S.cost ? '#ff9a7a' : '#f0e8c8', 'left', 600);
@@ -5417,7 +5601,8 @@ function drawCommandHud() {
   hudText('GIVE UP COMMAND', px + pw / 2, y + resH / 2, 11, '#d08a6a', 'center', 500);
   y += resH + gap;
   hudText('CLICK THE MAP OR MINIMAP TO ORDER', px + pw / 2, y + 8, 10, '#e8dfb8', 'center', 500);
-  hudText('WHEEL OR DRAG TURNS IT · RIGHT CLICK CLOSES', px + pw / 2, y + 22, 9, '#a99f78', 'center', 400);
+  const selS = list[cmdUI.sel] && list[cmdUI.sel].S;
+  hudText(selS && strikeFlies(selS) ? 'WHEEL OR DRAG TURNS IT · RIGHT CLICK CLOSES' : 'RIGHT CLICK CLOSES', px + pw / 2, y + 22, 9, '#a99f78', 'center', 400);
 }
 // one nation's ground-attack aircraft from above (command.js AIRCRAFT), nose along +x, centred on (0, 0);
 // shadow: only its outline, as a flat dark patch
