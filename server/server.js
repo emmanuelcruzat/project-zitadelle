@@ -33,6 +33,7 @@ const FILES = {
   '/conditions.js': ['shared/conditions.js', 'application/javascript; charset=utf-8'],
   '/support.js': ['shared/support.js', 'application/javascript; charset=utf-8'],
   '/command.js': ['shared/command.js', 'application/javascript; charset=utf-8'],
+  '/platoons.js':  ['shared/platoons.js', 'application/javascript; charset=utf-8'],
   '/water.js':   ['shared/water.js', 'application/javascript; charset=utf-8'],
   // the map editor: the generator and checks run in the page for its live preview
   '/editor':     ['public/editor.html', 'text/html; charset=utf-8'],

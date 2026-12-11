@@ -182,6 +182,8 @@ const KEYBINDS = [
   ['ap', 'Load AP', '1'], ['apcr', 'Load APCR', '2'], ['switch', 'Switch sides', 't'], ['mute', 'Sound on/off', 'm'],
   ['lights', 'Headlights', 'l'], ['build', 'Build menu (support trucks)', 'b'],
   ['command', 'Take command / command panel', 'c'],
+  ['platoon', 'Platoon panel (join a platoon)', 'g'],
+  ['orders', 'Platoon order wheel (hold)', 'e'],
 ];
 // particle budget per effects detail: at most cap alive, and keep this share of new ones
 const FX_DETAIL = { high: { cap: 1500, keep: 1 }, medium: { cap: 900, keep: 0.6 }, low: { cap: 400, keep: 0.3 } };
@@ -360,6 +362,7 @@ addEventListener('keydown', e => {
   if (isKey(k, 'apcr') && !e.repeat) setAmmo('apcr');
   if (isKey(k, 'build') && !e.repeat) toggleBuild();
   if (isKey(k, 'command') && !e.repeat) pressCommand();
+  if (isKey(k, 'platoon') && !e.repeat) pressPlatoon();
   if (isKey(k, 'lights') && !e.repeat && you && you.alive && state === 'play' && CONDS.HEADLIGHTS && CONDS.HEADLIGHTS.enabled) {
     const me = myTank(), on = !(me && me.lights);
     send({ t: 'lights', on: on ? 1 : 0 });
@@ -382,14 +385,14 @@ addEventListener('keyup', e => {
   }
 });
 addEventListener('keydown', e => {
-  if (!isKey(e.key.toLowerCase(), 'mark') || e.repeat || state !== 'play' || escOpen() || showBoard || e.target.tagName === 'INPUT' || !myTank()) return;
+  if (!isKey(e.key.toLowerCase(), 'mark') || e.repeat || state !== 'play' || escOpen() || showBoard || e.target.tagName === 'INPUT' || !myTank() || orderWheel) return;
   markWheel = { sx: mouse.x, sy: mouse.y, wx: cam.x + (mouse.x - W / 2) / cam.scale, wy: cam.y + (mouse.y - H / 2) / cam.scale, sel: null };
 });
 addEventListener('blur', () => { keys.clear(); mouse.down = mouse.rdown = false; armorView = false; });
 canvas.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
 canvas.addEventListener('mousedown', e => {
   if (showBoard) return;
-  if (state === 'play' && (buildMouseDown(e) || cmdMouseDown(e))) { Sound.init(); return; }
+  if (state === 'play' && (buildMouseDown(e) || cmdMouseDown(e) || sqMouseDown(e))) { Sound.init(); return; }
   if (e.button === 0) mouse.down = true;
   if (e.button === 2) {
     mouse.rdown = true;
@@ -402,6 +405,7 @@ canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('wheel', e => {
   e.preventDefault();
   if (state !== 'play' || showBoard) return;
+  if (orderWheel) { turnOrderSec(Math.sign(e.deltaY)); return; }   // which section the order is for
   if (buildUI && buildUI.sel >= 0) { buildUI.a += Math.sign(e.deltaY) * BUILD_TURN; return; }   // turn what you're about to build
   if (cmdUI) { const a = cmdAim(); if (a && strikeFlies(a.it.S)) cmdUI.h = a.h + Math.sign(e.deltaY) * BUILD_TURN; return; }   // turn the strike area (aircraft only)
   const f = Math.pow(1.15, -Math.sign(e.deltaY));
@@ -1495,7 +1499,7 @@ function onMessage(m) {
   if (m.t === 'pong') { ping = performance.now() - m.c; return; }
   if (m.t !== 's') return;
   const s = { tm: m.tm, T: new Map(), B: new Map(), O: new Map() };
-  for (const a of m.T) s.T.set(a[0], { id: a[0], team: TEAM_IDS[a[1]], cls: clsByIdx(a[2]), x: a[3], y: a[4], hullA: a[5], turA: a[6], r: a[7], hp: a[8], inv: a[9], name: a[10], mgRel: Array.isArray(a[11]) ? a[11] : undefined, rank: a[12] | 0, fx: a[13] | 0, lights: !!a[14], honk: !!a[15], gunRel: a[16] || 0 });
+  for (const a of m.T) s.T.set(a[0], { id: a[0], team: TEAM_IDS[a[1]], cls: clsByIdx(a[2]), x: a[3], y: a[4], hullA: a[5], turA: a[6], r: a[7], hp: a[8], inv: a[9], name: a[10], mgRel: Array.isArray(a[11]) ? a[11] : undefined, rank: a[12] | 0, fx: a[13] | 0, lights: !!a[14], honk: !!a[15], gunRel: a[16] || 0, sq: a[17] | 0 });
   for (const a of m.B) s.B.set(a[0], { id: a[0], x: a[1], y: a[2], r: a[3], team: TEAM_IDS[a[4]], kind: KINDS[a[5]], a: a[6], mine: a[7] === 1 });
   for (const a of m.O) s.O.set(a[0], { id: a[0], type: OB_TYPES[a[1]], x: a[2], y: a[3], a: a[4], hp: a[5], gunA: a[6], grow: a[7], r: OB[OB_TYPES[a[1]]].r, team: a[8] >= 0 ? TEAM_IDS[a[8]] : null, owner: a[9] || null, ownerId: a[10] || 0 });
   snaps.push(s);
@@ -1542,6 +1546,7 @@ function onMessage(m) {
   if (m.bt !== undefined) battleLeft = m.bt;
   tickets = m.tk || null;
   cmd = m.cm || null;
+  takePlatoon(m);
   const was = flaresV;
   flaresV = (m.fl || []).map(([x, y, r, left, burn, ti]) => ({ x, y, r, end: now + left, burn, team: TEAM_IDS[ti] }));
   // one that's just burst (new since the last snapshot, near the start of its burn): heard popping and fizzing
@@ -4798,8 +4803,9 @@ function drawLabels(t) {
     ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
     ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.lineJoin = 'round';
     ctx.strokeText(t.name, tx, y);
-    ctx.fillStyle = isMe ? '#ffffff' : !you ? '#f0ead2' : '#e6f2d8';
+    ctx.fillStyle = isMe ? '#ffffff' : !you ? '#f0ead2' : isMate(t) ? PLATOON_COL : '#e6f2d8';   // your platoon stands out
     ctx.fillText(t.name, tx, y);
+    if (ally && platoon && platoon[2] === t.id) drawStar(ctx, tx + tw / 2 + 10, y - fs * 0.5, fs * 0.42, '#f0d078');   // its leader
     drawInsignia(ctx, t.cls.faction, t.rank, tx - tw / 2 - 10, y - fs * 0.5, fs * 1.05);
   }
   if (t.hp < 0.999 || isMe) hpBar(t.x, t.y + t.r * 1.3 + 8, t.r * 2.2, t.hp, !you || ally ? '#86c25a' : '#d6553f');
@@ -4969,6 +4975,7 @@ function renderWorldUI() {
   for (const o of vObs) if (o.owner && inView(o.x, o.y, o.r * 4)) drawGunLabel(o);
   drawBuildGhost();
   drawCommandWorld();
+  drawPlatoonWorld();
 
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
   for (const tx of SET.floatText ? texts : []) {
@@ -5292,7 +5299,7 @@ function toggleBuild() {
   if (!buildOk()) return;
   if (you.sv[1] > 0) { send({ t: 'build' }); buildUI = null; return; }   // building: stop
   buildUI = buildUI ? null : { sel: -1, a: 0, drag: null };
-  if (buildUI) cmdUI = null;
+  if (buildUI) cmdUI = sqUI = null;
 }
 function pickBuild(i) {
   const m = buildMenu(), it = m && m[i];
@@ -5433,7 +5440,7 @@ const strikeBlock = (it, x, y) => {
 };
 function pressCommand() {
   if (!cmdOk()) return;
-  if (cmd[2]) { cmdUI = cmdUI ? null : { sel: (myStrikes()[0] || { i: 0 }).i, drag: null }; if (cmdUI) buildUI = null; Sound.tone([cmdUI ? 660 : 520], 0.03, 0.035); return; }
+  if (cmd[2]) { cmdUI = cmdUI ? null : { sel: (myStrikes()[0] || { i: 0 }).i, drag: null }; if (cmdUI) buildUI = sqUI = null; Sound.tone([cmdUI ? 660 : 520], 0.03, 0.035); return; }
   if (cmd[1] && !cmd[7]) { bigMessage(`${cmd[1]} is in command`, 1.5); return; }   // (a bot's command you can take over)
   send({ t: 'command', do: 'claim' });
 }
@@ -5468,6 +5475,15 @@ function cmdAim() {
   if (fly && d && Math.hypot(mouse.x - d.sx, mouse.y - d.sy) > 14) { const q = cmdPoint(); h = Math.atan2(q.wy - y, q.wx - x); }
   return { it, x, y, h, ok: !strikeBlock(it, x, y) };
 }
+// a platoon's strike request (platoons.js): the strike picked on the panel, on the spot they asked for, from the rear
+function answerRequest(r) {
+  const it = cmdUI && strikeList()[cmdUI.sel];
+  if (!it) return;
+  const why = strikeBlock(it, r[1], r[2]);
+  if (why) { bigMessage(why.charAt(0) + why.slice(1).toLowerCase(), 1.2); Sound.tone([196], 0.06, 0.04); return; }
+  send({ t: 'command', do: 'strike', k: it.id, x: Math.round(r[1]), y: Math.round(r[2]), h: Math.round(rearHeading(r[1], r[2]) * 1000) / 1000 });
+  cmdUI = null;
+}
 function placeStrike() {
   const a = cmdAim();
   if (cmdUI) cmdUI.drag = null;
@@ -5489,7 +5505,9 @@ function cmdMouseDown(e) {
   if (e.button !== 0) return false;
   const card = cmdCards.find(c => mouse.x >= c.x && mouse.x <= c.x + c.w && mouse.y >= c.y && mouse.y <= c.y + c.h);
   if (card) {
-    if (card.i === 'resign') { send({ t: 'command', do: 'resign' }); cmdUI = null; } else pickStrike(card.i);
+    if (card.i === 'resign') { send({ t: 'command', do: 'resign' }); cmdUI = null; }
+    else if (card.i === 'req') answerRequest(card.r);
+    else pickStrike(card.i);
     return true;
   }
   const p = cmdPoint();
@@ -5592,13 +5610,16 @@ function drawCommandHud() {
     const [, , , left, si] = cmd[4][0];
     hudText(left > 0 ? `${Math.ceil(left)} S` : 'NOW', px + pw - 12, by + 16, 14, '#ffd08a', 'right', 600);
     hudText(list[si] ? list[si].S.short.toUpperCase() : '', px + pw - 12, by + 33, 9, '#d0a860', 'right', 500);
+  } else if (cmd[2] && strikeReqs.length) {   // platoons asking for a strike
+    hudText(`${strikeReqs.length}`, px + pw - 12, by + 16, 14, '#ffb050', 'right', 600);
+    hudText(strikeReqs.length > 1 ? 'REQUESTS' : 'REQUEST', px + pw - 12, by + 33, 9, '#ffb050', 'right', 500);
   }
   if (!cmdUI) return;
-  // the panel: rows, the resign button, the hint, stacked up from the badge
-  const rowH = 62, gap = 6, hintH = 30, resH = 26;
+  // the panel: rows, the platoons' requests, the resign button, the hint, stacked up from the badge
+  const rowH = 62, gap = 6, hintH = 30, resH = 26, reqH = 28, reqs = strikeReqs.slice(0, 4);
   const rows = myStrikes();
   if (!rows.some(it => it.i === cmdUI.sel) && rows.length) cmdUI.sel = rows[0].i;   // (a strike of another nation's: you changed vehicle)
-  let y = by - gap - hintH - gap - resH - gap - rows.length * (rowH + gap);
+  let y = by - gap - hintH - gap - resH - gap - rows.length * (rowH + gap) - (reqs.length ? 18 + reqs.length * (reqH + gap) : 0);
   hudText('COMMAND', px + 4, y - 12, 14, '#f0d078', 'left', 600);
   for (const [n, it] of rows.entries()) {
     const why = strikeBlock(it), sel = cmdUI.sel === it.i;
@@ -5614,6 +5635,19 @@ function drawCommandHud() {
     else { const w = strikeWx(it); if (w.miss > 0 || w.scatter > 1) hudText('POOR VISIBILITY · LESS ACCURATE', px + pw - 12, y + rowH - 9, 9, '#e0c070', 'right', 500); }
     y += rowH + gap;
   }
+  if (reqs.length) {
+    // each request: the selected strike goes on the spot the platoon asked for
+    hudText('REQUESTS · CLICK ONE TO SEND THE STRIKE PICKED ABOVE', px + 4, y + 7, 9, '#ffb050', 'left', 500);
+    y += 18;
+    for (const r of reqs) {
+      box(px, y, pw, reqH, false);
+      cmdCards.push({ i: 'req', r, x: px, y, w: pw, h: reqH });
+      hudText(`PLATOON ${r[3].toUpperCase()}`, px + 12, y + reqH / 2, 12, '#ffd08a', 'left', 600);
+      hudText(r[4], px + 120, y + reqH / 2, 11, '#d8cfa8', 'left', 400);
+      hudText(`${r[5]} S`, px + pw - 12, y + reqH / 2, 11, '#b9b195', 'right', 500);
+      y += reqH + gap;
+    }
+  }
   box(px, y, pw, resH, false);
   cmdCards.push({ i: 'resign', x: px, y, w: pw, h: resH });
   hudText('GIVE UP COMMAND', px + pw / 2, y + resH / 2, 11, '#d08a6a', 'center', 500);
@@ -5621,6 +5655,368 @@ function drawCommandHud() {
   hudText('CLICK THE MAP OR MINIMAP TO ORDER', px + pw / 2, y + 8, 10, '#e8dfb8', 'center', 500);
   const selS = list[cmdUI.sel] && list[cmdUI.sel].S;
   hudText(selS && strikeFlies(selS) ? 'WHEEL OR DRAG TURNS IT · RIGHT CLICK CLOSES' : 'RIGHT CLICK CLOSES', px + pw / 2, y + 22, 9, '#a99f78', 'center', 400);
+}
+// =====================================================================
+// Platoons (shared/platoons.js, server/platoons.js). Everyone on a side is in a platoon, players and bots. The platoon key
+// opens the platoon panel: your platoon, and your side's other platoons to join. If you lead it, holding the order key
+// opens the order wheel. With the panel closed a small roster sits at the
+// left. Your platoon's order shows as a ring in the world and on the minimap, and as a marker at the screen's edge.
+// =====================================================================
+const PLATOON_COL = '#b8f27e';
+let platoon = null;          // from the server (platoons.view): [id, call sign, leader's id, members, each section's order, request cooldown, open request, line]
+let platoonsSide = [];       // your side's platoons: [id, call sign, members, leader's name, players in it, attack line]
+let sideLines = [];          // the lines your side attacks down now (none: it's defending)
+let strikeReqs = [];       // in command: the platoons' strike requests [id, x, y, platoon, who asked, seconds left]
+let sqUI = false;          // the panel is open
+let sqCards = [];          // its clickable boxes: { k: 'stepdown' | 'join' | 'new' | 'line', id, line, x, y, w, h }
+const sqSeen = { order: 0, reqs: new Set() };
+const sqOn = () => !!(window.ZPLATOONS && ZPLATOONS.PLATOONS.enabled);
+const isMate = t => !!(platoon && t.sq && t.sq === platoon[0]);
+const sqLead = () => !!(platoon && you && platoon[2] === you.id);
+const spotless = O => !!(O.formation || O.loose);   // an order with no spot of its own
+const sqOrders = () => (sqOn() ? ZPLATOONS.orderIds().map((id, i) => ({ id, i, O: ZPLATOONS.ORDERS[id] })) : []);
+const fmtLeft = s => (s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : `${s} S`);
+function takePlatoon(m) {
+  platoon = m.sq || null;
+  if (m.sql) platoonsSide = m.sql;
+  if (m.sll) sideLines = m.sll;
+  const me = platoon && you && platoon[3].find(q => q[0] === you.id), reqs = m.rq || [], o = me && platoon[4][me[7]];
+  // a new order from your leader, or a new request for you in command: a short call
+  if (o && o[5] !== sqSeen.order && !sqLead()) Sound.tone([520, 780], 0.05, 0.05);
+  sqSeen.order = o ? o[5] : 0;
+  if (reqs.some(r => !sqSeen.reqs.has(r[0]))) Sound.tone([880, 660, 880], 0.05, 0.05);
+  sqSeen.reqs = new Set(reqs.map(r => r[0]));
+  strikeReqs = reqs;
+}
+function pressPlatoon() {
+  if (!sqOn() || !platoon || state !== 'play') return;
+  sqUI = !sqUI;
+  if (sqUI) buildUI = cmdUI = null;
+  Sound.tone([sqUI ? 660 : 520], 0.03, 0.035);
+}
+// the platoon's orders, each once: { o, secs: the sections under it }
+function sqCurrent() {
+  const list = [];
+  platoon[4].forEach((o, i) => { if (!o) return; const had = list.find(q => q.o[5] === o[5]); if (had) had.secs.push(i); else list.push({ o, secs: [i] }); });
+  return list;
+}
+// its sections: { i, members, o: its order or 0 }
+const sqSections = () => platoon[4].map((o, i) => ({ i, o, members: platoon[3].filter(m => m[7] === i) })).filter(s => s.members.length);
+// why an order can't be given now ('' if it can)
+function orderBlock(it) {
+  if (phase) return 'BETWEEN BATTLES';
+  if (!it.O.request) return '';
+  if (!cmd || !cmd[1]) return 'NO COMMANDER';
+  if (cmd[7]) return 'A BOT IS IN COMMAND';   // (bots don't take requests)
+  if (cmd[2]) return 'YOU ARE IN COMMAND';
+  return platoon[5] > 0 ? `AGAIN IN ${platoon[5]} S` : '';
+}
+// ---- the order wheel (a platoon's leader): point at a spot (the world or the minimap), hold the order key, flick toward
+// an order and let go: it's given on that spot. Let go in the middle, or right click, and nothing is. The same gesture as
+// the spotting wheel. It's for the whole platoon unless 1, 2.. or the mouse wheel picks a section. Its slots come from
+// ZPLATOONS.ORDERS, the formations all under one that fans them out round the rim (push on out to pick one), with Clear in the middle of the list (straight down). ----
+let orderWheel = null;       // { sx, sy: its centre, mx, my: the mouse when it opened, x, y: the spot, ax, ay: where the gun stays laid, sec: section (-1: all), fan: the slot fanned out (-1: none) }
+const OW_R = 96, OW_R0 = 32, OW_FAN = 60, OW_STEP = 0.46;   // (fan: how deep, and each of its slots' angle)
+function orderSlots() {
+  const list = [];
+  let forms = null;
+  for (const it of sqOrders()) {
+    const s = { id: it.id, it, label: it.O.short, name: it.O.name, color: it.O.color };
+    if (!spotless(it.O)) { list.push(s); continue; }
+    if (!forms) list.push(forms = { id: 'formation', label: 'FORMATION', name: 'Formation', color: s.color, subs: [] });
+    forms.subs.push(s);
+  }
+  list.splice(Math.ceil(list.length / 2), 0, { id: 'clear', label: 'CLEAR', name: 'Drop the order', color: '#d0b070' });
+  return list;
+}
+// why a slot can't be picked now ('' if it can)
+const slotBlock = s => (s.subs ? slotBlock(s.subs[0]) : s.it ? orderBlock(s.it) : !platoon[4].some((o, i) => o && (orderWheel.sec < 0 || i === orderWheel.sec)) ? 'NO ORDER TO CLEAR' : '');
+// the section the wheel's order is for: -1 all of them, then each in turn
+function turnOrderSec(d) { const n = platoon[4].length + 1; orderWheel.sec = (orderWheel.sec + 1 + d + n) % n - 1; Sound.tone([620], 0.03, 0.03); }
+// what's under the mouse: { i: the slot (-1: the middle, or the mouse hasn't moved yet), j: the one of its fan (-1: none) }
+function orderSel() {
+  const w = orderWheel, dx = mouse.x - w.sx, dy = mouse.y - w.sy, d = Math.hypot(dx, dy), a = Math.atan2(dy, dx), slots = orderSlots(), n = slots.length;
+  if (Math.hypot(mouse.x - w.mx, mouse.y - w.my) < 8 || d < OW_R0) { w.fan = -1; return { i: -1, j: -1 }; }
+  const i = Math.floor(((a + Math.PI / 2 + Math.PI / n + TAU * 2) % TAU) / (TAU / n)), out = d > OW_R + 6;
+  // (out past the rim an open fan keeps the mouse, as far round as it reaches)
+  const fanAt = f => { const m = slots[f].subs.length, b = -Math.PI / 2 + f * TAU / n, j = Math.floor(Math.atan2(Math.sin(a - b), Math.cos(a - b)) / OW_STEP + m / 2); return j >= 0 && j < m ? j : -1; };
+  if (out && w.fan >= 0 && fanAt(w.fan) >= 0) return { i: w.fan, j: fanAt(w.fan) };
+  w.fan = slots[i].subs ? i : -1;
+  return { i, j: out && w.fan >= 0 ? fanAt(i) : -1 };
+}
+// the slot picked (null: none). A fanned slot with none of its own picked gives its first.
+function orderPicked() {
+  const { i, j } = orderSel(), s = orderSlots()[i];
+  return !s ? null : s.subs ? s.subs[Math.max(0, j)] : s;
+}
+function openOrderWheel() {
+  if (!sqOn() || !platoon || !myTank() || markWheel) return;
+  if (!sqLead()) { bigMessage('Only the platoon leader gives orders', 1.5); Sound.tone([196], 0.06, 0.04); return; }
+  buildUI = cmdUI = sqUI = null;
+  const p = cmdPoint(), g = mouseWorld(), m = OW_R + OW_FAN + 14;
+  orderWheel = { sx: clamp(mouse.x, m, Math.max(m, W - m)), sy: clamp(mouse.y, m, Math.max(m, H - m)), mx: mouse.x, my: mouse.y,
+    x: clamp(p.wx, 0, WORLD), y: clamp(p.wy, 0, WORLD), ax: g.wx, ay: g.wy, sec: -1, fan: -1 };
+  Sound.tone([660], 0.03, 0.035);
+}
+function releaseOrderWheel() {
+  if (!orderWheel) return;
+  const s = orderPicked(), w = orderWheel, why = s && sqLead() ? slotBlock(s) : '';
+  orderWheel = null;
+  if (!s || !sqLead()) return;
+  if (why) { bigMessage(why.charAt(0) + why.slice(1).toLowerCase(), 1.2); Sound.tone([196], 0.06, 0.04); return; }
+  send({ t: 'platoon', do: 'order', k: s.id, x: Math.round(w.x), y: Math.round(w.y), s: w.sec });
+  Sound.tone([740], 0.03, 0.035);
+}
+// the order picked on the wheel: { it, x, y, r } (an order on a capture point covers the whole point)
+function sqAim() {
+  if (!orderWheel || !sqLead()) return null;
+  const s = orderPicked();
+  if (!s || !s.it || spotless(s.it.O) || slotBlock(s)) return null;
+  const it = s.it;
+  let { x, y } = orderWheel, r = it.O.radius;
+  if (!it.O.request) {
+    const i = CAP_POINTS.findIndex((q, j) => !pointClosed(j) && Math.hypot(q.x - x, q.y - y) < q.r);
+    if (i >= 0) { x = CAP_POINTS[i].x; y = CAP_POINTS[i].y; r = CAP_POINTS[i].r; }
+  }
+  return { it, x, y, r };
+}
+function drawOrderWheel() {
+  const w = orderWheel;
+  if (!w) return;
+  if (state !== 'play' || !myTank() || !sqLead() || showBoard) { orderWheel = null; return; }
+  const slots = orderSlots(), n = slots.length, { i: sel, j: sub } = orderSel(), cur = orderPicked();
+  ctx.save();
+  // one slot: from angle a0 to a1, radius r0 to r1
+  const draw = (s, a0, a1, r0, r1, on) => {
+    const am = (a0 + a1) / 2, dim = !!slotBlock(s);
+    ctx.beginPath(); ctx.arc(w.sx, w.sy, on ? r1 + 6 : r1, a0 + 0.025, a1 - 0.025); ctx.arc(w.sx, w.sy, r0, a1 - 0.025, a0 + 0.025, true); ctx.closePath();
+    ctx.fillStyle = on && !dim ? hexA(s.color, 0.45) : 'rgba(20,19,14,0.82)'; ctx.fill();
+    ctx.strokeStyle = on && !dim ? s.color : 'rgba(231,220,177,0.3)'; ctx.lineWidth = 1.5; ctx.stroke();
+    const lr = (r1 + r0) / 2 + (on ? 3 : 0), x = w.sx + Math.cos(am) * lr, y = w.sy + Math.sin(am) * lr - 6, d = on ? 8 : 7;
+    ctx.globalAlpha = dim ? 0.4 : 1;
+    ctx.beginPath();
+    const F = s.subs ? ZPLATOONS.FORMATIONS.wedge || ZPLATOONS.FORMATIONS[s.subs[0].id] : s.it && ZPLATOONS.FORMATIONS[s.it.O.formation];
+    if (F || (s.it && s.it.O.icon)) {   // a formation: its vehicles as dots, the leader's gold
+      const at = F ? [[0, 0]] : s.it.O.icon;
+      if (F) for (let i = 0; i < 3; i++) at.push(ZPLATOONS.formSpot(F, i));
+      const mid = k => (Math.min(...at.map(p => p[k])) + Math.max(...at.map(p => p[k]))) / 2, mb = mid(0), mr = mid(1);
+      at.forEach(([b, r], i) => { ctx.beginPath(); ctx.arc(x + (r - mr) * 5.5, y + (b - mb) * 5.5, i ? 2.1 : 2.8, 0, TAU); ctx.fillStyle = i ? s.color : '#f0d078'; ctx.fill(); });
+    } else if (s.it) {   // an order: its marker's diamond
+      ctx.moveTo(x, y - d); ctx.lineTo(x + d, y); ctx.lineTo(x, y + d); ctx.lineTo(x - d, y); ctx.closePath(); ctx.fillStyle = s.color; ctx.fill();
+    } else {
+      ctx.moveTo(x - 5, y - 5); ctx.lineTo(x + 5, y + 5); ctx.moveTo(x + 5, y - 5); ctx.lineTo(x - 5, y + 5);
+      ctx.strokeStyle = s.color; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.stroke();
+    }
+    hudText(s.label, x, y + 17, 10, on ? '#fff' : '#e8e0c0', 'center', on ? 600 : 500);
+    ctx.globalAlpha = 1;
+  };
+  slots.forEach((s, i) => { const a0 = -Math.PI / 2 - Math.PI / n + i * TAU / n; draw(s, a0, a0 + TAU / n, OW_R0, OW_R, i === sel); });
+  const fan = slots[orderWheel.fan];
+  if (fan) {
+    const b = -Math.PI / 2 + orderWheel.fan * TAU / n - fan.subs.length * OW_STEP / 2;
+    fan.subs.forEach((s, j) => draw(s, b + j * OW_STEP, b + (j + 1) * OW_STEP, OW_R + 9, OW_R + OW_FAN, j === Math.max(0, sub)));
+  }
+  ctx.fillStyle = 'rgba(20,19,14,0.85)'; ctx.beginPath(); ctx.arc(w.sx, w.sy, OW_R0 - 3, 0, TAU); ctx.fill();
+  hudText(w.sec < 0 ? 'PLATOON' : `SECTION ${w.sec + 1}`, w.sx, w.sy, 11, w.sec < 0 ? '#f0d078' : PLATOON_COL, 'center', 600);
+  if (platoon[4].length > 1) hudText(`${platoon[4].map((_, i) => i + 1).join(' / ')} OR MOUSE WHEEL: ONE SECTION`, w.sx, w.sy - OW_R - (w.fan >= 0 ? OW_FAN : 0) - 18, 10, '#b9b195', 'center', 500);
+  // under it: what the picked order does, or why it can't be given
+  const why = cur && slotBlock(cur);
+  const text = why || (cur ? (cur.it ? (spotless(cur.it.O) ? `${cur.name}: ${cur.it.O.desc}` : cur.it.O.desc) : cur.name) : 'Flick toward an order, then let go');
+  hudText(text, w.sx, w.sy + OW_R + (fan ? OW_FAN : 0) + 20, 12, why ? '#ff9a7a' : '#f0e8c8', 'center', 500);
+  ctx.restore();
+}
+addEventListener('keydown', e => {
+  if (!isKey(e.key.toLowerCase(), 'orders') || e.repeat || state !== 'play' || escOpen() || showBoard || e.target.tagName === 'INPUT') return;
+  openOrderWheel();
+});
+addEventListener('keyup', e => { if (isKey(e.key.toLowerCase(), 'orders')) releaseOrderWheel(); });
+addEventListener('blur', () => { orderWheel = null; });
+addEventListener('keydown', e => {   // capture: ahead of the Esc menu while the wheel or the panel is up
+  if (orderWheel && /^[1-9]$/.test(e.key) && state === 'play') {   // a section (again: the whole platoon), not a round
+    const i = +e.key - 1;
+    e.stopImmediatePropagation();
+    if (!e.repeat && i < platoon[4].length) { orderWheel.sec = orderWheel.sec === i ? -1 : i; Sound.tone([620], 0.03, 0.03); }
+    return;
+  }
+  if ((!sqUI && !orderWheel) || e.key !== 'Escape' || state !== 'play' || e.target.tagName === 'INPUT' || escOpen()) return;
+  e.preventDefault(); e.stopImmediatePropagation(); sqUI = orderWheel = null;
+}, true);
+// mouse: true if the platoon panel took the event
+function sqMouseDown(e) {
+  if (orderWheel) { if (e.button === 2) orderWheel = null; return true; }   // (right click: never mind)
+  if (!sqUI) return false;
+  if (e.button === 2) { sqUI = null; return true; }
+  if (e.button !== 0) return false;
+  const c = sqCards.find(b => mouse.x >= b.x && mouse.x <= b.x + b.w && mouse.y >= b.y && mouse.y <= b.y + b.h);
+  if (c) {
+    Sound.tone([620], 0.03, 0.03);
+    if (c.k === 'stepdown') send({ t: 'platoon', do: 'stepdown' });
+    else if (c.k === 'join') send({ t: 'platoon', do: 'join', id: c.id });
+    else if (c.k === 'new') send({ t: 'platoon', do: 'new' });
+    else if (c.k === 'line') send({ t: 'platoon', do: 'line', line: c.line });
+    return true;
+  }
+  return false;
+}
+function drawStar(c, x, y, r, col) {
+  c.beginPath();
+  for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r * 0.45 : r; c.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr); }
+  c.closePath(); c.fillStyle = col; c.fill();
+  c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 1; c.stroke();
+}
+// in the world: your platoon's order, your platoon's open strike request, the requests you have to answer in command,
+// and the order picked on the wheel
+function drawPlatoonWorld() {
+  if (!sqOn() || !platoon || !you) return;
+  const sc = Math.max(0.4, cam.scale), list = sqOrders(), pulse = 0.5 + 0.5 * Math.sin(now * 4);
+  const ring = (x, y, r, col, dash, fill) => {
+    if (!inView(x, y, r)) return;
+    ctx.save();
+    ctx.beginPath(); ctx.arc(x, y, r, 0, TAU);
+    ctx.fillStyle = hexA(col, fill); ctx.fill();
+    ctx.strokeStyle = hexA(col, 0.85); ctx.lineWidth = 3 / sc; ctx.setLineDash(dash.map(d => d / sc)); ctx.stroke();
+    ctx.restore();
+  };
+  for (const { o } of sqCurrent()) if (list[o[0]] && !spotless(list[o[0]].O)) ring(o[1], o[2], o[3], list[o[0]].O.color, [18, 12], 0.04 + 0.04 * pulse);
+  const S = ZPLATOONS.ORDERS.strike;
+  if (platoon[6]) ring(platoon[6][0], platoon[6][1], S.radius, S.color, [8, 8], 0.06);
+  if (cmd && cmd[2]) for (const r of strikeReqs) ring(r[1], r[2], S.radius, S.color, [8, 8], 0.06 + 0.06 * pulse);
+  const a = sqAim();
+  if (a) ring(a.x, a.y, a.r, a.it.O.color, [], 0.12);
+}
+// the same on the minimap (x, y: its top left, k: its scale)
+function drawPlatoonMinimap(x, y, k) {
+  if (!sqOn() || !platoon || !you) return;
+  const list = sqOrders(), S = ZPLATOONS.ORDERS.strike;
+  const ring = (wx, wy, r, col, w) => { ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath(); ctx.arc(x + wx * k, y + wy * k, Math.max(5, r * k), 0, TAU); ctx.stroke(); };
+  ctx.save(); ctx.globalAlpha = 1;
+  for (const { o } of sqCurrent()) if (list[o[0]] && !spotless(list[o[0]].O)) ring(o[1], o[2], o[3], list[o[0]].O.color, 2);
+  if (platoon[6]) ring(platoon[6][0], platoon[6][1], S.radius, S.color, 1.5);
+  if (cmd && cmd[2]) for (const r of strikeReqs) ring(r[1], r[2], S.radius, S.color, 2);
+  const a = sqAim();
+  if (a) ring(a.x, a.y, a.r, a.it.O.color, 1.5);
+  ctx.restore();
+}
+// a marker on the screen for a spot in the world: a diamond on it with a label, or at the screen's edge, pointing
+// at it, when it's off screen
+function edgeMarker(wx, wy, col, label) {
+  let sx = W / 2 + (wx - cam.x) * cam.scale, sy = H / 2 + (wy - cam.y) * cam.scale;
+  const off = sx < 40 || sx > W - 40 || sy < 40 || sy > H - 40;
+  ctx.save();
+  if (off) {
+    const ang = Math.atan2(wy - cam.y, wx - cam.x), ux = Math.cos(ang), uy = Math.sin(ang);
+    const tx = clamp(sx, 14, W - 14), ty = clamp(sy, 14, H - 14), AL = 12, AW = 7;
+    ctx.fillStyle = col; ctx.beginPath();
+    ctx.moveTo(tx, ty); ctx.lineTo(tx - ux * AL - uy * AW, ty - uy * AL + ux * AW); ctx.lineTo(tx - ux * AL + uy * AW, ty - uy * AL - ux * AW);
+    ctx.closePath(); ctx.fill();
+    sx = tx - ux * 28; sy = ty - uy * 28;
+  }
+  const s = 8;
+  ctx.fillStyle = col; ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(sx, sy - s); ctx.lineTo(sx + s, sy); ctx.lineTo(sx, sy + s); ctx.lineTo(sx - s, sy); ctx.closePath(); ctx.fill(); ctx.stroke();
+  hudText(label, sx, sy - s - 9, 11, col, 'center', 600);
+  ctx.restore();
+}
+// one platoon member: leader's star, insignia, name, and their vehicle (or KO)
+function sqMemberRow(m, x, y, w) {
+  const [id, name, rank, nat, ci, alive, bot] = m, me = you && id === you.id, c = ci >= 0 ? clsByIdx(ci) : null;
+  if (platoon[2] === id) drawStar(ctx, x + 5, y, 5.5, '#f0d078');
+  drawInsignia(ctx, nat, rank, x + 19, y, 13);
+  hudText(name, x + 31, y, 12, !alive ? '#7d7766' : me ? '#ffffff' : PLATOON_COL, 'left', me ? 600 : 500);
+  ctx.font = `${me ? 600 : 500} 12px Oswald, Impact, sans-serif`;
+  if (bot) hudText('AI', x + 35 + ctx.measureText(name).width, y + 1, 8, '#8d8668', 'left', 500);
+  hudText(!alive ? 'KNOCKED OUT' : c ? c.name : '', x + w, y, 10, !alive ? '#d08a6a' : '#a99f78', 'right', 400);
+}
+function drawPlatoonHud() {
+  sqCards = [];
+  if (!sqOn() || !platoon || !you || state !== 'play') { sqUI = null; return; }
+  const list = sqOrders(), sections = sqSections(), members = platoon[3], lead = sqLead(), key = keyLabel(SET.keys.platoon || 'g').toUpperCase(), ordKey = keyLabel(SET.keys.orders || 'e').toUpperCase();
+  // markers: your platoon's order, its open request, and in command the requests to answer
+  for (const { o, secs } of sqCurrent()) if (list[o[0]] && !spotless(list[o[0]].O)) edgeMarker(o[1], o[2], list[o[0]].O.color, `${list[o[0]].O.short}${secs.length < platoon[4].length ? ` · SECTION ${secs.map(i => i + 1).join(', ')}` : ''} · ${fmtLeft(o[4])}`);
+  // a section's heading: its number, and its order
+  const secHead = (s, x, y, w) => {
+    hudText(`SECTION ${s.i + 1}`, x, y, 9, '#8d8668', 'left', 600);
+    const it = s.o && list[s.o[0]];
+    if (it) hudText(it.O.short + (s.o[4] >= 0 ? ` · ${fmtLeft(s.o[4])}` : ''), x + w, y, 9, it.O.color, 'right', 600);
+  };
+  if (cmd && cmd[2]) for (const r of strikeReqs) edgeMarker(r[1], r[2], ZPLATOONS.ORDERS.strike.color, `STRIKE? · ${r[3].toUpperCase()}`);
+  else if (platoon[6]) edgeMarker(platoon[6][0], platoon[6][1], ZPLATOONS.ORDERS.strike.color, `STRIKE REQUESTED · ${platoon[6][2]} S`);
+  const box = (x, y, w, h, on, dim) => {
+    ctx.fillStyle = on ? 'rgba(40,36,22,0.88)' : 'rgba(16,16,12,0.78)'; rrect(ctx, x, y, w, h, 6); ctx.fill();
+    ctx.strokeStyle = on ? 'rgba(240,208,120,0.7)' : dim ? 'rgba(230,224,192,0.08)' : 'rgba(230,224,192,0.2)'; ctx.lineWidth = 1; rrect(ctx, x, y, w, h, 6); ctx.stroke();
+  };
+  const px = 16;
+  if (!sqUI) {
+    // the roster (the build panel has the left edge while it's open)
+    if (buildUI) return;
+    const rw = 236, y0 = 112, rh = 28 + members.length * 18 + sections.length * 15 + (lead ? 16 : 0);
+    box(px, y0, rw, rh, false);
+    hudText(`PLATOON ${platoon[1].toUpperCase()}${platoon[7] ? ` · LINE ${platoon[7]}` : ''}`, px + 10, y0 + 13, 12, PLATOON_COL, 'left', 600);
+    hudText(`[${key}] PLATOON`, px + rw - 10, y0 + 13, 9, '#8d8668', 'right', 500);
+    let ry = y0 + 31;
+    for (const s of sections) {
+      secHead(s, px + 10, ry, rw - 20); ry += 15;
+      for (const m of s.members) { sqMemberRow(m, px + 10, ry, rw - 20); ry += 18; }
+    }
+    if (lead) hudText(`HOLD [${ordKey}] ORDERS`, px + 10, ry, 9, '#8d8668', 'left', 500);
+    return;
+  }
+  // the panel
+  const pw = 284, others = platoonsSide.filter(q => q[0] !== platoon[0]), size = ZPLATOONS.PLATOONS.size;
+  const otherPlayers = members.filter(m => !m[6] && m[0] !== you.id).length;
+  const btnH = 24, gap = 4;
+  const lineRow = platoon[7] ? 30 : 0;   // attacking: its line (the leader picks it here)
+  const ph = 34 + members.length * 20 + sections.length * 16 + 8 + lineRow
+    + (lead ? otherPlayers ? btnH + gap : 0 : 22)
+    + 22 + others.length * (btnH + gap) + btnH + gap + 34;
+  const py = Math.round(clamp(H * 0.42 - ph / 2, 100, Math.max(100, H - ph - 20)));
+  ctx.fillStyle = 'rgba(14,14,10,0.86)'; rrect(ctx, px, py, pw, ph, 8); ctx.fill();
+  ctx.strokeStyle = 'rgba(230,224,192,0.22)'; ctx.lineWidth = 1; rrect(ctx, px, py, pw, ph, 8); ctx.stroke();
+  let y = py + 18;
+  hudText(`PLATOON ${platoon[1].toUpperCase()}`, px + 14, y, 15, PLATOON_COL, 'left', 600);
+  hudText(lead ? 'YOU LEAD' : '', px + pw - 14, y, 10, '#f0d078', 'right', 600);
+  y += 22;
+  for (const s of sections) {
+    secHead(s, px + 14, y, pw - 28); y += 16;
+    for (const m of s.members) { sqMemberRow(m, px + 14, y, pw - 28); y += 20; }
+  }
+  y += 8;
+  if (lineRow) {
+    hudText('ATTACK LINE', px + 14, y + 12, 11, '#f0d078', 'left', 600);
+    const opts = lead ? sideLines : [platoon[7]], bw = 34;
+    opts.forEach((L, j) => {
+      const bx = px + pw - 10 - (opts.length - j) * (bw + 4), on = L === platoon[7];
+      box(bx, y, bw, 24, on);
+      if (lead) sqCards.push({ k: 'line', line: L, x: bx, y, w: bw, h: 24 });
+      hudText(L, bx + bw / 2, y + 12, 13, on ? '#f0e8c8' : '#a99f78', 'center', 600);
+    });
+    y += lineRow;
+  }
+  const button = (k, label, col, extra = {}) => {
+    box(px + 10, y, pw - 20, btnH, false);
+    sqCards.push(Object.assign({ k, x: px + 10, y, w: pw - 20, h: btnH }, extra));
+    hudText(label, px + pw / 2, y + btnH / 2, 11, col, 'center', 500);
+    y += btnH + gap;
+  };
+  if (lead) {
+    if (otherPlayers) button('stepdown', 'HAND THE LEAD TO ANOTHER PLAYER', '#d08a6a');
+  } else {
+    const L = members.find(m => m[0] === platoon[2]);
+    hudText(L ? `LED BY ${L[1].toUpperCase()}` : '', px + 14, y + 8, 11, '#b9b195', 'left', 500); y += 22;
+  }
+  hudText('PLATOONS', px + 14, y + 8, 11, '#f0d078', 'left', 600); y += 22;
+  for (const q of others) {
+    const full = q[2] >= size && q[4] >= size;   // full of players: no room (a bot would make way)
+    box(px + 10, y, pw - 20, btnH, false, full);
+    if (!full) sqCards.push({ k: 'join', id: q[0], x: px + 10, y, w: pw - 20, h: btnH });
+    hudText(q[1].toUpperCase(), px + 20, y + btnH / 2, 12, full ? '#7d7766' : '#e8dfb8', 'left', 600);
+    hudText(`${q[2]}/${size} · ${q[3]}${q[5] ? ` · LINE ${q[5]}` : ''}`, px + 120, y + btnH / 2, 10, '#a99f78', 'left', 400);
+    hudText(full ? 'FULL' : 'JOIN', px + pw - 20, y + btnH / 2, 10, full ? '#7d7766' : PLATOON_COL, 'right', 600);
+    y += btnH + gap;
+  }
+  button('new', 'FORM A NEW PLATOON', '#e8dfb8');
+  hudText(lead ? `HOLD [${ordKey}] TO GIVE ORDERS` : 'ONLY THE LEADER GIVES ORDERS', px + pw / 2, y + 8, 10, '#e8dfb8', 'center', 500);
+  hudText(`RIGHT CLICK OR [${key}] CLOSES`, px + pw / 2, y + 22, 9, '#a99f78', 'center', 400);
 }
 // one nation's ground-attack aircraft from above (command.js AIRCRAFT), nose along +x, centred on (0, 0);
 // shadow: only its outline, as a flat dark patch
@@ -6159,6 +6555,7 @@ function drawHUD() {
   drawFlybys();
   drawSupportHud();
   drawCommandHud();
+  drawPlatoonHud();
   rsvDrops = rsvDrops.filter(d => now - d.t < 1.2);
   // ---- battle status: one group per goal with its attack lines converging on it, and both sides' reserves ----
   const myTeam = you ? you.team : null;
@@ -6374,6 +6771,7 @@ function drawHUD() {
   drawMarkWheel();
 
   if (!(state === 'dead' && dmap.open)) drawMinimap();
+  drawOrderWheel();   // (over the minimap: it can be opened on it)
   // connection: players online and ping, top left
   if (connected) {
     const pm = Math.round(ping), pc = pm < 80 ? '#7fd46a' : pm < 150 ? '#e6c84a' : '#e0573f';
@@ -6594,8 +6992,10 @@ function drawMinimap() {
   if (you) {
     for (const t of vTanks) {
       if (t.id === you.id || t.team !== you.team) continue;
-      ctx.fillStyle = TEAMS[t.team].mini;
-      ctx.beginPath(); ctx.arc(x + t.x * k, y + t.y * k, 2.5, 0, TAU); ctx.fill();
+      const mate = isMate(t);   // your platoon: brighter and bigger, its leader ringed
+      ctx.fillStyle = mate ? PLATOON_COL : TEAMS[t.team].mini;
+      ctx.beginPath(); ctx.arc(x + t.x * k, y + t.y * k, mate ? 3.5 : 2.5, 0, TAU); ctx.fill();
+      if (mate && platoon[2] === t.id) { ctx.strokeStyle = PLATOON_COL; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(x + t.x * k, y + t.y * k, 6, 0, TAU); ctx.stroke(); }
     }
     const me = myTank();
     if (me) {
@@ -6612,6 +7012,7 @@ function drawMinimap() {
     ctx.beginPath(); ctx.arc(x + mk.x * k, y + mk.y * k, 3.5 + pulse * 1.5, 0, TAU); ctx.fill();
   }
   drawCommandMinimap(x, y, k);
+  drawPlatoonMinimap(x, y, k);
   ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1;
   ctx.strokeRect(x + view.x0 * k, y + view.y0 * k, (view.x1 - view.x0) * k, (view.y1 - view.y0) * k);
   ctx.restore();
@@ -6639,10 +7040,10 @@ function sendInput(dt) {
   const k = c => (keys.has(c) ? 1 : 0);
   const th = (k(SET.keys.forward) || k('arrowup')) - (k(SET.keys.back) || k('arrowdown'));
   const rot = (k(SET.keys.right) || k('arrowright')) - (k(SET.keys.left) || k('arrowleft'));
-  // while the spotting wheel is open the gun stays laid where it was when Q went down
-  const ax = markWheel ? markWheel.wx : cam.x + (mouse.x - W / 2) / cam.scale;
-  const ay = markWheel ? markWheel.wy : cam.y + (mouse.y - H / 2) / cam.scale;
-  send({ t: 'in', th, rot, ax: Math.round(ax), ay: Math.round(ay), f: mouse.down && !showBoard && !escOpen() && !markWheel ? 1 : 0, m: mouse.rdown && !showBoard ? 1 : 0, cx: Math.round(cam.x), cy: Math.round(cam.y) });
+  // while the spotting or order wheel is open the gun stays laid where it was when the key went down
+  const ax = markWheel ? markWheel.wx : orderWheel ? orderWheel.ax : cam.x + (mouse.x - W / 2) / cam.scale;
+  const ay = markWheel ? markWheel.wy : orderWheel ? orderWheel.ay : cam.y + (mouse.y - H / 2) / cam.scale;
+  send({ t: 'in', th, rot, ax: Math.round(ax), ay: Math.round(ay), f: mouse.down && !showBoard && !escOpen() && !markWheel && !orderWheel ? 1 : 0, m: mouse.rdown && !showBoard ? 1 : 0, cx: Math.round(cam.x), cy: Math.round(cam.y) });
 }
 
 // switch sides: only allowed in the break between battles
@@ -6680,7 +7081,7 @@ function escOpen() { const el = escEl(); return !!el && !el.classList.contains('
 function openEscMenu() {
   const el = escEl();
   if (!el || state !== 'play') return;
-  keys.clear(); mouse.down = mouse.rdown = false; armorView = false; markWheel = null;
+  keys.clear(); mouse.down = mouse.rdown = false; armorView = false; markWheel = orderWheel = null;
   document.body.classList.remove('playing');   // show the cursor
   const sw = document.getElementById('escswitch');
   sw.disabled = !phase; sw.title = phase ? 'Switch sides (T)' : 'You can only switch sides between battles';
@@ -7153,7 +7554,10 @@ function drawBoard() {
     hudText(TEAMS[tm].name.toUpperCase(), x0 + f(12), y0 + f(21), 18, '#f0e8c8', 'left');
     hudText(`${list.length} tanks · ${kills} kills`, x0 + colW - f(12), y0 + f(21), 12, '#a99f78', 'right', 400);
     const cS = x0 + colW - f(92), cK = x0 + colW - f(50), cD = x0 + colW - f(16), cL = cS - f(66);   // cL: logistics ring (allies)
+    // your own side: each row's platoon (call sign) just left of the logistics ring, yours in the platoon's colour
+    const plat = list.some(r => r[10]), cP = cL - f(14), myPlat = you && platoon ? platoon[1] : '';
     hudText('COMMANDER', nameX, y0 + f(45), 10, '#8d8668', 'left', 400);
+    if (plat) hudText('PLATOON', cP, y0 + f(45), 10, '#8d8668', 'right', 400);
     hudText('SCORE', cS, y0 + f(45), 10, '#8d8668', 'right', 400);
     hudText('K', cK, y0 + f(45), 10, '#8d8668', 'right', 400);
     hudText('D', cD, y0 + f(45), 10, '#8d8668', 'right', 400);
@@ -7167,12 +7571,15 @@ function drawBoard() {
       if (mixed) { ctx.save(); ctx.translate(x0 + f(16), y); drawFactionMark(ctx, nat, f(6.5)); ctx.restore(); }
       drawInsignia(ctx, nat, r[6], rankX, y, f(15));
       // clip long names short of the score column
-      ctx.save(); ctx.beginPath(); ctx.rect(nameX - f(6), y - rowH / 2, cL - f(12) - (nameX - f(6)), rowH); ctx.clip();
-      hudText(r[2], nameX, y, 13, mine ? '#fff6c8' : '#e8e0c0', 'left', mine ? 600 : 400);
+      const mate = !mine && myPlat && r[10] === myPlat;
+      const nameEnd = plat ? cP - f(96) : cL - f(12);
+      ctx.save(); ctx.beginPath(); ctx.rect(nameX - f(6), y - rowH / 2, nameEnd - (nameX - f(6)), rowH); ctx.clip();
+      hudText(r[2], nameX, y, 13, mine ? '#fff6c8' : mate ? PLATOON_COL : '#e8e0c0', 'left', mine ? 600 : 400);
       ctx.restore();
-      if (r[10]) {   // in command of their side (Company Commander): a gold CC tag after the name (kept clear of the columns)
+      if (r[10]) hudText(r[10].toUpperCase() + (r[11] ? ` · ${r[11]}` : ''), cP, y, 11, r[10] === myPlat ? PLATOON_COL : '#a99f78', 'right', r[10] === myPlat ? 600 : 400);
+      if (r[12]) {   // in command of their side (Company Commander): a gold CC tag after the name (kept clear of the columns)
         ctx.font = `${mine ? 600 : 400} 13px Oswald, Impact, sans-serif`;
-        const tw = f(22), th = f(14), tx = Math.min(nameX + ctx.measureText(r[2]).width + f(8), cL - f(12) - tw);
+        const tw = f(22), th = f(14), tx = Math.min(nameX + ctx.measureText(r[2]).width + f(8), nameEnd - tw);
         ctx.fillStyle = 'rgba(200,162,58,0.95)'; rrect(ctx, tx, y - th / 2, tw, th, f(3)); ctx.fill();
         ctx.font = `600 ${Math.round(f(9))}px Oswald, Impact, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillStyle = '#231d0c'; ctx.fillText('CC', tx + tw / 2, y + f(0.5));   // Company Commander
@@ -7792,7 +8199,7 @@ function saveSel() {
 }
 // ---- chat ----
 const CHAT_LINES = 8;          // messages kept on screen
-let chatOpen = false, chatTeam = true;   // team chat by default; Tab switches
+let chatOpen = false, chatMode = 'team';   // team chat by default; Tab goes team, platoon, all
 const chatMsgs = [];
 function openChat() {
   chatOpen = true;
@@ -7809,15 +8216,18 @@ function closeChat() {
   ui.chatinput.blur();
 }
 function updateChatMode() {
-  ui.chatmode.textContent = chatTeam ? 'TEAM' : 'ALL';
-  ui.chatmode.className = 'chatmode ' + (chatTeam ? 'team' : 'all');
+  if (chatMode === 'platoon' && !platoon) chatMode = 'all';
+  ui.chatmode.textContent = chatMode.toUpperCase();
+  ui.chatmode.className = 'chatmode ' + chatMode;
 }
 function addChat(e) {
   const team = TEAM_IDS[e.t], el = document.createElement('div');
   el.className = 'chatline';
   // team-only messages are written in the team's colour; all-chat text stays plain
   const col = TEAMS[team] ? TEAMS[team].mini : '#ddd';
-  el.innerHTML = `<b style="color:${col}">${escapeHtml(e.n)}</b>: <span${e.tm ? ` style="color:${col}"` : ''}>${escapeHtml(e.x)}</span>`;
+  // platoon messages: tagged, and in the platoon's colour
+  el.innerHTML = e.sq ? `<span class="sqtag">[PLATOON]</span> <b style="color:${PLATOON_COL}">${escapeHtml(e.n)}</b>: <span style="color:${PLATOON_COL}">${escapeHtml(e.x)}</span>`
+    : `<b style="color:${col}">${escapeHtml(e.n)}</b>: <span${e.tm ? ` style="color:${col}"` : ''}>${escapeHtml(e.x)}</span>`;
   ui.chatlog.appendChild(el);
   chatMsgs.push({ el, t: now });
   while (chatMsgs.length > 40) chatMsgs.shift().el.remove();
@@ -7830,10 +8240,10 @@ function updateChat() {
 }
 ui.chatinput.addEventListener('keydown', e => {
   e.stopPropagation();                                     // typing never reaches the game's key handlers
-  if (e.key === 'Tab') { e.preventDefault(); chatTeam = !chatTeam; updateChatMode(); }
+  if (e.key === 'Tab') { e.preventDefault(); chatMode = chatMode === 'team' ? (platoon ? 'platoon' : 'all') : chatMode === 'platoon' ? 'all' : 'team'; updateChatMode(); }
   else if (e.key === 'Enter') {
     const x = ui.chatinput.value.trim();
-    if (x) send({ t: 'chat', x, tm: chatTeam ? 1 : 0 });
+    if (x) send({ t: 'chat', x, tm: chatMode !== 'all' ? 1 : 0, sq: chatMode === 'platoon' ? 1 : 0 });
     closeChat();
   } else if (e.key === 'Escape') closeChat();
 });
