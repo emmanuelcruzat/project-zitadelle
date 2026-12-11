@@ -12,7 +12,9 @@ const SQ = require('../shared/platoons.js');
 
 function createPlatoons(env) {
   const S = SQ.PLATOONS, ON = S.enabled;
-  const platoons = [];          // { id, team, name, members: [Tank] (in joining order), leader, order, reqAt, line }
+  const platoons = [];          // { id, team, name, members: [Tank] (in joining order), leader, orders: [each section's, or null], reqAt, line,
+                                // trail: where its player leader has driven (newest last), face: the way it's heading, steadied,
+                                // heads: the bot leading each section that's on its own }; a member's .section: 0, 1..
   const requests = [];        // strike requests: { id, team, sq, by, x, y, until }
   let nextId = 1, reformAt = 0;
   const r1 = v => Math.round(v * 10) / 10;
@@ -20,29 +22,43 @@ function createPlatoons(env) {
   const humansOf = sq => sq.members.filter(t => !t.isBot);
   const nationOf = t => (t.cls ? t.cls.faction : t.nation) || 'de';
 
+  const noOrders = () => Array(S.sections).fill(null);
+  const orderOf = t => (t.platoon && t.platoon.orders[t.section]) || null;   // what t's section is ordered to do
+
   // ---------- membership ----------
   function make(team, founder) {
     const taken = new Set(platoons.filter(q => q.team === team).map(q => q.name));
-    const sq = { id: nextId++, team, name: SQ.platoonName(nationOf(founder), taken), members: [], leader: null, order: null, reqAt: -99, line: null };
+    const sq = { id: nextId++, team, name: SQ.platoonName(nationOf(founder), taken), members: [], leader: null, orders: noOrders(), reqAt: -99, line: null, heads: [], trail: [], trailOf: null, face: null, faceAt: 0 };
     platoons.push(sq);
     return sq;
   }
   function leave(t) {
     const sq = t.platoon;
-    t.platoon = null;
+    t.platoon = null; t.section = null;
     if (!sq) return;
     const i = sq.members.indexOf(t);
     if (i >= 0) sq.members.splice(i, 1);
     if (!sq.members.length) {
       platoons.splice(platoons.indexOf(sq), 1);
       for (let j = requests.length - 1; j >= 0; j--) if (requests[j].sq === sq) requests.splice(j, 1);
-    } else pickLeader(sq);
+    } else { pickLeader(sq); setSections(sq); }
   }
   function add(t, sq) {
     if (t.platoon === sq) return;
     leave(t);
     sq.members.push(t); t.platoon = sq;
-    pickLeader(sq);
+    pickLeader(sq); setSections(sq);
+  }
+  // Split a platoon into its sections: the leader in the first, newcomers into the smallest, and kept even as
+  // members come and go
+  function setSections(sq) {
+    const of = i => sq.members.filter(m => m.section === i), ids = noOrders().map((_, i) => i);
+    const least = () => ids.reduce((a, b) => (of(b).length < of(a).length ? b : a));
+    const most = () => ids.reduce((a, b) => (of(b).length > of(a).length ? b : a));
+    for (const m of sq.members) if (m.section == null) m.section = least();
+    const L = sq.leader, was = L ? L.section : 0;
+    if (was) for (const m of sq.members) m.section = m.section === was ? 0 : m.section === 0 ? was : m.section;   // (the two swap)
+    for (let a = most(), b = least(); of(a).length - of(b).length > 1; a = most(), b = least()) of(a).filter(m => m !== L).pop().section = b;
   }
   // The leader: whoever leads now, as long as they're a player or the platoon has none; otherwise its first player
   // who hasn't stepped down (or any of its players), else its first bot. A platoon passing to a bot loses its orders.
@@ -51,7 +67,7 @@ function createPlatoons(env) {
     if (L && sq.members.includes(L) && (!L.isBot || !humans.length)) return;
     const next = humans.find(h => !h.noLead) || humans[0] || sq.members[0] || null;
     sq.leader = next;
-    if (next && next.isBot) sq.order = null;
+    if (next && next.isBot) sq.orders = noOrders();
     if (next && !next.isBot && sq.members.length > 1) env.say(next, `You lead platoon ${sq.name}`, 2.5);
   }
   const room = sq => sq.members.length < S.size;
@@ -112,14 +128,31 @@ function createPlatoons(env) {
           add(pool.reduce((a, b) => (dist(b, L) < dist(a, L) ? b : a)), q);
         }
       }
-      const bs = botSq().sort((a, b) => a.members.length - b.members.length);
-      for (let i = 0; i < bs.length; i++) {
-        const small = bs[i];
-        if (!platoons.includes(small)) continue;
-        const into = bs.find(b => b !== small && platoons.includes(b) && b.members.length + small.members.length <= S.size && fits(small.leader || small.members[0], b));
-        if (into) for (const m of small.members.slice()) add(m, into);
+      // (one vehicle at a time from the smallest to the largest with room: 3, 3 and 2 make 4 and 4)
+      for (let n = 0; n < 40; n++) {
+        const bs = botSq().sort((a, b) => a.members.length - b.members.length || b.id - a.id);
+        let moved = false;
+        for (const small of bs) {
+          if (!room(small)) continue;
+          const into = bs.slice().reverse().find(b => b !== small && room(b) && bs.indexOf(b) > bs.indexOf(small) && small.members.some(m => fits(m, b)));
+          if (!into) continue;
+          const can = small.members.filter(m => fits(m, into));
+          add(can.find(m => m !== small.leader) || can[0], into);
+          moved = true; break;
+        }
+        if (!moved) break;
       }
     }
+  }
+  // a bot leader that's knocked out, or in a truck, hands over for good to one that can lead, so the platoon stays together
+  const canLead = m => m.alive && !(m.isBot && m.cls && m.cls.support);
+  function relieve(sq) {
+    const L = sq.leader;
+    if (!L || !L.isBot || canLead(L)) return;
+    const up = sq.members.filter(m => m.isBot && canLead(m));
+    if (!up.length) return;
+    sq.leader = up[0];
+    setSections(sq);
   }
   function update() {
     if (!ON) return;
@@ -128,8 +161,9 @@ function createPlatoons(env) {
     for (const sq of platoons.slice()) for (const m of sq.members.slice()) if (!live.has(m) || m.team !== sq.team) leave(m);
     for (const t of env.tanks) if (!t.dummy && !t.platoon) assign(t);
     if (now >= reformAt) { reformAt = now + S.reform; reform(); }
+    for (const sq of platoons) relieve(sq);
     assignLines();
-    for (const sq of platoons) if (sq.order && now > sq.order.until) sq.order = null;
+    for (const sq of platoons) { sq.orders = sq.orders.map(o => (o && now > o.until ? null : o)); track(sq); }
     for (let i = requests.length - 1; i >= 0; i--) {
       const q = requests[i], c = env.commander(q.team);
       if (now > q.until || !c) requests.splice(i, 1);
@@ -171,37 +205,50 @@ function createPlatoons(env) {
   const lineOf = t => (ON && t.platoon ? t.platoon.line : null);
   // a new battle: orders and requests are dropped (the platoons themselves stay)
   function reset() {
-    for (const sq of platoons) { sq.order = null; sq.reqAt = -99; sq.line = null; }   // (lines are dealt again)
+    for (const sq of platoons) { sq.orders = noOrders(); sq.reqAt = -99; sq.line = null; }   // (lines are dealt again)
     requests.length = 0;
   }
 
   // ---------- orders and requests (from a player leading a platoon) ----------
   const ORDER_IDS = SQ.orderIds();
   let orderN = 1;
-  function order(t, k, x, y) {
+  // sec: the section it's for (-1: the whole platoon)
+  function order(t, k, x, y, sec) {
     const sq = t.platoon, O = SQ.ORDERS[k];
     if (!ON || !sq) return 'Not in a platoon';
     if (sq.leader !== t) return 'Only the platoon leader gives orders';
     if (!env.playing()) return 'Only during a battle';
+    const give = o => { sq.orders = sq.orders.map((was, i) => (sec < 0 || i === sec ? o : was)); };
+    const who = sec < 0 ? '' : `Section ${sec + 1}: `;
+    const tell = what => { for (const m of humansOf(sq)) env.say(m, m === t ? who + what : `${t.name}: ${who}${what}`, 2); };
     if (k === 'clear') {
-      if (!sq.order) return 'No order to clear';
-      sq.order = null;
-      for (const m of sq.members) if (!m.isBot) env.say(m, m === t ? 'Order cleared' : `${t.name}: order cleared`, 1.8);
+      if (!sq.orders.some((o, i) => o && (sec < 0 || i === sec))) return 'No order to clear';
+      give(null);
+      tell('order cleared');
       return null;
     }
     if (!O) return 'No such order';
     if (O.request) return request(t, x, y);
+    if (O.loose) {
+      const o = { n: orderN++, k, x: 0, y: 0, r: 0, pt: -1, loose: O.loose, until: Infinity };
+      if (O.loose === 'section') {   // every section but the leader's, whichever was picked
+        if (!sq.members.some(m => m.section)) return 'No other section to break off';
+        sq.orders = sq.orders.map((was, i) => (i ? o : was));
+        for (const m of humansOf(sq)) env.say(m, m === t ? O.name : `${t.name}: ${O.name.toLowerCase()}`, 2);
+      } else { give(o); tell(O.name.toLowerCase()); }
+      return null;
+    }
+    if (O.formation) { give({ n: orderN++, k, x: 0, y: 0, r: 0, pt: -1, formation: O.formation, until: Infinity }); tell(O.name.toLowerCase()); return null; }
     // on a capture point: the whole point
     const p = env.points.find(q => Math.hypot(q.x - x, q.y - y) < q.r);
-    sq.order = p ? { n: orderN++, k, x: p.x, y: p.y, r: p.r, pt: p.i, hold: O.hold, until: env.now() + O.life }
-      : { n: orderN++, k, x, y, r: O.radius, pt: -1, hold: O.hold, until: env.now() + O.life };
-    const where = p ? ` ${p.id}` : '';
-    for (const m of sq.members) if (!m.isBot) env.say(m, m === t ? `${O.name}${where} ordered` : `${t.name}: ${O.name.toLowerCase()}${where}`, 2);
+    give(p ? { n: orderN++, k, x: p.x, y: p.y, r: p.r, pt: p.i, hold: O.hold, until: env.now() + O.life }
+      : { n: orderN++, k, x, y, r: O.radius, pt: -1, hold: O.hold, until: env.now() + O.life });
+    tell(O.name.toLowerCase() + (p ? ` ${p.id}` : ''));
     return null;
   }
   function request(t, x, y) {
     const sq = t.platoon, R = SQ.REQUEST, now = env.now(), c = env.commander(t.team);
-    if (!c) return 'Your side has no commander';
+    if (!c) return 'No player is in command of your side';
     if (c === t) return 'You are the commander: order it yourself';
     if (now < sq.reqAt + R.cooldown) return `You can ask again in ${Math.ceil(sq.reqAt + R.cooldown - now)} s`;
     sq.reqAt = now;
@@ -226,11 +273,11 @@ function createPlatoons(env) {
     const next = humansOf(sq).find(h => h !== t);
     if (!next) return 'Nobody else in the platoon to lead it';
     t.noLead = true; next.noLead = false;
-    sq.leader = next;
+    sq.leader = next; setSections(sq);
     for (const m of humansOf(sq)) env.say(m, m === next ? `You lead platoon ${sq.name}` : `${next.name} leads the platoon`, 2.5);
     return null;
   }
-  // a player's commands: do = 'join' (id) | 'new' | 'stepdown' | 'order' (k, x, y)
+  // a player's commands: do = 'join' (id) | 'new' | 'stepdown' | 'order' (k, x, y, s: section, none: all)
   function handle(t, m, num) {
     if (!ON || !t) return null;
     switch (m.do) {
@@ -243,56 +290,134 @@ function createPlatoons(env) {
       }
       case 'stepdown': return stepDown(t);
       case 'line': return setLine(t, String(m.line));
-      case 'order': return order(t, String(m.k), num(m.x), num(m.y));
+      case 'order': return order(t, String(m.k), num(m.x), num(m.y), Number.isInteger(m.s) && m.s >= 0 && m.s < S.sections ? m.s : -1);
     }
     return null;
   }
 
   // ---------- what bots do about it ----------
+  // Where a leader has driven, so a column can follow in their tracks: a point every 30 or so, dropped again
+  // as they back up over them
+  function track(sq) {
+    const L = sq.leader;
+    if (!L || !L.alive) { sq.trail = []; sq.face = null; return; }
+    // its heading, eased, so a formation wheels round with it rather than whipping about
+    const now = env.now(), k = 1 - Math.exp(-Math.max(0, now - sq.faceAt) / 1.2), off = sq.face == null ? 0 : Math.atan2(Math.sin(L.hullA - sq.face), Math.cos(L.hullA - sq.face));
+    sq.face = sq.face == null || sq.trailOf !== L ? L.hullA : sq.face + off * k; sq.faceAt = now;
+    const tr = sq.trail, n = tr.length, last = tr[n - 1];
+    if (!last || sq.trailOf !== L || dist(last, L) > 400) { sq.trail = [{ x: L.x, y: L.y }]; sq.trailOf = L; return; }
+    if (n > 1 && dist(L, tr[n - 2]) < dist(last, tr[n - 2])) tr.pop();
+    else if (dist(last, L) >= 30) { tr.push({ x: L.x, y: L.y }); if (tr.length > 60) tr.shift(); }
+  }
+  // the spot d behind the leader along their tracks (straight on back where the tracks run out)
+  function behind(sq, d) {
+    const L = sq.leader;
+    let x = L.x, y = L.y, ux = -Math.cos(L.hullA), uy = -Math.sin(L.hullA), gone = 0;
+    for (let i = sq.trail.length - 1; i >= 0; i--) {
+      const q = sq.trail[i], l = Math.hypot(q.x - x, q.y - y);
+      if (l < 1) continue;
+      const vx = (q.x - x) / l, vy = (q.y - y) / l;
+      if (gone + l >= d) return { x: x + vx * (d - gone), y: y + vy * (d - gone) };
+      x = q.x; y = q.y; gone += l;
+      if (gone > 60) { ux = vx; uy = vy; }   // (a few yards of shuffling doesn't say which way they came)
+    }
+    return { x: x + ux * (d - gone), y: y + uy * (d - gone) };
+  }
+  // Each bot's station in formation: a Map of those ordered into one that are up (trucks go their own way), section
+  // by section, each taking the first place of its formation that's not taken
+  function stations(sq) {
+    const L = sq.leader, out = new Map(), face = sq.face == null ? L.hullA : sq.face, c = Math.cos(face), s = Math.sin(face);
+    const bots = sq.members.filter(m => m.isBot && m !== L && m.alive && !(m.cls && m.cls.support) && (orderOf(m) || {}).formation)
+      .sort((a, b) => a.section - b.section);
+    for (const m of bots) {
+      const F = SQ.FORMATIONS[orderOf(m).formation];
+      let p;
+      for (let i = 0; i < 12; i++) {
+        const [back, right] = SQ.formSpot(F, i);
+        p = F.tracks ? behind(sq, F.gap * back) : { x: L.x - c * back * F.gap - s * right * F.gap, y: L.y - s * back * F.gap + c * right * F.gap };
+        if (![...out.values()].some(q => dist(p, q) < F.gap * 0.7)) break;
+      }
+      out.set(m, p);
+    }
+    return out;
+  }
   // Where t's platoon wants it: null (nothing: it plays on its own), { obj } (fight for that capture point, as the
-  // bot leader does), or an area { x, y: its own station in it, cx, cy, r, obj, hold }.
+  // bot leader does), or an area { x, y: its own station in it, cx, cy, r, obj, hold, formation: true to keep
+  // station there whatever turns up, face: the way to point once there }.
+  // a section on its own: one that's been split off, or any in a platoon with no players in it
+  const alone = t => (orderOf(t) || {}).loose === 'section' || !humansOf(t.platoon).length;
+  // whoever t's bots' drill follows: the platoon's leader, or a bot standing in while a player leading is knocked out;
+  // in a section on its own its first player up, else a bot of its own, which leads until it's knocked out (trucks don't)
+  function headOf(t) {
+    const sq = t.platoon;
+    if (alone(t)) {
+      const up = sq.members.filter(m => canLead(m) && m.section === t.section), had = sq.heads[t.section];
+      return sq.heads[t.section] = up.find(m => !m.isBot) || (up.includes(had) ? had : up.includes(sq.leader) ? sq.leader : up[0] || null);
+    }
+    if (sq.leader && sq.leader.alive) return sq.leader;
+    const up = sq.members.filter(m => canLead(m) && !alone(m) && (orderOf(m) || {}).loose !== 'all');
+    return up.find(m => !m.isBot) || up[0] || null;
+  }
+  const onDrill = m => { const o = orderOf(m); return !o || o.loose === 'section' || (o.formation && !(m.platoon.leader && m.platoon.leader.alive)); };
   function goal(t) {
     const sq = ON && t.platoon;
     if (!sq) return null;
-    const L = sq.leader, mates = sq.members.filter(m => m !== L), i = Math.max(0, mates.indexOf(t));
-    if (sq.order) {
+    const o = orderOf(t);
+    if (o && o.loose === 'all') return null;   // on its own
+    if (o && o.formation && sq.leader && sq.leader.alive) {
+      if (sq.leader === t) return null;
+      const p = stations(sq).get(t);
+      return p ? { x: p.x, y: p.y, cx: p.x, cy: p.y, r: 150, obj: -1, hold: true, formation: true, face: SQ.FORMATIONS[o.formation].tracks ? null : sq.face } : null;
+    }
+    if (o && !o.loose && !o.formation) {
       // stations spread round the area, a little in from its edge
-      const o = sq.order, n = Math.max(1, mates.length + 1), a = (i / n) * Math.PI * 2 + o.n, rr = o.r * (mates.length ? 0.45 : 0);
+      const mates = sq.members.filter(m => m !== sq.leader && orderOf(m) === o), i = Math.max(0, mates.indexOf(t));
+      const n = Math.max(1, mates.length + 1), a = (i / n) * Math.PI * 2 + o.n, rr = o.r * (mates.length ? 0.45 : 0);
       return { x: o.x + Math.cos(a) * rr, y: o.y + Math.sin(a) * rr, cx: o.x, cy: o.y, r: o.r, obj: o.pt, hold: o.hold };
     }
-    if (!L || L === t || !L.alive) return null;
-    if (!L.isBot) {
-      // with no order, a player's bots keep station behind them in a wedge, out to either side in turn
-      const row = Math.floor(i / 2) + 1, side = i % 2 ? 1 : -1, h = L.hullA;
-      const bx = -Math.cos(h) * S.follow * row, by = -Math.sin(h) * S.follow * row;
-      const sx = -Math.sin(h) * S.spacing * side * row, sy = Math.cos(h) * S.spacing * side * row;
-      return { x: L.x + bx + sx, y: L.y + by + sy, cx: L.x, cy: L.y, r: S.follow * 2, obj: -1, hold: false };
+    // the drill: the bots with the same leader keep formation on it, loosely
+    const L = headOf(t);
+    if (!L) return null;
+    const mates = sq.members.filter(m => m.isBot && m !== L && m !== sq.leader && canLead(m) && onDrill(m) && headOf(m) === L);
+    if (L === t) {   // leading it: wait for anyone a little way behind
+      return { wait: mates.some(m => !(m.ai && m.ai.retreat) && dist(m, L) > S.wait && dist(m, L) < S.wait * 3) };
     }
-    // a platoon of bots: the leader's objective, closing up on it first when straggling
-    if (!L.ai || L.ai.obj == null || L.ai.obj < 0) return null;
-    if (!L.ai.retreat && dist(t, L) > S.straggle) return { x: L.x, y: L.y, cx: L.x, cy: L.y, r: S.straggle * 0.6, obj: L.ai.obj, hold: false };
-    return { obj: L.ai.obj };
+    if (!L.alive || !mates.includes(t)) return null;
+    const obj = L.isBot && L.ai && L.ai.obj != null ? L.ai.obj : -1;
+    if (L.isBot && L.ai && L.ai.retreat) return { obj };   // it's pulling out: the others fight on
+    const F = SQ.FORMATIONS[S.drill], [back, right] = SQ.formSpot(F, mates.indexOf(t));
+    const face = L === sq.leader && sq.face != null ? sq.face : L.hullA, c = Math.cos(face), s = Math.sin(face);
+    let x = L.x + (-c * back - s * right) * F.gap, y = L.y + (-s * back + c * right) * F.gap;
+    // a bot leader on its objective: everyone inside it, to take or hold it
+    const p = env.points[obj];
+    if (p && dist(L, p) < p.r) {
+      const d = Math.hypot(x - p.x, y - p.y), m = p.r * 0.75;
+      if (d > m) { x = p.x + (x - p.x) * m / d; y = p.y + (y - p.y) * m / d; }
+    }
+    return { x, y, cx: L.x, cy: L.y, r: S.reach / 0.8, obj, hold: true };
   }
   // where a bot redeploying should come in closest to: its platoon's order, or its leader
   function spawnNear(t) {
     const sq = ON && t.platoon;
     if (!sq) return null;
-    if (sq.order) return { x: sq.order.x, y: sq.order.y };
-    const L = sq.leader;
+    const o = orderOf(t);
+    if (o && o.loose === 'all') return null;
+    if (o && !o.formation && !o.loose) return { x: o.x, y: o.y };
+    const L = headOf(t);
     return L && L !== t && L.alive ? { x: L.x, y: L.y } : null;
   }
 
   // ---------- what players see ----------
   // your platoon: [id, call sign, leader's id, members [[id, name, rank, nation, vehicle index (-1 none), alive,
-  // bot]], order [kind index, x, y, radius, seconds left, n] or 0, seconds until you may request again, your
+  // bot, section]], each section's order [kind index, x, y, radius, seconds left (-1: no limit), n] or 0, seconds until you may request again, your
   // platoon's open request [x, y, seconds left] or 0, its attack line ('' none)]
   function view(t) {
     const sq = ON && t && t.platoon;
     if (!sq) return undefined;
-    const now = env.now(), o = sq.order, rq = requests.find(q => q.sq === sq);
+    const now = env.now(), rq = requests.find(q => q.sq === sq);
     return [sq.id, sq.name, sq.leader ? sq.leader.id : 0,
-      sq.members.map(m => [m.id, m.name, m.rank, nationOf(m), m.cls ? m.cls.idx : -1, m.alive ? 1 : 0, m.isBot ? 1 : 0]),
-      o ? [ORDER_IDS.indexOf(o.k), r1(o.x), r1(o.y), r1(o.r), Math.ceil(o.until - now), o.n] : 0,
+      sq.members.map(m => [m.id, m.name, m.rank, nationOf(m), m.cls ? m.cls.idx : -1, m.alive ? 1 : 0, m.isBot ? 1 : 0, m.section]),
+      sq.orders.map(o => (o ? [ORDER_IDS.indexOf(o.k), r1(o.x), r1(o.y), r1(o.r), o.until === Infinity ? -1 : Math.ceil(o.until - now), o.n] : 0)),
       Math.max(0, Math.ceil(sq.reqAt + SQ.REQUEST.cooldown - now)),
       rq ? [r1(rq.x), r1(rq.y), Math.ceil(rq.until - now)] : 0, sq.line || ''];
   }

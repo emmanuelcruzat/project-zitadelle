@@ -256,6 +256,12 @@ const VEHICLES = {
     kph: 37, hp: 1.7, traverse: 16, hullTraverse: 26, fov: 1, ram: 1.7,
     gun: { reload: 1.85, dmg: 3, spd: 1.25, pen: 2.1, spread: 0.03, range: 1, recoil: 2.6, splash: 1 },
   },
+  t80bvm: { // 125mm 2A46M-4 (developer easter egg: only on a dev server, never for bots; shared.js dev)
+    armor: [220, 80, 45],   slope: 68, pen: 290, ammo: 45, apcr: 15, apcrPen: 420, logi: 0, cal: 125,
+    lights: [-0.6, 0.6],
+    kph: 70, hp: 2.2, traverse: 40, hullTraverse: 48, fov: 1.6, ram: 1.8,
+    gun: { reload: 0.8, dmg: 3.4, spd: 1.9, pen: 2.8, spread: 0.012, range: 1.35, recoil: 2.2, splash: 0.6 },
+  },
   isu152: { // 152mm ML-20S
     armor: [90, 90, 60],    slope: 30, pen: 125, ammo: 21, apcr: 0, logi: 270, cal: 152,
     kph: 35, hp: 1.5, traverse: 3, hullTraverse: 22, fov: 1.2, ram: 1,

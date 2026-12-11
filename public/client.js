@@ -182,7 +182,8 @@ const KEYBINDS = [
   ['ap', 'Load AP', '1'], ['apcr', 'Load APCR', '2'], ['switch', 'Switch sides', 't'], ['mute', 'Sound on/off', 'm'],
   ['lights', 'Headlights', 'l'], ['build', 'Build menu (support trucks)', 'b'],
   ['command', 'Take command / command panel', 'c'],
-  ['platoon', 'Platoon panel (orders, join a platoon)', 'g'],
+  ['platoon', 'Platoon panel (join a platoon)', 'g'],
+  ['orders', 'Platoon order wheel (hold)', 'e'],
 ];
 // particle budget per effects detail: at most cap alive, and keep this share of new ones
 const FX_DETAIL = { high: { cap: 1500, keep: 1 }, medium: { cap: 900, keep: 0.6 }, low: { cap: 400, keep: 0.3 } };
@@ -384,7 +385,7 @@ addEventListener('keyup', e => {
   }
 });
 addEventListener('keydown', e => {
-  if (!isKey(e.key.toLowerCase(), 'mark') || e.repeat || state !== 'play' || escOpen() || showBoard || e.target.tagName === 'INPUT' || !myTank()) return;
+  if (!isKey(e.key.toLowerCase(), 'mark') || e.repeat || state !== 'play' || escOpen() || showBoard || e.target.tagName === 'INPUT' || !myTank() || orderWheel) return;
   markWheel = { sx: mouse.x, sy: mouse.y, wx: cam.x + (mouse.x - W / 2) / cam.scale, wy: cam.y + (mouse.y - H / 2) / cam.scale, sel: null };
 });
 addEventListener('blur', () => { keys.clear(); mouse.down = mouse.rdown = false; armorView = false; });
@@ -404,8 +405,9 @@ canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('wheel', e => {
   e.preventDefault();
   if (state !== 'play' || showBoard) return;
+  if (orderWheel) { turnOrderSec(Math.sign(e.deltaY)); return; }   // which section the order is for
   if (buildUI && buildUI.sel >= 0) { buildUI.a += Math.sign(e.deltaY) * BUILD_TURN; return; }   // turn what you're about to build
-  if (cmdUI) { const a = cmdAim(); if (a) cmdUI.h = a.h + Math.sign(e.deltaY) * BUILD_TURN; return; }   // turn the strike area
+  if (cmdUI) { const a = cmdAim(); if (a && strikeFlies(a.it.S)) cmdUI.h = a.h + Math.sign(e.deltaY) * BUILD_TURN; return; }   // turn the strike area (aircraft only)
   const f = Math.pow(1.15, -Math.sign(e.deltaY));
   if (view2.sight) view2.sightZoom = clamp(view2.sightZoom * f, SIGHT_MIN, SIGHT_MAX);
   else view2.zoom = clamp(view2.zoom * f, 1, ZOOM_MAX);
@@ -526,11 +528,13 @@ const Sound = (() => {
   };
 
   // ---- voice building blocks ----
-  function voice(vol, dn, delay) {
+  function voice(vol, dn, delay, pan) {   // pan: optional, -1 (left) .. 1 (right)
     const t = ac.currentTime + 0.005 + delay;
     const out = ac.createGain(); out.gain.value = vol;
     const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 700 + 17000 * Math.pow(1 - dn, 2.4);
-    out.connect(lp); lp.connect(master);
+    out.connect(lp);
+    if (pan && ac.createStereoPanner) { const pn = ac.createStereoPanner(); pn.pan.value = clamp(pan, -0.85, 0.85); lp.connect(pn); pn.connect(master); }
+    else lp.connect(master);
     const wet = ac.createGain(); wet.gain.value = 0.3 + 0.9 * dn;
     lp.connect(wet); wet.connect(verbIn);
     return { out, t };
@@ -1067,6 +1071,37 @@ const Sound = (() => {
   // ---- sound recipes ----
   const R = {
     // S: 1 a rack's rocket .. 1.8 the Sturmtiger's 380mm: lower, longer, with a heavy launch thump
+    // a Katyusha rocket leaving its rail: the 'Stalin organ' howl. Detuned voices like organ pipes shriek up as the
+    // motor lights, then wail slowly down, warbling as the motor chugs, over a rushing roar. One every moment or
+    // so (they fire one after another) and the howls run together into one long, rising and falling wail.
+    launch(o0) {
+      // muffled: it all goes through a low-pass (cutoff Hz), the launchers being well back behind the lines
+      const MUFFLE = 900, mf = ac.createBiquadFilter(); mf.type = 'lowpass'; mf.frequency.value = MUFFLE; mf.Q.value = 0.5;
+      mf.connect(o0.out);
+      const o = { out: mf, t: o0.t };
+      const t = o.t, dur = 1.9;
+      for (const [f, v] of [[340, 0.1], [353, 0.09], [512, 0.065], [684, 0.04]]) {
+        const s = ac.createOscillator(); s.type = 'sawtooth';
+        s.frequency.setValueAtTime(f * 0.55, t);
+        s.frequency.exponentialRampToValueAtTime(f * 1.9, t + 0.35);    // the shriek as it lights
+        s.frequency.exponentialRampToValueAtTime(f * 1.25, t + dur);    // and the long wail down
+        const lfo = ac.createOscillator(), lg = ac.createGain();       // the motor's chugging warble
+        lfo.frequency.value = 15 + Math.random() * 8; lg.gain.value = f * 0.05;
+        lfo.connect(lg); lg.connect(s.frequency);
+        const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = f * 2.2; bp.Q.value = 0.9;
+        const g = ac.createGain(); env(g, t, v, 0.12, dur);
+        s.connect(bp); bp.connect(g); g.connect(o.out);
+        s.start(t); lfo.start(t); s.stop(t + dur + 0.2); lfo.stop(t + dur + 0.2);
+      }
+      nz(o, 'bandpass', 700, 2400, 0.4, 0.4, 0.05, 1.6);              // the motor's rushing roar
+      nz(o, 'lowpass', 1200, 300, 1.5, 0.5, 0.03, 1.5, true);
+    },
+    flare(o) {   // a star shell bursting overhead: a sharp crack, then the flare catching with a long fizzing hiss
+      nz(o, 'lowpass', 2400, 300, 0.25, 0.9, 0.002, 0.3, true);
+      osc(o, 'sine', 160, 60, 0.2, 0.5, 0.002, 0.25);
+      nz(o, 'highpass', 3200, 5200, 2.2, 0.32, 0.25, 2.2, false, 0.12);
+      nz(o, 'bandpass', 1400, 900, 2.2, 0.16, 0.3, 2.0, false, 0.15);
+    },
     rocket(o, S = 1) {
       const L = Math.min(1.8, S);
       osc(o, 'sine', 95 / L, 40 / L, 0.3 * L, 0.9, 0.003, 0.35 * L);
@@ -1180,7 +1215,7 @@ const Sound = (() => {
   // how steeply each kind fades over its range (HEAR): loudness x (1 - dn)^this. Most sounds 1.5; a shell's zip is
   // only a loud tear close by, fading fast to a faint hiss
   const FALL = { zip: 2.6 };
-  const COST = { mortar: 0.6, whistle: 0.4, zip: 0.4, ricochet: 0.8, bounce: 1.5, cannon: 1, boom: 4, rocket: 1.5, mg: 0.3, hit: 0.6, clank: 0.6, reload: 0.5 };
+  const COST = { launch: 1.2, flare: 1, mortar: 0.6, whistle: 0.4, zip: 0.4, ricochet: 0.8, bounce: 1.5, cannon: 1, boom: 4, rocket: 1.5, mg: 0.3, hit: 0.6, clank: 0.6, reload: 0.5 };
 
   // vol: loudness at the source; dn: 0 (on top of you) .. 1 (edge of hearing)
   api.play = (kind, vol = 1, dn = 0, S = 1, own = false, x1) => {
@@ -1195,7 +1230,7 @@ const Sound = (() => {
     }
     // sound travels: far shots arrive late. A zip is timed to its shell's explosion (boom), so it's delayed by the
     // same distance on the boom's scale, and never arrives after its own burst
-    const o = voice(v, dn, dn * 0.6 * (kind === 'zip' ? HEAR.zip / HEAR.boom : 1));
+    const o = voice(v, dn, dn * 0.6 * (kind === 'zip' ? HEAR.zip / HEAR.boom : 1), kind === 'launch' && x1 ? x1.pan : 0);
     R[kind](o, S, own, x1);
   };
   // aircraft passing: n single engines' worth of rough, slightly detuned drone (they beat against each other), with
@@ -1321,7 +1356,7 @@ function warmGunSounds(dt) {
   }
 }
 // how far each sound carries (world units); guns carry 1.5x as far as they used to
-const HEAR = { mortar: 2600, whistle: 650, zip: 2000, ricochet: 2200, bounce: 400, cannon: 5700, boom: 3800, rocket: 3000, mg: 3000, hit: 1500, clank: 1500, reload: 400 };
+const HEAR = { launch: 5700, flare: 3000, mortar: 2600, whistle: 650, zip: 2000, ricochet: 2200, bounce: 400, cannon: 5700, boom: 3800, rocket: 3000, mg: 3000, hit: 1500, clank: 1500, reload: 400 };
 // everyone else's guns (main guns, MGs, rockets) play at this fraction of their volume, so your own stand out
 const GUN_SOUNDS = { cannon: 1, mg: 1, rocket: 1 };   // at SET.otherGuns of their volume (settings; default 0.65)
 // the battle is heard once you've joined it, and from the choose-a-side menu over it; not from the theatre map
@@ -1440,6 +1475,7 @@ function connect() {
 function onMessage(m) {
   if (m.t === 'welcome') {
     devMode = !!m.dev;
+    if (Z.setDevTanks) Z.setDevTanks(devMode);   // developer vehicles (the T-80BVM) only on a dev server
     // vehicles are sent by index: if the server is running an older vehicle list than this page,
     // every tank would be drawn as the wrong model. Refuse to play until they match.
     if (m.roster && m.roster !== CLASS_IDS.join(',') + '|' + (window.ZARMOR ? window.ZARMOR.COMPONENT_IDS.join(',') : '')) {
@@ -1511,6 +1547,10 @@ function onMessage(m) {
   tickets = m.tk || null;
   cmd = m.cm || null;
   takePlatoon(m);
+  const was = flaresV;
+  flaresV = (m.fl || []).map(([x, y, r, left, burn, ti]) => ({ x, y, r, end: now + left, burn, team: TEAM_IDS[ti] }));
+  // one that's just burst (new since the last snapshot, near the start of its burn): heard popping and fizzing
+  for (const f of flaresV) if (f.end - now > f.burn - 1 && !was.some(q => Math.abs(q.x - f.x) < 1 && Math.abs(q.y - f.y) < 1)) soundAt('flare', f.x, f.y, 0.9);
   suddenDeath = !!m.sd;
   if (m.lg !== undefined) { logi = m.lg; logiAt = performance.now() / 1000; }
 }
@@ -1528,7 +1568,8 @@ const particles = [], texts = [], wrecks = [], feed = [];
 const cam = { x: CENTER, y: CENTER, scale: 1, shake: 0 };
 let msg = { text: '', t: 0, dur: 0 };
 // team: optional side whose emblem is drawn in front of the text
-function bigMessage(text, dur = 2.5, team = null) { msg = { text, t: now, dur, team }; }
+// style (optional): { color, flash: true (blinks on and off, for a warning) }
+function bigMessage(text, dur = 2.5, team = null, style = null) { msg = { text, t: now, dur, team, style }; }
 // ---- damage direction: a red arc around your tank on the side a hit came from ----
 const DMG_DIR_LEN = 1.6;
 let dmgDirs = [];
@@ -1578,7 +1619,8 @@ let spots = [], markWheel = null;
 const MARK_SLOTS = CAT_ORDER.slice();
 MARK_SLOTS.splice(Math.ceil(MARK_SLOTS.length / 2), 0, 'cancel');
 function addSpot(e) {
-  spots.push({ x: e.x, y: e.y, c: e.c, by: e.by, t: now });
+  // id: the vehicle it's on (the marker follows it while it's in sight); d: how long it lasts
+  spots.push({ x: e.x, y: e.y, c: e.c, by: e.by, t: now, id: e.id, len: e.d || SPOT_LEN });
   if (spots.length > 12) spots.shift();
   Sound.tone(e.c < 0 ? [740, 880] : [988, 740], 0.06, 0.05);
 }
@@ -1613,9 +1655,10 @@ function drawMarkWheel() {
   ctx.restore();
 }
 function drawSpots() {
-  spots = spots.filter(mk => now - mk.t < SPOT_LEN);
+  spots = spots.filter(mk => now - mk.t < mk.len);
   for (const mk of spots) {
-    const age = now - mk.t, a = clamp(age / 0.2, 0, 1) * clamp((SPOT_LEN - age) / 1.5, 0, 1);
+    if (mk.id != null) { const t = vTanks.find(q => q.id === mk.id); if (t) { mk.x = t.x; mk.y = t.y; } }
+    const age = now - mk.t, a = clamp(age / 0.2, 0, 1) * clamp((mk.len - age) / 1.5, 0, 1);
     let sx = W / 2 + (mk.x - cam.x) * cam.scale, sy = H / 2 + (mk.y - cam.y) * cam.scale;
     const s = 12, off = sx < 30 || sx > W - 30 || sy < 30 || sy > H - 30, ping = mk.c < 0;   // (ping: a quick mark, amber)
     const ang = Math.atan2(mk.y - cam.y, mk.x - cam.x), ux = Math.cos(ang), uy = Math.sin(ang);
@@ -1925,6 +1968,12 @@ const CONDS = window.ZCOND || { TIMES: { day: { name: 'Day', sight: 1, light: '#
 let cond = { t: 'day', w: 'clear' };
 let frameDt = 0.016;
 const precip = { drops: [], kind: '', camX: 0, camY: 0 };
+// flares burning over the field (the snapshot's fl): { x, y, r, end, burn }; how bright one is now (0..1: it
+// flickers, and fades as it burns out)
+let flaresV = [];
+const flareBright = f => { const left = f.end - now; return left <= 0 ? 0 : clamp(left / 2, 0, 1) * (0.9 + 0.1 * Math.sin(now * 23 + f.x)); };
+// is (x, y) lit by a flare?
+const flareLit = (x, y) => flaresV.some(f => f.end > now && Math.hypot(x - f.x, y - f.y) < f.r);
 function condParts() { return [CONDS.TIMES[cond.t] || CONDS.TIMES.day, CONDS.WEATHER[cond.w] || CONDS.WEATHER.clear]; }
 // do the conditions darken or veil the ground at all (anything but a clear day)?
 function condDark() { const [T, Wt] = condParts(); return !!(T.veil || Wt.veil || (T.light && T.light !== '#ffffff') || Wt.light); }
@@ -1933,7 +1982,7 @@ const condSightR = () => 900 * (you ? you.fov : 1.1) * CONDS.sightOf(cond);
 // how clearly a spot in the world shows through the veil: 1 inside your sight, down to 1 - veilA well beyond it
 function condVisibility(x, y) {
   const [T, Wt] = condParts(), v = Math.max(T.veilA || 0, Wt.veilA || 0), me = myTank();
-  if (!v || !me) return 1;
+  if (!v || !me || (flaresV.length && flareLit(x, y))) return 1;   // a flare over it: seen as by day
   const R = condSightR(), d = Math.hypot(x - me.x, y - me.y);
   return 1 - v * clamp((d - R * 0.7) / (R * 0.4), 0, 1);
 }
@@ -1948,7 +1997,9 @@ function drawConditions(fade) {
   // light: multiply the whole scene (time, then weather). The time's light eases off inside your sight circle,
   // halfway back to full light, so what you can see reads clearly while the dark closes in beyond it
   // headlight beams in view: the darkness and the veil are drawn on a layer with the beams cut out of it
-  const beams = condDark() ? headBeams() : null, dst = beams ? beamLayer() : ctx;
+  // and the pools of light under flares, the same way
+  const hb = condDark() ? headBeams() : null, fp = condDark() ? flarePools() : null;
+  const beams = hb || fp ? { b: hb || [], f: fp || [] } : null, dst = beams ? beamLayer() : ctx;
   if (beams) { dst.globalCompositeOperation = 'copy'; dst.fillStyle = '#ffffff'; dst.fillRect(0, 0, W, H); }
   for (const l of [T.light, Wt.light]) {
     if (!l || l === '#ffffff') continue;
@@ -1962,7 +2013,7 @@ function drawConditions(fade) {
     ctx.fillRect(0, 0, W, H);
   }
   if (beams) {   // the beams light the ground back up to full, then the dark layer multiplies over the scene
-    dst.globalCompositeOperation = 'lighter'; drawBeams(dst, beams, 1);
+    dst.globalCompositeOperation = 'lighter'; drawLights(dst, beams, 1);
     ctx.globalCompositeOperation = 'multiply'; ctx.drawImage(dst.canvas, 0, 0, W, H);
   }
   ctx.globalCompositeOperation = 'source-over';
@@ -1976,14 +2027,14 @@ function drawConditions(fade) {
     g.addColorStop(0, hexA(v.veil, 0)); g.addColorStop(0.6, hexA(v.veil, va * 0.6)); g.addColorStop(1, hexA(v.veil, va));
     if (beams) {   // the veil with the beams cut out of it
       dst.globalCompositeOperation = 'copy'; dst.fillStyle = g; dst.fillRect(0, 0, W, H);
-      dst.globalCompositeOperation = 'destination-out'; drawBeams(dst, beams, 1);
+      dst.globalCompositeOperation = 'destination-out'; drawLights(dst, beams, 1);
       ctx.drawImage(dst.canvas, 0, 0, W, H);
     } else { ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); }
   }
   if (beams) {   // the beam itself, faint in the air (stronger in rain and fog), and each lamp's glare
     ctx.globalCompositeOperation = 'lighter';
-    drawBeams(ctx, beams, (Wt.haze ? 0.16 : 0.08));
-    for (const b of beams) {
+    drawBeams(ctx, beams.b, (Wt.haze ? 0.16 : 0.08));
+    for (const b of beams.b) {
       const rr = 16 * sc, gl = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, rr);
       gl.addColorStop(0, `rgba(${CONDS.HEADLIGHTS.color},0.95)`); gl.addColorStop(1, `rgba(${CONDS.HEADLIGHTS.color},0)`);
       ctx.fillStyle = gl; ctx.fillRect(b.x - rr, b.y - rr, rr * 2, rr * 2);
@@ -2017,7 +2068,7 @@ function drawConditions(fade) {
   ctx.restore();
 }
 // soft round glows, drawn once and stretched (and faded with globalAlpha) wherever one is needed
-const GLOWS = { fire: ['rgba(255,200,120,1)', 'rgba(255,140,60,0)'], tracer: ['rgba(255,210,150,1)', 'rgba(255,160,80,0)'] };
+const GLOWS = { flare: ['rgba(255,250,235,1)', 'rgba(255,240,210,0)'], fire: ['rgba(255,200,120,1)', 'rgba(255,140,60,0)'], tracer: ['rgba(255,210,150,1)', 'rgba(255,160,80,0)'] };
 const glowSprites = {};
 function glowSprite(id) {
   const had = glowSprites[id];
@@ -2042,6 +2093,48 @@ function headBeams() {
     }
   }
   return out.length ? out : null;
+}
+// the flares themselves, over the spot they light and sinking slowly as they burn (drawn as an offset up the
+// screen, like the aircraft), with a trail above in their side's tracer colour (red for the Allies, white-yellow
+// for the Axis, as for shells: drawBullet)
+function drawFlares() {
+  for (const f of flaresV) {
+    const a = flareBright(f);
+    if (a <= 0 || !inView(f.x, f.y, f.r)) continue;
+    const q = clamp((f.end - now) / f.burn, 0, 1), x = f.x + Math.sin(now * 0.4 + f.y) * 8, y = f.y - (60 + 220 * q);
+    ctx.save();
+    const su = f.team === 'allies', ty = y - 60 - 160 * (1 - q);   // the trail it leaves as it sinks
+    const g = ctx.createLinearGradient(x, y, x, ty);
+    g.addColorStop(0, su ? `rgba(240,60,30,${0.7 * a})` : `rgba(255,165,45,${0.7 * a})`);
+    g.addColorStop(1, su ? 'rgba(240,50,25,0)' : 'rgba(255,160,40,0)');
+    ctx.strokeStyle = g; ctx.lineWidth = 3.5; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x, y - 3); ctx.quadraticCurveTo(x - 10, y - 60, x + 4, ty); ctx.stroke();
+    ctx.globalCompositeOperation = 'lighter';   // the burning flare: a hard white point and its glare
+    const rr = 26 * a; ctx.globalAlpha = a;
+    ctx.drawImage(glowSprite('flare'), x - rr, y - rr, rr * 2, rr * 2);
+    ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(x, y, 2.6, 0, TAU); ctx.fill();
+    ctx.restore();
+  }
+}
+// the pools of light under the flares in view: [{ x, y, r, a }] in screen pixels, a: brightness
+const FLARE_LIGHT = '255,246,226';
+function flarePools() {
+  const out = [], sc = cam.scale;
+  for (const f of flaresV) {
+    const a = flareBright(f), r = f.r * sc, x = W / 2 + (f.x - cam.x) * sc, y = H / 2 + (f.y - cam.y) * sc;
+    if (a <= 0 || x < -r || y < -r || x > W + r || y > H + r) continue;
+    out.push({ x, y, r, a });
+  }
+  return out.length ? out : null;
+}
+// the beams and the flares' pools of light together (L: { b: beams, f: pools }), at strength a
+function drawLights(c, L, a) {
+  drawBeams(c, L.b, a);
+  for (const p of L.f) {
+    const g = c.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r), k = a * p.a;
+    g.addColorStop(0, `rgba(${FLARE_LIGHT},${k})`); g.addColorStop(0.55, `rgba(${FLARE_LIGHT},${k * 0.8})`); g.addColorStop(1, `rgba(${FLARE_LIGHT},0)`);
+    c.fillStyle = g; c.fillRect(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2);
+  }
 }
 // each beam: a cone fading with distance, brightest along its middle; a = strength (1 for the masks)
 function drawBeams(c, beams, a) {
@@ -2750,7 +2843,7 @@ function handleEvent(e) {
     case 'ml': addLob(e); break;
     case 'sf': strafeFx(e); break;
     case 'bl': bombLanded(e); break;
-    case 'af': distantGuns(e.n || 1); break;
+    case 'af': distantGuns(e); break;
     case 'air': planesV.set(e.id, Object.assign({}, e, { t0: now })); planesHeard(e); break;
     case 'bf': addP(e.x, e.y, 0, 0, 0.1, 22, '#fff1b8', 'flash'); soundAt('cannon', e.x, e.y, 0.9, 1.2); break;
     case 'sp': addP(e.x, e.y, rand(-60, 60), rand(-60, 60), 0.2, 3, '#ffd27a', 'spark'); break;
@@ -3054,6 +3147,10 @@ function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgR
     for (let k = 0; k < 3; k++) { const x = -L * 0.44 + k * r * 0.12; c.moveTo(x, -hw * 0.5); c.lineTo(x, hw * 0.5); }
     c.stroke(); c.lineWidth = lw2; c.strokeStyle = T.dark;
   }
+  // detailed art for this vehicle (public/vehicleart.js): its hull, its barrels, its turret
+  const ART = window.ZDETAIL && ZDETAIL[cls.id];
+  const kit = ART && { c, r, L, Wd, tr: cls.turret * r, T, body, top, lw, mix, rrect, polyPath };
+  if (ART && ART.hull) { c.save(); ART.hull(kit); c.restore(); c.lineWidth = lw; c.strokeStyle = T.dark; c.fillStyle = body; }
 
   // a sponson gun (the M3 Lee's 75mm): on the hull at (x, off), with its own small traverse
   for (let i = 0; i < cls.guns.length; i++) {
@@ -3095,9 +3192,13 @@ function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgR
     c.fillStyle = '#3f3f37';
     rrect(c, -tr * 0.9, -tr * 0.95, tr * 1.8, tr * 1.9, r * 0.06); c.fill(); c.stroke();
   }
-  for (let i = 0; i < cls.guns.length; i++) if (cls.guns[i].mount !== 'hull') drawGun(c, cls.guns[i], r, recoil ? recoil[i] || 0 : 0, T);
+  for (let i = 0; i < cls.guns.length; i++) if (cls.guns[i].mount !== 'hull') {
+    drawGun(c, cls.guns[i], r, recoil ? recoil[i] || 0 : 0, T);
+    if (ART && ART.gun) { c.save(); ART.gun(kit, cls.guns[i], recoil ? recoil[i] || 0 : 0); c.restore(); }
+  }
   c.lineWidth = lw; c.strokeStyle = T.dark; c.fillStyle = top;
-  switch (cls.turretShape) {
+  if (ART && ART.turret) { c.save(); ART.turret(kit); c.restore(); }
+  else switch (cls.turretShape) {
     case 'box':
       rrect(c, -tr * 1.05, -tr * 0.88, tr * 1.95, tr * 1.76, tr * 0.28); c.fill(); c.stroke(); break;
     case 'hex':
@@ -3115,7 +3216,7 @@ function drawTankModel(c, cls, teamId, r, hullA, turA, recoil, phase, flash, mgR
     default:
       c.beginPath(); c.arc(0, 0, tr, 0, TAU); c.fill(); c.stroke();
   }
-  if (cls.turretShape === 'box' || cls.turretShape === 'hex' || cls.turretShape === 'round') {
+  if (!(ART && ART.turret) && (cls.turretShape === 'box' || cls.turretShape === 'hex' || cls.turretShape === 'round')) {
     c.fillStyle = 'rgba(0,0,0,0.16)';
     c.beginPath(); c.arc(-tr * 0.4, -tr * 0.32, tr * 0.3, 0, TAU); c.fill();
   }
@@ -4171,10 +4272,18 @@ function drawWrecks() {
 const lobsV = new Map();   // id -> { sx, sy, tx, ty, t0, dur, s, wh }
 function addLob(e) {
   if (lobsV.has(e.id)) return;
-  lobsV.set(e.id, { sx: e.sx, sy: e.sy, tx: e.tx, ty: e.ty, t0: now, dur: e.d, s: e.s || 70, wh: false, fa: !!e.fa, shell: e.k === 's', fl: e.fl || e.d });
+  const L = { sx: e.sx, sy: e.sy, tx: e.tx, ty: e.ty, t0: now, dur: e.d, s: e.s || 70, wh: false, team: e.t, mk: e.mk || 14, fa: !!e.fa, shell: e.k === 's' || e.k === 'r', rocket: e.k === 'r', fl: e.fl || e.d, h0: PLANE_H };
+  // a bomb: from under its aircraft as that's drawn in the air (planeAt), at its height
+  const P = e.fa && e.f ? planesV.get(e.f) : null;
+  if (P) {
+    const AC = ZCOMMAND.AIRCRAFT, A = AC[P.na] || AC[leadNation(P.t)] || Object.values(AC)[0];
+    const p = planeAt(P, e.i || 0, now - P.t0, A.span * ZCOMMAND.AIR_SCALE * (ZCOMMAND.AIR_NEAR || 1));
+    L.sx = p.x; L.sy = p.y; L.h0 = PLANE_H * p.h;
+  }
+  lobsV.set(e.id, L);
 }
 function lobAt(L, p) {   // ground position, and height (drawn as an offset up the screen)
-  if (L.fa) return { x: lerp(L.sx, L.tx, p), y: lerp(L.sy, L.ty, p), h: PLANE_H * (1 - p * p) };   // dropped from an aircraft
+  if (L.fa) return { x: lerp(L.sx, L.tx, p), y: lerp(L.sy, L.ty, p), h: (L.h0 || PLANE_H) * (1 - p * p) };   // dropped from an aircraft
   if (L.shell) {   // an artillery shell: only its last fl seconds, fast and flat, dropping a little on the way in
     const q = clamp(1 - (1 - p) * L.dur / L.fl, 0, 1);
     return { x: lerp(L.sx, L.tx, q), y: lerp(L.sy, L.ty, q), h: 110 * (1 - q) + 25 * Math.sin(Math.PI * q), q };
@@ -4182,15 +4291,27 @@ function lobAt(L, p) {   // ground position, and height (drawn as an offset up t
   const dist = Math.hypot(L.tx - L.sx, L.ty - L.sy);
   return { x: lerp(L.sx, L.tx, p), y: lerp(L.sy, L.ty, p), h: Math.sin(Math.PI * p) * Math.min(420, 120 + dist * 0.35) };
 }
-// a salvo of artillery firing, far off behind the lines (the 'af' events): each gun a faint, dull thump, heard by
-// everyone, a little apart, from somewhere off to one side or the other
-function distantGuns(n) {
+// a salvo of artillery firing, behind the lines (the 'af' events: e.n guns of e.mm, at e.gx, e.gy): each gun a
+// deep, heavy boom, heard by everyone, a little apart, panned toward where the guns are (so you can tell whose
+// side they're on). ARTY_HEARD: how far off they sound (0 on top of you .. 1 the edge of hearing) and how loud
+const ARTY_HEARD = { dn: 0.5, vol: 1.1 };
+// the same for a Katyusha's launches: further off than the guns sound (a long howl carries, so it's set further
+// back to sound as distant as a gun's short boom: quieter, darker, more echo, arriving later)
+const ROCKETS_HEARD = { dn: 0.72, vol: 1.1 };
+function distantGuns(e) {
   if (!hearBattle()) return;
-  const pan = rand(-0.5, 0.5);
+  const dx = e.gx != null ? e.gx - cam.x : rand(-1, 1), pan = clamp(dx / 2500, -0.75, 0.75);
   let at = 0;
-  for (let i = 0; i < n; i++) {
-    at += rand(70, 280);
-    setTimeout(() => Sound.play('cannon', 0.9, 0.8, 1.6, false, { mm: 105, v: 1, pan: pan + rand(-0.1, 0.1) }), at);
+  if (e.r) {   // rockets: the launchers' howl, a rocket every moment or so, rippling off
+    for (let i = 0; i < (e.n || 1); i++) {
+      at += rand(60, 160);
+      setTimeout(() => Sound.play('launch', ROCKETS_HEARD.vol, ROCKETS_HEARD.dn, 1, false, { pan: pan + rand(-0.08, 0.08) }), at);
+    }
+    return;
+  }
+  for (let i = 0; i < (e.n || 1); i++) {
+    at += rand(90, 320);
+    setTimeout(() => Sound.play('cannon', ARTY_HEARD.vol, ARTY_HEARD.dn, 1.6, false, { mm: e.mm || 105, v: 1, pan: pan + rand(-0.08, 0.08) }), at);
   }
 }
 // bombs that have landed and lie there, their fuzes burning (the 'bl' events), until they go off
@@ -4218,39 +4339,42 @@ function drawBombsDown() {
     ctx.restore();
   }
 }
-// the landing markers, on the ground (under vehicles)
+// the landing markers, over everything on the ground (vehicles, bushes, trees), in the colour of the side that
+// fired it
 function drawLobMarks() {
   for (const [id, L] of lobsV) {
     const p = (now - L.t0) / L.dur;
     if (p >= 1.15) { lobsV.delete(id); continue; }
-    if (p >= 1 || !inView(L.tx, L.ty, 60)) continue;
+    if (p >= 1 || !inView(L.tx, L.ty, 60 + L.mk)) continue;
     // the whistle, for anyone near where it comes down
     const left = L.dur * (1 - p);
     if (!L.wh && (L.shell ? left <= L.fl : left < 2.4)) { L.wh = true; soundAt(L.shell ? 'zip' : 'whistle', L.tx, L.ty, L.shell ? 0.8 : 0.7, left); }   // a shell zips in, a bomb whistles
     // a ring, and a disc inside it that grows from nothing to fill it as the bomb comes down
-    const R = 14;
+    const R = L.mk, col = (TEAMS[L.team] && TEAMS[L.team].mini) || '#ff6e46';
     ctx.save();
-    ctx.fillStyle = 'rgba(255,110,70,0.55)';
+    ctx.fillStyle = hexA(col, 0.6);
     ctx.beginPath(); ctx.arc(L.tx, L.ty, R * clamp(p, 0, 1), 0, TAU); ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.lineWidth = 4;
     ctx.beginPath(); ctx.arc(L.tx, L.ty, R, 0, TAU); ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,110,70,0.9)'; ctx.lineWidth = 2;
+    ctx.strokeStyle = hexA(col, 0.95); ctx.lineWidth = 2;
     ctx.stroke();
     ctx.restore();
   }
 }
 // the bombs themselves, over everything (they fly above the trees)
-function drawLobs() {
+// body: only the mortar bombs, shells and rockets themselves, no shadows or smoke (drawn again over their tracers when
+// those glow through the dark, so a shell still looks like a shell)
+function drawLobs(body) {
   for (const L of lobsV.values()) {
     const p = (now - L.t0) / L.dur;
-    if (p < 0 || p >= 1) continue;
+    if (p < 0 || p >= 1 || (body && L.fa)) continue;
     const a = lobAt(L, p), b = lobAt(L, Math.min(1, p + 0.02));
-    if (L.shell) { if (a.q > 0) drawArtyShell(a, b); continue; }
+    if (L.shell) { if (a.q > 0) (L.rocket ? drawRocketIn : drawArtyShell)(a, b, body); continue; }
     if (!inView(a.x, a.y - a.h, 40) && !inView(a.x, a.y, 40)) continue;
     const k = 1 + a.h / 300;   // nearer the camera at the top of its arc
     ctx.save();
     ctx.fillStyle = 'rgba(0,0,0,0.25)';   // the shadow
-    ctx.beginPath(); ctx.ellipse(a.x, a.y, 4, 2.5, 0, 0, TAU); ctx.fill();
+    if (!body) { ctx.beginPath(); ctx.ellipse(a.x, a.y, 4, 2.5, 0, 0, TAU); ctx.fill(); }
     ctx.translate(a.x, a.y - a.h); ctx.rotate(Math.atan2((b.y - b.h) - (a.y - a.h), b.x - a.x)); ctx.scale(k, k);
     ctx.fillStyle = '#2b2c28'; ctx.strokeStyle = '#111'; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.ellipse(0, 0, 5, 2.6, 0, 0, TAU); ctx.fill(); ctx.stroke();
@@ -4258,14 +4382,80 @@ function drawLobs() {
     ctx.restore();
   }
 }
+// a mortar bomb's or artillery shell's tracer, like a tank shell's (drawBullet): a trail along the way it has
+// just come, red for the Allies' rounds and white-yellow for the Axis', with a hot core near its head. Drawn
+// over the time of day and weather when those darken the field (they give off light). Rockets (a Katyusha's)
+// too, behind their motor's flame. Not for air-dropped bombs.
+const LOB_TRACER = { mortar: 0.22, shell: 0.12, width: 2.4 };   // seconds of flight the trail spans, its core's width
+function drawLobTracers() {
+  for (const L of lobsV.values()) {
+    if (L.fa) continue;
+    const p = (now - L.t0) / L.dur;
+    if (p <= 0 || p >= 1) continue;
+    const span = (L.shell ? LOB_TRACER.shell : LOB_TRACER.mortar) / L.dur, N = 8, pts = [];
+    for (let i = N; i >= 0; i--) {
+      const q = p - span * i / N;
+      if (q < 0) continue;
+      const a = lobAt(L, q);
+      if (L.shell && !(a.q > 0)) continue;
+      pts.push([a.x, a.y - a.h]);
+    }
+    if (pts.length < 2) continue;
+    {   // it ends at the round's tail, not over the round itself
+      const h = pts[pts.length - 1], g = pts[pts.length - 2], d = Math.hypot(h[0] - g[0], h[1] - g[1]), back = L.rocket ? 22 : L.shell ? 7 : 6;   // (a rocket's: behind its flame)
+      if (d > 0) { const f = Math.min(back, d * 0.9) / d; h[0] -= (h[0] - g[0]) * f; h[1] -= (h[1] - g[1]) * f; }
+    }
+    const [hx, hy] = pts[pts.length - 1], [tx, ty] = pts[0];
+    if (!inView(hx, hy, 160)) continue;
+    const su = L.team === 'allies', w = LOB_TRACER.width;
+    const path = from => { ctx.beginPath(); ctx.moveTo(pts[from][0], pts[from][1]); for (let i = from + 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]); };
+    ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const grad = ctx.createLinearGradient(tx, ty, hx, hy);
+    grad.addColorStop(0, su ? 'rgba(240,50,25,0)' : 'rgba(255,160,40,0)');
+    grad.addColorStop(1, su ? 'rgba(240,60,30,0.7)' : 'rgba(255,165,45,0.7)');
+    ctx.strokeStyle = grad; ctx.lineWidth = w * 3; path(0); ctx.stroke();
+    const mid = Math.floor(pts.length / 2), [mx, my] = pts[mid];
+    const core = ctx.createLinearGradient(mx, my, hx, hy);
+    core.addColorStop(0, su ? 'rgba(255,150,120,0)' : 'rgba(255,245,200,0)');
+    core.addColorStop(1, su ? '#ffd0bc' : '#fffbe6');
+    ctx.strokeStyle = core; ctx.lineWidth = w; path(mid); ctx.stroke();
+    ctx.restore();
+  }
+}
+// a rocket coming in (a Katyusha's: round 'rocket'; a: where it is, b: a moment later): a long finned body, its
+// motor's flame and a trail of smoke behind it, and its shadow on the ground
+function drawRocketIn(a, b, body) {   // body: only the rocket and its flame (no shadow, no smoke)
+  if (!inView(a.x, a.y - a.h, 220) && !inView(a.x, a.y, 220)) return;
+  const ang = Math.atan2((b.y - b.h) - (a.y - a.h), b.x - a.x), x = a.x, y = a.y - a.h;
+  ctx.save();
+  if (!body) {
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.beginPath(); ctx.ellipse(a.x, a.y, 9, 2.5, Math.atan2(b.y - a.y, b.x - a.x), 0, TAU); ctx.fill();
+  }
+  ctx.translate(x, y); ctx.rotate(ang);
+  if (!body) {
+    const g = ctx.createLinearGradient(-150, 0, -10, 0);   // the smoke trail
+    g.addColorStop(0, 'rgba(200,195,185,0)'); g.addColorStop(1, 'rgba(200,195,185,0.55)');
+    ctx.strokeStyle = g; ctx.lineWidth = 5; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-150, 0); ctx.lineTo(-10, 0); ctx.stroke();
+  }
+  const fl = 8 + Math.random() * 5;   // the motor's flame
+  ctx.fillStyle = 'rgba(255,200,90,0.95)';
+  ctx.beginPath(); ctx.moveTo(-9, -2.2); ctx.lineTo(-9 - fl, 0); ctx.lineTo(-9, 2.2); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#5a5e4a'; ctx.strokeStyle = '#151511'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(12, 0); ctx.quadraticCurveTo(9, -2.6, 6, -2.6); ctx.lineTo(-9, -2.6); ctx.lineTo(-9, 2.6); ctx.lineTo(6, 2.6); ctx.quadraticCurveTo(9, 2.6, 12, 0);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#3a3c30'; ctx.fillRect(-10, -4.5, 4, 9);   // the fins
+  ctx.restore();
+}
 // an artillery shell in flight (a: where it is, b: a moment later): a pointed shell with a copper band and a faint
 // streak of hot air behind it, and its shadow racing along the ground
-function drawArtyShell(a, b) {
+function drawArtyShell(a, b, noShadow) {
   if (!inView(a.x, a.y - a.h, 140) && !inView(a.x, a.y, 140)) return;
   const ang = Math.atan2((b.y - b.h) - (a.y - a.h), b.x - a.x), x = a.x, y = a.y - a.h;
   ctx.save();
   ctx.fillStyle = 'rgba(0,0,0,0.22)';
-  ctx.beginPath(); ctx.ellipse(a.x, a.y, 7, 2.5, Math.atan2(b.y - a.y, b.x - a.x), 0, TAU); ctx.fill();
+  if (!noShadow) { ctx.beginPath(); ctx.ellipse(a.x, a.y, 7, 2.5, Math.atan2(b.y - a.y, b.x - a.x), 0, TAU); ctx.fill(); }
   ctx.translate(x, y); ctx.rotate(ang);
   const g = ctx.createLinearGradient(-70, 0, -6, 0);
   g.addColorStop(0, 'rgba(230,220,200,0)'); g.addColorStop(1, 'rgba(230,220,200,0.45)');
@@ -4531,6 +4721,7 @@ function drawBullet(b) {
   ctx.beginPath(); ctx.moveTo(b.x - ca * len * 0.55, b.y - sa * len * 0.55); ctx.lineTo(b.x, b.y); ctx.stroke();
   ctx.lineCap = 'butt';
   if (b.mine) drawOwnTracer(b, full * 2.8, Math.max(1.5, w * 0.7));
+  if (b.air) return;   // an aircraft's cannon round: just its tracer, no shell body
   ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.a);
   ctx.fillStyle = '#3b3227';
   ctx.beginPath(); ctx.ellipse(0, 0, w * 1.6, w * 0.6, 0, 0, TAU); ctx.fill();
@@ -4747,12 +4938,13 @@ function renderWorld() {
   drawScenery('buildings');
   drawParticles('bottom');
   for (const o of vObs) if (inView(o.x, o.y, o.r * 1.5)) drawObstacle(o);
-  drawLobMarks();
   drawBombsDown();
   if (!condDark()) for (const b of vBullets) if (inView(b.x, b.y, 30)) drawBullet(b);   // else over the weather
   for (const t of vTanks) if (inView(t.x, t.y, t.r * 4)) drawTankWorld(t);
   drawScenery('overhead');   // bushes, hedges, trees and the woods' canopy
   drawParticles('top');
+  drawLobMarks();   // over the vehicles and the trees, so a warning is never hidden
+  if (!condDark()) drawLobTracers();   // else over the weather
   drawLobs();
   drawStrafes();
   drawPlanes();
@@ -4764,9 +4956,12 @@ function renderWorld() {
 function renderWorldUI() {
   if (condDark()) {   // rounds, tracers, muzzle flashes, fire and sparks shine through the dark and the weather
     for (const b of vBullets) if (inView(b.x, b.y, 30)) drawBullet(b);
+    drawLobTracers();
+    drawLobs(true);   // the shells and bombs back over their tracers
     drawParticles('lit');
     ctx.globalAlpha = 1;
   }
+  drawFlares();   // over the dark: they're what lights it
   if (condDark()) CAP_POINTS.forEach((p, i) => { if (inView(p.x, p.y, p.r + 120) && !pointClosed(i)) drawPointRing(p, i); });
   xrayA = clamp(xrayA + ((armorView && state === 'play' && !escOpen()) ? 1 : -1) * 0.12, 0, 1);   // ~150 ms in, ~150 ms out
   if (xrayA > 0 && you && state === 'play') drawArmorXray();
@@ -5230,18 +5425,27 @@ const planesV = new Map(); // aircraft overhead (the 'air' events)
 const PLANE_H = 260;       // how high the aircraft fly, drawn as an offset up the screen (their bombs fall from it)
 const cmdOk = () => !!(cmd && window.ZCOMMAND && state === 'play' && !phase && you);
 const strikeList = () => ZCOMMAND.strikeIds().map((id, i) => ({ id, i, S: ZCOMMAND.STRIKES[id], cool: (cmd && cmd[3][i]) || 0 }));
-// the battle's weather and time of day on a strike (command.js strikeWeather), and the name of what grounds it
-const strikeWx = it => ZCOMMAND.strikeWeather(it.S, cond);
+// the ones your nation's commander gets (command.js strikeFor), in panel order: what the panel lists and the number keys pick
+const myStrikes = () => { const na = you ? myNation(you.team) : null; return strikeList().filter(it => ZCOMMAND.strikeFor(it.S, na)); };
+// the battle's weather and time of day on a strike (command.js strikeWeather), at (x, y) if given (a flare over
+// it can lift the night), and the name of what grounds it
+const strikeWx = (it, x, y) => ZCOMMAND.strikeWeather(it.S, cond, x != null && flareLit(x, y));
 const condName = id => ((CONDS.TIMES[id] || CONDS.WEATHER[id] || {}).name || id || '').toUpperCase();
-const strikeBlock = it => { const w = strikeWx(it); return w.grounded ? `GROUNDED · ${condName(w.why)}` : cmd[0] < it.S.cost ? 'NOT ENOUGH SUPPLIES' : it.cool > 0 ? `READY IN ${it.cool} S` : ''; };
+// why it can't be ordered (at (x, y), if given), or ''
+const strikeBlock = (it, x, y) => {
+  if (it.S.needs === 'dark' && !(CONDS.darkOf && CONDS.darkOf(cond))) return 'ONLY IN THE DARK';
+  const w = strikeWx(it, x, y);
+  if (w.grounded) return x == null && !ZCOMMAND.strikeWeather(it.S, cond, true).grounded ? `${condName(w.why)} · ONLY UNDER FLARES` : `GROUNDED · ${condName(w.why)}`;
+  return cmd[0] < it.S.cost ? 'NOT ENOUGH SUPPLIES' : it.cool > 0 ? `READY IN ${it.cool} S` : '';
+};
 function pressCommand() {
   if (!cmdOk()) return;
-  if (cmd[2]) { cmdUI = cmdUI ? null : { sel: 0, drag: null }; if (cmdUI) buildUI = sqUI = null; Sound.tone([cmdUI ? 660 : 520], 0.03, 0.035); return; }
-  if (cmd[1]) { bigMessage(`${cmd[1]} is in command`, 1.5); return; }
+  if (cmd[2]) { cmdUI = cmdUI ? null : { sel: (myStrikes()[0] || { i: 0 }).i, drag: null }; if (cmdUI) buildUI = sqUI = null; Sound.tone([cmdUI ? 660 : 520], 0.03, 0.035); return; }
+  if (cmd[1] && !cmd[7]) { bigMessage(`${cmd[1]} is in command`, 1.5); return; }   // (a bot's command you can take over)
   send({ t: 'command', do: 'claim' });
 }
-function pickStrike(i) {
-  if (!cmdUI || !strikeList()[i]) return;
+function pickStrike(i) {   // i: the strike's index in strikeIds
+  if (!cmdUI || !myStrikes().some(it => it.i === i)) return;
   cmdUI.sel = i; cmdUI.drag = null;
   Sound.tone([740], 0.03, 0.035);
 }
@@ -5265,15 +5469,17 @@ function cmdAim() {
   const it = strikeList()[cmdUI.sel];
   if (!it) return null;
   const d = cmdUI.drag, p = d || cmdPoint(), x = clamp(p.wx, 0, WORLD), y = clamp(p.wy, 0, WORLD);
-  let h = cmdUI.h ?? rearHeading(x, y);   // turned with the wheel, else from the rear
-  if (d && Math.hypot(mouse.x - d.sx, mouse.y - d.sy) > 14) { const q = cmdPoint(); h = Math.atan2(q.wy - y, q.wx - x); }
-  return { it, x, y, h, ok: !strikeBlock(it) };
+  // aircraft: turned with the wheel or dragged out, else from the rear; artillery always fires from the rear
+  const fly = strikeFlies(it.S);
+  let h = (fly && cmdUI.h) ?? rearHeading(x, y);
+  if (fly && d && Math.hypot(mouse.x - d.sx, mouse.y - d.sy) > 14) { const q = cmdPoint(); h = Math.atan2(q.wy - y, q.wx - x); }
+  return { it, x, y, h, ok: !strikeBlock(it, x, y) };
 }
 // a platoon's strike request (platoons.js): the strike picked on the panel, on the spot they asked for, from the rear
 function answerRequest(r) {
   const it = cmdUI && strikeList()[cmdUI.sel];
   if (!it) return;
-  const why = strikeBlock(it);
+  const why = strikeBlock(it, r[1], r[2]);
   if (why) { bigMessage(why.charAt(0) + why.slice(1).toLowerCase(), 1.2); Sound.tone([196], 0.06, 0.04); return; }
   send({ t: 'command', do: 'strike', k: it.id, x: Math.round(r[1]), y: Math.round(r[2]), h: Math.round(rearHeading(r[1], r[2]) * 1000) / 1000 });
   cmdUI = null;
@@ -5282,7 +5488,7 @@ function placeStrike() {
   const a = cmdAim();
   if (cmdUI) cmdUI.drag = null;
   if (!a) return;
-  if (!a.ok) { const why = strikeBlock(a.it); bigMessage(why.charAt(0) + why.slice(1).toLowerCase(), 1.2); Sound.tone([196], 0.06, 0.04); return; }
+  if (!a.ok) { const why = strikeBlock(a.it, a.x, a.y); bigMessage(why.charAt(0) + why.slice(1).toLowerCase(), 1.2); Sound.tone([196], 0.06, 0.04); return; }
   send({ t: 'command', do: 'strike', k: a.it.id, x: Math.round(a.x), y: Math.round(a.y), h: Math.round(a.h * 1000) / 1000 });
   cmdUI = null;
 }
@@ -5290,7 +5496,7 @@ addEventListener('keydown', e => {   // capture: ahead of the AP/APCR keys and t
   if (!cmdUI || state !== 'play' || e.target.tagName === 'INPUT' || escOpen()) return;
   const k = e.key.toLowerCase();
   if (k === 'escape') { e.preventDefault(); e.stopImmediatePropagation(); cmdUI = null; return; }
-  if (/^[1-9]$/.test(k)) { e.stopImmediatePropagation(); if (!e.repeat) pickStrike(+k - 1); }
+  if (/^[1-9]$/.test(k)) { e.stopImmediatePropagation(); if (!e.repeat) { const it = myStrikes()[+k - 1]; if (it) pickStrike(it.i); } }
 }, true);
 // mouse: true if the command panel took the event
 function cmdMouseDown(e) {
@@ -5318,12 +5524,20 @@ function pillPath(S, x, y, h, k = 1, ox = 0, oy = 0) {
   ctx.arc(cx - ca * hl, cy - sa * hl, R, h + Math.PI / 2, h + Math.PI * 1.5);
   ctx.closePath();
 }
-// the area, its centre line, and an arrowhead past its far end the way the aircraft are going
-function drawStick(S, x, y, h, fill, line) {
+// does strike S fly in (aircraft, with a heading the commander can set), or is it the artillery's (no direction)?
+const strikeFlies = S => S.kind !== 'barrage' && S.kind !== 'flare';
+// the area, and for aircraft its centre line and an arrowhead past its far end the way they are going
+// (an outline, not filled in). left: how much of an artillery strike is still to come, 1..0: its circle empties
+// clockwise from twelve o'clock as it runs out
+function drawStick(S, x, y, h, line, left = 1) {
   const L = S.length / 2 + 70, sc = Math.max(0.4, cam.scale);
   ctx.save();
-  pillPath(S, x, y, h); ctx.fillStyle = fill; ctx.fill();
-  ctx.strokeStyle = line; ctx.lineWidth = 3 / sc; ctx.stroke();
+  ctx.strokeStyle = line; ctx.lineWidth = 3 / sc;
+  if (!strikeFlies(S)) {
+    if (left > 0) { ctx.beginPath(); ctx.arc(x, y, S.width / 2, -Math.PI / 2 + (1 - left) * TAU, Math.PI * 1.5); ctx.stroke(); }
+    ctx.restore(); return;
+  }
+  pillPath(S, x, y, h); ctx.stroke();
   ctx.lineWidth = 2 / sc; ctx.setLineDash([14, 10]);
   ctx.beginPath(); ctx.moveTo(x - Math.cos(h) * L, y - Math.sin(h) * L); ctx.lineTo(x + Math.cos(h) * L, y + Math.sin(h) * L); ctx.stroke();
   ctx.setLineDash([]);
@@ -5339,11 +5553,10 @@ function drawStick(S, x, y, h, fill, line) {
 function drawCommandWorld() {
   if (!cmd || !window.ZCOMMAND || phase) return;
   const list = strikeList();
-  for (const [x, y, h, left, si] of cmd[4]) {
+  for (const [x, y, h, left, si, rest] of cmd[4]) {
     const it = list[si];
     if (!it || !inView(x, y, it.S.length)) continue;
-    const pulse = 0.5 + 0.5 * Math.sin(now * 6);
-    drawStick(it.S, x, y, h, `rgba(240,160,60,${0.1 + 0.08 * pulse})`, 'rgba(255,190,90,0.85)');
+    drawStick(it.S, x, y, h, 'rgba(255,190,90,0.85)', rest ?? 1);
     ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
     ctx.font = '600 16px Oswald, Impact, sans-serif'; ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.75)';
     const txt = left > 0 ? `${it.S.short.toUpperCase()} · ${Math.ceil(left)}` : it.S.short.toUpperCase();
@@ -5352,17 +5565,18 @@ function drawCommandWorld() {
     ctx.restore();
   }
   const a = cmdAim();
-  if (a) drawStick(a.it.S, a.x, a.y, a.h, a.ok ? 'rgba(230,70,50,0.16)' : 'rgba(120,120,120,0.16)', a.ok ? 'rgba(255,110,80,0.9)' : 'rgba(180,180,180,0.8)');
+  if (a) drawStick(a.it.S, a.x, a.y, a.h, a.ok ? 'rgba(255,110,80,0.9)' : 'rgba(180,180,180,0.8)');
 }
 // the same on the minimap (x, y: its top left, k: its scale)
 function drawCommandMinimap(x, y, k) {
   if (!cmd || !window.ZCOMMAND || phase) return;
-  const list = strikeList(), a = cmdAim(), mark = (wx, wy, h, S, col) => {
+  const list = strikeList(), a = cmdAim(), mark = (wx, wy, h, S, col, left = 1) => {
     ctx.strokeStyle = col; ctx.lineWidth = 2;
-    pillPath(S, wx, wy, h, k, x, y); ctx.stroke();
+    if (strikeFlies(S)) { pillPath(S, wx, wy, h, k, x, y); ctx.stroke(); }
+    else if (left > 0) { ctx.beginPath(); ctx.arc(x + wx * k, y + wy * k, S.width / 2 * k, -Math.PI / 2 + (1 - left) * TAU, Math.PI * 1.5); ctx.stroke(); }
   };
   ctx.save(); ctx.globalAlpha = 1;
-  for (const [wx, wy, h, , si] of cmd[4]) if (list[si]) mark(wx, wy, h, list[si].S, 'rgba(255,190,90,0.95)');
+  for (const [wx, wy, h, , si, rest] of cmd[4]) if (list[si]) mark(wx, wy, h, list[si].S, 'rgba(255,190,90,0.95)', rest ?? 1);
   if (a) mark(a.x, a.y, a.h, a.it.S, a.ok ? 'rgba(255,110,80,0.95)' : 'rgba(180,180,180,0.9)');
   ctx.restore();
 }
@@ -5382,8 +5596,14 @@ function drawCommandHud() {
   const bh = 46, by = bottom - bh;
   box(px, by, pw, bh, false);
   drawSupplyIcon(ctx, px + 20, by + 23, 20, cmd[0] <= 0);
-  hudText(`${cmd[0]}/${cmd[5] || C.cap}`, px + 38, by + 16, 16, '#f0e8c8', 'left', 600);
-  const sub = cmd[2] ? (cmdUI ? 'IN COMMAND' : `IN COMMAND · [${key}] ORDERS`) : cmd[1] ? `COMMANDER: ${cmd[1].toUpperCase()}` : `NO COMMANDER · [${key}] TAKE COMMAND`;
+  const stockTxt = `${cmd[0]}/${cmd[5] || C.cap}`;
+  hudText(stockTxt, px + 38, by + 16, 16, '#f0e8c8', 'left', 600);
+  if (cmd[6] != null) {   // how fast it's filling, a minute's worth (or FULL at the cap)
+    ctx.font = '600 16px Oswald, Impact, sans-serif';
+    const full = cmd[0] >= (cmd[5] || C.cap);
+    hudText(full ? 'FULL' : `+${Math.round(cmd[6] * 60)}/MIN`, px + 38 + ctx.measureText(stockTxt).width + 8, by + 17, 11, full ? '#b9b195' : '#9fd27a', 'left', 600);
+  }
+  const sub = cmd[2] ? (cmdUI ? 'IN COMMAND' : `IN COMMAND · [${key}] ORDERS`) : cmd[1] ? `COMMANDER: ${cmd[1].toUpperCase()}${cmd[7] ? ` · [${key}] TAKE OVER` : ''}` : `NO COMMANDER · [${key}] TAKE COMMAND`;
   hudText(sub, px + 38, by + 33, 10, cmd[2] ? '#f0d078' : '#b9b195', 'left', 500);
   const list = strikeList();
   if (cmd[4].length) {   // a strike on its way: its countdown on the badge
@@ -5397,13 +5617,15 @@ function drawCommandHud() {
   if (!cmdUI) return;
   // the panel: rows, the platoons' requests, the resign button, the hint, stacked up from the badge
   const rowH = 62, gap = 6, hintH = 30, resH = 26, reqH = 28, reqs = strikeReqs.slice(0, 4);
-  let y = by - gap - hintH - gap - resH - gap - list.length * (rowH + gap) - (reqs.length ? 18 + reqs.length * (reqH + gap) : 0);
+  const rows = myStrikes();
+  if (!rows.some(it => it.i === cmdUI.sel) && rows.length) cmdUI.sel = rows[0].i;   // (a strike of another nation's: you changed vehicle)
+  let y = by - gap - hintH - gap - resH - gap - rows.length * (rowH + gap) - (reqs.length ? 18 + reqs.length * (reqH + gap) : 0);
   hudText('COMMAND', px + 4, y - 12, 14, '#f0d078', 'left', 600);
-  for (const it of list) {
+  for (const [n, it] of rows.entries()) {
     const why = strikeBlock(it), sel = cmdUI.sel === it.i;
     box(px, y, pw, rowH, sel);
     cmdCards.push({ i: it.i, x: px, y, w: pw, h: rowH });
-    hudText(`${it.i + 1}`, px + 14, y + 16, 13, '#b9b195', 'center', 600);
+    hudText(`${n + 1}`, px + 14, y + 16, 13, '#b9b195', 'center', 600);
     hudText(it.S.name.toUpperCase(), px + 28, y + 16, 14, why ? '#9a9480' : '#f0e8c8', 'left', 600);
     drawSupplyIcon(ctx, px + pw - 44, y + 16, 14, cmd[0] < it.S.cost);
     hudText(`${it.S.cost}`, px + pw - 32, y + 16, 13, cmd[0] < it.S.cost ? '#ff9a7a' : '#f0e8c8', 'left', 600);
@@ -5431,32 +5653,34 @@ function drawCommandHud() {
   hudText('GIVE UP COMMAND', px + pw / 2, y + resH / 2, 11, '#d08a6a', 'center', 500);
   y += resH + gap;
   hudText('CLICK THE MAP OR MINIMAP TO ORDER', px + pw / 2, y + 8, 10, '#e8dfb8', 'center', 500);
-  hudText('WHEEL OR DRAG TURNS IT · RIGHT CLICK CLOSES', px + pw / 2, y + 22, 9, '#a99f78', 'center', 400);
+  const selS = list[cmdUI.sel] && list[cmdUI.sel].S;
+  hudText(selS && strikeFlies(selS) ? 'WHEEL OR DRAG TURNS IT · RIGHT CLICK CLOSES' : 'RIGHT CLICK CLOSES', px + pw / 2, y + 22, 9, '#a99f78', 'center', 400);
 }
 // =====================================================================
 // Platoons (shared/platoons.js, server/platoons.js). Everyone on a side is in a platoon, players and bots. The platoon key
-// opens the platoon panel: your platoon, its orders if you lead it (pick one with its number key or a click, then click
-// the map or the minimap), and your side's other platoons to join. With the panel closed a small roster sits at the
+// opens the platoon panel: your platoon, and your side's other platoons to join. If you lead it, holding the order key
+// opens the order wheel. With the panel closed a small roster sits at the
 // left. Your platoon's order shows as a ring in the world and on the minimap, and as a marker at the screen's edge.
 // =====================================================================
 const PLATOON_COL = '#b8f27e';
-let platoon = null;          // from the server (platoons.view): [id, call sign, leader's id, members, order, request cooldown, open request]
+let platoon = null;          // from the server (platoons.view): [id, call sign, leader's id, members, each section's order, request cooldown, open request, line]
 let platoonsSide = [];       // your side's platoons: [id, call sign, members, leader's name, players in it, attack line]
 let sideLines = [];          // the lines your side attacks down now (none: it's defending)
 let strikeReqs = [];       // in command: the platoons' strike requests [id, x, y, platoon, who asked, seconds left]
-let sqUI = null;           // the panel: { sel: the order being placed (index), or -1 }
-let sqCards = [];          // its clickable boxes: { k: 'order' | 'clear' | 'stepdown' | 'join' | 'new', i, id, x, y, w, h }
+let sqUI = false;          // the panel is open
+let sqCards = [];          // its clickable boxes: { k: 'stepdown' | 'join' | 'new' | 'line', id, line, x, y, w, h }
 const sqSeen = { order: 0, reqs: new Set() };
 const sqOn = () => !!(window.ZPLATOONS && ZPLATOONS.PLATOONS.enabled);
 const isMate = t => !!(platoon && t.sq && t.sq === platoon[0]);
 const sqLead = () => !!(platoon && you && platoon[2] === you.id);
+const spotless = O => !!(O.formation || O.loose);   // an order with no spot of its own
 const sqOrders = () => (sqOn() ? ZPLATOONS.orderIds().map((id, i) => ({ id, i, O: ZPLATOONS.ORDERS[id] })) : []);
 const fmtLeft = s => (s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : `${s} S`);
 function takePlatoon(m) {
   platoon = m.sq || null;
   if (m.sql) platoonsSide = m.sql;
   if (m.sll) sideLines = m.sll;
-  const reqs = m.rq || [], o = platoon && platoon[4];
+  const me = platoon && you && platoon[3].find(q => q[0] === you.id), reqs = m.rq || [], o = me && platoon[4][me[7]];
   // a new order from your leader, or a new request for you in command: a short call
   if (o && o[5] !== sqSeen.order && !sqLead()) Sound.tone([520, 780], 0.05, 0.05);
   sqSeen.order = o ? o[5] : 0;
@@ -5466,68 +5690,172 @@ function takePlatoon(m) {
 }
 function pressPlatoon() {
   if (!sqOn() || !platoon || state !== 'play') return;
-  sqUI = sqUI ? null : { sel: -1 };
+  sqUI = !sqUI;
   if (sqUI) buildUI = cmdUI = null;
   Sound.tone([sqUI ? 660 : 520], 0.03, 0.035);
 }
+// the platoon's orders, each once: { o, secs: the sections under it }
+function sqCurrent() {
+  const list = [];
+  platoon[4].forEach((o, i) => { if (!o) return; const had = list.find(q => q.o[5] === o[5]); if (had) had.secs.push(i); else list.push({ o, secs: [i] }); });
+  return list;
+}
+// its sections: { i, members, o: its order or 0 }
+const sqSections = () => platoon[4].map((o, i) => ({ i, o, members: platoon[3].filter(m => m[7] === i) })).filter(s => s.members.length);
 // why an order can't be given now ('' if it can)
 function orderBlock(it) {
   if (phase) return 'BETWEEN BATTLES';
   if (!it.O.request) return '';
   if (!cmd || !cmd[1]) return 'NO COMMANDER';
+  if (cmd[7]) return 'A BOT IS IN COMMAND';   // (bots don't take requests)
   if (cmd[2]) return 'YOU ARE IN COMMAND';
   return platoon[5] > 0 ? `AGAIN IN ${platoon[5]} S` : '';
 }
-function pickOrder(i) {
-  const it = sqOrders()[i];
-  if (!sqUI || !it || !sqLead()) return;
-  const why = orderBlock(it);
+// ---- the order wheel (a platoon's leader): point at a spot (the world or the minimap), hold the order key, flick toward
+// an order and let go: it's given on that spot. Let go in the middle, or right click, and nothing is. The same gesture as
+// the spotting wheel. It's for the whole platoon unless 1, 2.. or the mouse wheel picks a section. Its slots come from
+// ZPLATOONS.ORDERS, the formations all under one that fans them out round the rim (push on out to pick one), with Clear in the middle of the list (straight down). ----
+let orderWheel = null;       // { sx, sy: its centre, mx, my: the mouse when it opened, x, y: the spot, ax, ay: where the gun stays laid, sec: section (-1: all), fan: the slot fanned out (-1: none) }
+const OW_R = 96, OW_R0 = 32, OW_FAN = 60, OW_STEP = 0.46;   // (fan: how deep, and each of its slots' angle)
+function orderSlots() {
+  const list = [];
+  let forms = null;
+  for (const it of sqOrders()) {
+    const s = { id: it.id, it, label: it.O.short, name: it.O.name, color: it.O.color };
+    if (!spotless(it.O)) { list.push(s); continue; }
+    if (!forms) list.push(forms = { id: 'formation', label: 'FORMATION', name: 'Formation', color: s.color, subs: [] });
+    forms.subs.push(s);
+  }
+  list.splice(Math.ceil(list.length / 2), 0, { id: 'clear', label: 'CLEAR', name: 'Drop the order', color: '#d0b070' });
+  return list;
+}
+// why a slot can't be picked now ('' if it can)
+const slotBlock = s => (s.subs ? slotBlock(s.subs[0]) : s.it ? orderBlock(s.it) : !platoon[4].some((o, i) => o && (orderWheel.sec < 0 || i === orderWheel.sec)) ? 'NO ORDER TO CLEAR' : '');
+// the section the wheel's order is for: -1 all of them, then each in turn
+function turnOrderSec(d) { const n = platoon[4].length + 1; orderWheel.sec = (orderWheel.sec + 1 + d + n) % n - 1; Sound.tone([620], 0.03, 0.03); }
+// what's under the mouse: { i: the slot (-1: the middle, or the mouse hasn't moved yet), j: the one of its fan (-1: none) }
+function orderSel() {
+  const w = orderWheel, dx = mouse.x - w.sx, dy = mouse.y - w.sy, d = Math.hypot(dx, dy), a = Math.atan2(dy, dx), slots = orderSlots(), n = slots.length;
+  if (Math.hypot(mouse.x - w.mx, mouse.y - w.my) < 8 || d < OW_R0) { w.fan = -1; return { i: -1, j: -1 }; }
+  const i = Math.floor(((a + Math.PI / 2 + Math.PI / n + TAU * 2) % TAU) / (TAU / n)), out = d > OW_R + 6;
+  // (out past the rim an open fan keeps the mouse, as far round as it reaches)
+  const fanAt = f => { const m = slots[f].subs.length, b = -Math.PI / 2 + f * TAU / n, j = Math.floor(Math.atan2(Math.sin(a - b), Math.cos(a - b)) / OW_STEP + m / 2); return j >= 0 && j < m ? j : -1; };
+  if (out && w.fan >= 0 && fanAt(w.fan) >= 0) return { i: w.fan, j: fanAt(w.fan) };
+  w.fan = slots[i].subs ? i : -1;
+  return { i, j: out && w.fan >= 0 ? fanAt(i) : -1 };
+}
+// the slot picked (null: none). A fanned slot with none of its own picked gives its first.
+function orderPicked() {
+  const { i, j } = orderSel(), s = orderSlots()[i];
+  return !s ? null : s.subs ? s.subs[Math.max(0, j)] : s;
+}
+function openOrderWheel() {
+  if (!sqOn() || !platoon || !myTank() || markWheel) return;
+  if (!sqLead()) { bigMessage('Only the platoon leader gives orders', 1.5); Sound.tone([196], 0.06, 0.04); return; }
+  buildUI = cmdUI = sqUI = null;
+  const p = cmdPoint(), g = mouseWorld(), m = OW_R + OW_FAN + 14;
+  orderWheel = { sx: clamp(mouse.x, m, Math.max(m, W - m)), sy: clamp(mouse.y, m, Math.max(m, H - m)), mx: mouse.x, my: mouse.y,
+    x: clamp(p.wx, 0, WORLD), y: clamp(p.wy, 0, WORLD), ax: g.wx, ay: g.wy, sec: -1, fan: -1 };
+  Sound.tone([660], 0.03, 0.035);
+}
+function releaseOrderWheel() {
+  if (!orderWheel) return;
+  const s = orderPicked(), w = orderWheel, why = s && sqLead() ? slotBlock(s) : '';
+  orderWheel = null;
+  if (!s || !sqLead()) return;
   if (why) { bigMessage(why.charAt(0) + why.slice(1).toLowerCase(), 1.2); Sound.tone([196], 0.06, 0.04); return; }
-  sqUI.sel = i;
+  send({ t: 'platoon', do: 'order', k: s.id, x: Math.round(w.x), y: Math.round(w.y), s: w.sec });
   Sound.tone([740], 0.03, 0.035);
 }
-// what the leader is placing: { it, x, y, r } (an order on a capture point covers the whole point)
+// the order picked on the wheel: { it, x, y, r } (an order on a capture point covers the whole point)
 function sqAim() {
-  if (!sqUI || sqUI.sel < 0 || !sqLead()) return null;
-  const it = sqOrders()[sqUI.sel];
-  if (!it) return null;
-  const p = cmdPoint();
-  let x = clamp(p.wx, 0, WORLD), y = clamp(p.wy, 0, WORLD), r = it.O.radius;
+  if (!orderWheel || !sqLead()) return null;
+  const s = orderPicked();
+  if (!s || !s.it || spotless(s.it.O) || slotBlock(s)) return null;
+  const it = s.it;
+  let { x, y } = orderWheel, r = it.O.radius;
   if (!it.O.request) {
     const i = CAP_POINTS.findIndex((q, j) => !pointClosed(j) && Math.hypot(q.x - x, q.y - y) < q.r);
     if (i >= 0) { x = CAP_POINTS[i].x; y = CAP_POINTS[i].y; r = CAP_POINTS[i].r; }
   }
   return { it, x, y, r };
 }
-function placeOrder() {
-  const a = sqAim();
-  if (!a) return;
-  send({ t: 'platoon', do: 'order', k: a.it.id, x: Math.round(a.x), y: Math.round(a.y) });
-  sqUI = null;
+function drawOrderWheel() {
+  const w = orderWheel;
+  if (!w) return;
+  if (state !== 'play' || !myTank() || !sqLead() || showBoard) { orderWheel = null; return; }
+  const slots = orderSlots(), n = slots.length, { i: sel, j: sub } = orderSel(), cur = orderPicked();
+  ctx.save();
+  // one slot: from angle a0 to a1, radius r0 to r1
+  const draw = (s, a0, a1, r0, r1, on) => {
+    const am = (a0 + a1) / 2, dim = !!slotBlock(s);
+    ctx.beginPath(); ctx.arc(w.sx, w.sy, on ? r1 + 6 : r1, a0 + 0.025, a1 - 0.025); ctx.arc(w.sx, w.sy, r0, a1 - 0.025, a0 + 0.025, true); ctx.closePath();
+    ctx.fillStyle = on && !dim ? hexA(s.color, 0.45) : 'rgba(20,19,14,0.82)'; ctx.fill();
+    ctx.strokeStyle = on && !dim ? s.color : 'rgba(231,220,177,0.3)'; ctx.lineWidth = 1.5; ctx.stroke();
+    const lr = (r1 + r0) / 2 + (on ? 3 : 0), x = w.sx + Math.cos(am) * lr, y = w.sy + Math.sin(am) * lr - 6, d = on ? 8 : 7;
+    ctx.globalAlpha = dim ? 0.4 : 1;
+    ctx.beginPath();
+    const F = s.subs ? ZPLATOONS.FORMATIONS.wedge || ZPLATOONS.FORMATIONS[s.subs[0].id] : s.it && ZPLATOONS.FORMATIONS[s.it.O.formation];
+    if (F || (s.it && s.it.O.icon)) {   // a formation: its vehicles as dots, the leader's gold
+      const at = F ? [[0, 0]] : s.it.O.icon;
+      if (F) for (let i = 0; i < 3; i++) at.push(ZPLATOONS.formSpot(F, i));
+      const mid = k => (Math.min(...at.map(p => p[k])) + Math.max(...at.map(p => p[k]))) / 2, mb = mid(0), mr = mid(1);
+      at.forEach(([b, r], i) => { ctx.beginPath(); ctx.arc(x + (r - mr) * 5.5, y + (b - mb) * 5.5, i ? 2.1 : 2.8, 0, TAU); ctx.fillStyle = i ? s.color : '#f0d078'; ctx.fill(); });
+    } else if (s.it) {   // an order: its marker's diamond
+      ctx.moveTo(x, y - d); ctx.lineTo(x + d, y); ctx.lineTo(x, y + d); ctx.lineTo(x - d, y); ctx.closePath(); ctx.fillStyle = s.color; ctx.fill();
+    } else {
+      ctx.moveTo(x - 5, y - 5); ctx.lineTo(x + 5, y + 5); ctx.moveTo(x + 5, y - 5); ctx.lineTo(x - 5, y + 5);
+      ctx.strokeStyle = s.color; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.stroke();
+    }
+    hudText(s.label, x, y + 17, 10, on ? '#fff' : '#e8e0c0', 'center', on ? 600 : 500);
+    ctx.globalAlpha = 1;
+  };
+  slots.forEach((s, i) => { const a0 = -Math.PI / 2 - Math.PI / n + i * TAU / n; draw(s, a0, a0 + TAU / n, OW_R0, OW_R, i === sel); });
+  const fan = slots[orderWheel.fan];
+  if (fan) {
+    const b = -Math.PI / 2 + orderWheel.fan * TAU / n - fan.subs.length * OW_STEP / 2;
+    fan.subs.forEach((s, j) => draw(s, b + j * OW_STEP, b + (j + 1) * OW_STEP, OW_R + 9, OW_R + OW_FAN, j === Math.max(0, sub)));
+  }
+  ctx.fillStyle = 'rgba(20,19,14,0.85)'; ctx.beginPath(); ctx.arc(w.sx, w.sy, OW_R0 - 3, 0, TAU); ctx.fill();
+  hudText(w.sec < 0 ? 'PLATOON' : `SECTION ${w.sec + 1}`, w.sx, w.sy, 11, w.sec < 0 ? '#f0d078' : PLATOON_COL, 'center', 600);
+  if (platoon[4].length > 1) hudText(`${platoon[4].map((_, i) => i + 1).join(' / ')} OR MOUSE WHEEL: ONE SECTION`, w.sx, w.sy - OW_R - (w.fan >= 0 ? OW_FAN : 0) - 18, 10, '#b9b195', 'center', 500);
+  // under it: what the picked order does, or why it can't be given
+  const why = cur && slotBlock(cur);
+  const text = why || (cur ? (cur.it ? (spotless(cur.it.O) ? `${cur.name}: ${cur.it.O.desc}` : cur.it.O.desc) : cur.name) : 'Flick toward an order, then let go');
+  hudText(text, w.sx, w.sy + OW_R + (fan ? OW_FAN : 0) + 20, 12, why ? '#ff9a7a' : '#f0e8c8', 'center', 500);
+  ctx.restore();
 }
-addEventListener('keydown', e => {   // capture: ahead of the AP/APCR keys and the Esc menu while the panel is up
-  if (!sqUI || state !== 'play' || e.target.tagName === 'INPUT' || escOpen()) return;
-  const k = e.key.toLowerCase();
-  if (k === 'escape') { e.preventDefault(); e.stopImmediatePropagation(); sqUI = null; return; }
-  if (/^[1-9]$/.test(k) && sqLead()) { e.stopImmediatePropagation(); if (!e.repeat) pickOrder(+k - 1); }
+addEventListener('keydown', e => {
+  if (!isKey(e.key.toLowerCase(), 'orders') || e.repeat || state !== 'play' || escOpen() || showBoard || e.target.tagName === 'INPUT') return;
+  openOrderWheel();
+});
+addEventListener('keyup', e => { if (isKey(e.key.toLowerCase(), 'orders')) releaseOrderWheel(); });
+addEventListener('blur', () => { orderWheel = null; });
+addEventListener('keydown', e => {   // capture: ahead of the Esc menu while the wheel or the panel is up
+  if (orderWheel && /^[1-9]$/.test(e.key) && state === 'play') {   // a section (again: the whole platoon), not a round
+    const i = +e.key - 1;
+    e.stopImmediatePropagation();
+    if (!e.repeat && i < platoon[4].length) { orderWheel.sec = orderWheel.sec === i ? -1 : i; Sound.tone([620], 0.03, 0.03); }
+    return;
+  }
+  if ((!sqUI && !orderWheel) || e.key !== 'Escape' || state !== 'play' || e.target.tagName === 'INPUT' || escOpen()) return;
+  e.preventDefault(); e.stopImmediatePropagation(); sqUI = orderWheel = null;
 }, true);
 // mouse: true if the platoon panel took the event
 function sqMouseDown(e) {
+  if (orderWheel) { if (e.button === 2) orderWheel = null; return true; }   // (right click: never mind)
   if (!sqUI) return false;
-  if (e.button === 2) { if (sqUI.sel >= 0) sqUI.sel = -1; else sqUI = null; return true; }
+  if (e.button === 2) { sqUI = null; return true; }
   if (e.button !== 0) return false;
   const c = sqCards.find(b => mouse.x >= b.x && mouse.x <= b.x + b.w && mouse.y >= b.y && mouse.y <= b.y + b.h);
   if (c) {
     Sound.tone([620], 0.03, 0.03);
-    if (c.k === 'order') pickOrder(c.i);
-    else if (c.k === 'clear') send({ t: 'platoon', do: 'order', k: 'clear' });
-    else if (c.k === 'stepdown') send({ t: 'platoon', do: 'stepdown' });
+    if (c.k === 'stepdown') send({ t: 'platoon', do: 'stepdown' });
     else if (c.k === 'join') send({ t: 'platoon', do: 'join', id: c.id });
     else if (c.k === 'new') send({ t: 'platoon', do: 'new' });
     else if (c.k === 'line') send({ t: 'platoon', do: 'line', line: c.line });
     return true;
   }
-  if (sqUI.sel >= 0) { placeOrder(); return true; }
   return false;
 }
 function drawStar(c, x, y, r, col) {
@@ -5537,7 +5865,7 @@ function drawStar(c, x, y, r, col) {
   c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 1; c.stroke();
 }
 // in the world: your platoon's order, your platoon's open strike request, the requests you have to answer in command,
-// and the order being placed
+// and the order picked on the wheel
 function drawPlatoonWorld() {
   if (!sqOn() || !platoon || !you) return;
   const sc = Math.max(0.4, cam.scale), list = sqOrders(), pulse = 0.5 + 0.5 * Math.sin(now * 4);
@@ -5549,8 +5877,7 @@ function drawPlatoonWorld() {
     ctx.strokeStyle = hexA(col, 0.85); ctx.lineWidth = 3 / sc; ctx.setLineDash(dash.map(d => d / sc)); ctx.stroke();
     ctx.restore();
   };
-  const o = platoon[4];
-  if (o && list[o[0]]) ring(o[1], o[2], o[3], list[o[0]].O.color, [18, 12], 0.04 + 0.04 * pulse);
+  for (const { o } of sqCurrent()) if (list[o[0]] && !spotless(list[o[0]].O)) ring(o[1], o[2], o[3], list[o[0]].O.color, [18, 12], 0.04 + 0.04 * pulse);
   const S = ZPLATOONS.ORDERS.strike;
   if (platoon[6]) ring(platoon[6][0], platoon[6][1], S.radius, S.color, [8, 8], 0.06);
   if (cmd && cmd[2]) for (const r of strikeReqs) ring(r[1], r[2], S.radius, S.color, [8, 8], 0.06 + 0.06 * pulse);
@@ -5563,8 +5890,7 @@ function drawPlatoonMinimap(x, y, k) {
   const list = sqOrders(), S = ZPLATOONS.ORDERS.strike;
   const ring = (wx, wy, r, col, w) => { ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath(); ctx.arc(x + wx * k, y + wy * k, Math.max(5, r * k), 0, TAU); ctx.stroke(); };
   ctx.save(); ctx.globalAlpha = 1;
-  const o = platoon[4];
-  if (o && list[o[0]]) ring(o[1], o[2], o[3], list[o[0]].O.color, 2);
+  for (const { o } of sqCurrent()) if (list[o[0]] && !spotless(list[o[0]].O)) ring(o[1], o[2], o[3], list[o[0]].O.color, 2);
   if (platoon[6]) ring(platoon[6][0], platoon[6][1], S.radius, S.color, 1.5);
   if (cmd && cmd[2]) for (const r of strikeReqs) ring(r[1], r[2], S.radius, S.color, 2);
   const a = sqAim();
@@ -5604,10 +5930,15 @@ function sqMemberRow(m, x, y, w) {
 function drawPlatoonHud() {
   sqCards = [];
   if (!sqOn() || !platoon || !you || state !== 'play') { sqUI = null; return; }
-  if (!sqLead() && sqUI) sqUI.sel = -1;
-  const list = sqOrders(), o = platoon[4], members = platoon[3], lead = sqLead(), key = keyLabel(SET.keys.platoon || 'g').toUpperCase();
+  const list = sqOrders(), sections = sqSections(), members = platoon[3], lead = sqLead(), key = keyLabel(SET.keys.platoon || 'g').toUpperCase(), ordKey = keyLabel(SET.keys.orders || 'e').toUpperCase();
   // markers: your platoon's order, its open request, and in command the requests to answer
-  if (o && list[o[0]]) edgeMarker(o[1], o[2], list[o[0]].O.color, `${list[o[0]].O.short} · ${fmtLeft(o[4])}`);
+  for (const { o, secs } of sqCurrent()) if (list[o[0]] && !spotless(list[o[0]].O)) edgeMarker(o[1], o[2], list[o[0]].O.color, `${list[o[0]].O.short}${secs.length < platoon[4].length ? ` · SECTION ${secs.map(i => i + 1).join(', ')}` : ''} · ${fmtLeft(o[4])}`);
+  // a section's heading: its number, and its order
+  const secHead = (s, x, y, w) => {
+    hudText(`SECTION ${s.i + 1}`, x, y, 9, '#8d8668', 'left', 600);
+    const it = s.o && list[s.o[0]];
+    if (it) hudText(it.O.short + (s.o[4] >= 0 ? ` · ${fmtLeft(s.o[4])}` : ''), x + w, y, 9, it.O.color, 'right', 600);
+  };
   if (cmd && cmd[2]) for (const r of strikeReqs) edgeMarker(r[1], r[2], ZPLATOONS.ORDERS.strike.color, `STRIKE? · ${r[3].toUpperCase()}`);
   else if (platoon[6]) edgeMarker(platoon[6][0], platoon[6][1], ZPLATOONS.ORDERS.strike.color, `STRIKE REQUESTED · ${platoon[6][2]} S`);
   const box = (x, y, w, h, on, dim) => {
@@ -5618,21 +5949,25 @@ function drawPlatoonHud() {
   if (!sqUI) {
     // the roster (the build panel has the left edge while it's open)
     if (buildUI) return;
-    const rw = 236, y0 = 112, rh = 28 + members.length * 18 + (o ? 16 : 0);
+    const rw = 236, y0 = 112, rh = 28 + members.length * 18 + sections.length * 15 + (lead ? 16 : 0);
     box(px, y0, rw, rh, false);
     hudText(`PLATOON ${platoon[1].toUpperCase()}${platoon[7] ? ` · LINE ${platoon[7]}` : ''}`, px + 10, y0 + 13, 12, PLATOON_COL, 'left', 600);
     hudText(`[${key}] PLATOON`, px + rw - 10, y0 + 13, 9, '#8d8668', 'right', 500);
-    members.forEach((m, j) => sqMemberRow(m, px + 10, y0 + 32 + j * 18, rw - 20));
-    if (o && list[o[0]]) hudText(`ORDER: ${list[o[0]].O.short} · ${fmtLeft(o[4])}`, px + 10, y0 + 32 + members.length * 18, 10, list[o[0]].O.color, 'left', 600);
+    let ry = y0 + 31;
+    for (const s of sections) {
+      secHead(s, px + 10, ry, rw - 20); ry += 15;
+      for (const m of s.members) { sqMemberRow(m, px + 10, ry, rw - 20); ry += 18; }
+    }
+    if (lead) hudText(`HOLD [${ordKey}] ORDERS`, px + 10, ry, 9, '#8d8668', 'left', 500);
     return;
   }
   // the panel
   const pw = 284, others = platoonsSide.filter(q => q[0] !== platoon[0]), size = ZPLATOONS.PLATOONS.size;
   const otherPlayers = members.filter(m => !m[6] && m[0] !== you.id).length;
-  const ordH = 40, btnH = 24, gap = 4;
+  const btnH = 24, gap = 4;
   const lineRow = platoon[7] ? 30 : 0;   // attacking: its line (the leader picks it here)
-  const ph = 34 + members.length * 20 + 8 + lineRow
-    + (lead ? 22 + list.length * (ordH + gap) + (o ? btnH + gap : 0) + (otherPlayers ? btnH + gap : 0) : 22)
+  const ph = 34 + members.length * 20 + sections.length * 16 + 8 + lineRow
+    + (lead ? otherPlayers ? btnH + gap : 0 : 22)
     + 22 + others.length * (btnH + gap) + btnH + gap + 34;
   const py = Math.round(clamp(H * 0.42 - ph / 2, 100, Math.max(100, H - ph - 20)));
   ctx.fillStyle = 'rgba(14,14,10,0.86)'; rrect(ctx, px, py, pw, ph, 8); ctx.fill();
@@ -5641,7 +5976,10 @@ function drawPlatoonHud() {
   hudText(`PLATOON ${platoon[1].toUpperCase()}`, px + 14, y, 15, PLATOON_COL, 'left', 600);
   hudText(lead ? 'YOU LEAD' : '', px + pw - 14, y, 10, '#f0d078', 'right', 600);
   y += 22;
-  members.forEach(m => { sqMemberRow(m, px + 14, y, pw - 28); y += 20; });
+  for (const s of sections) {
+    secHead(s, px + 14, y, pw - 28); y += 16;
+    for (const m of s.members) { sqMemberRow(m, px + 14, y, pw - 28); y += 20; }
+  }
   y += 8;
   if (lineRow) {
     hudText('ATTACK LINE', px + 14, y + 12, 11, '#f0d078', 'left', 600);
@@ -5661,19 +5999,6 @@ function drawPlatoonHud() {
     y += btnH + gap;
   };
   if (lead) {
-    hudText('ORDERS', px + 14, y + 8, 11, '#f0d078', 'left', 600); y += 22;
-    for (const it of list) {
-      const why = orderBlock(it), sel = sqUI.sel === it.i;
-      box(px + 10, y, pw - 20, ordH, sel, !!why);
-      sqCards.push({ k: 'order', i: it.i, x: px + 10, y, w: pw - 20, h: ordH });
-      hudText(`${it.i + 1}`, px + 22, y + 13, 12, '#b9b195', 'center', 600);
-      ctx.fillStyle = it.O.color; ctx.beginPath(); ctx.moveTo(px + 40, y + 7); ctx.lineTo(px + 46, y + 13); ctx.lineTo(px + 40, y + 19); ctx.lineTo(px + 34, y + 13); ctx.closePath(); ctx.fill();
-      hudText(it.O.name.toUpperCase(), px + 54, y + 13, 13, why ? '#9a9480' : '#f0e8c8', 'left', 600);
-      hudText(it.O.desc, px + 54, y + 29, 10, '#a99f78', 'left', 400);
-      if (why) hudText(why, px + pw - 18, y + 13, 9, '#ff9a7a', 'right', 500);
-      y += ordH + gap;
-    }
-    if (o) button('clear', 'CLEAR ORDER', '#d0b070');
     if (otherPlayers) button('stepdown', 'HAND THE LEAD TO ANOTHER PLAYER', '#d08a6a');
   } else {
     const L = members.find(m => m[0] === platoon[2]);
@@ -5690,9 +6015,8 @@ function drawPlatoonHud() {
     y += btnH + gap;
   }
   button('new', 'FORM A NEW PLATOON', '#e8dfb8');
-  const placing = sqUI.sel >= 0;
-  hudText(placing ? 'CLICK THE MAP OR MINIMAP TO PLACE IT' : lead ? 'PICK AN ORDER, THEN CLICK WHERE' : 'ONLY THE LEADER GIVES ORDERS', px + pw / 2, y + 8, 10, '#e8dfb8', 'center', 500);
-  hudText(placing ? 'RIGHT CLICK CANCELS' : `RIGHT CLICK OR [${key}] CLOSES`, px + pw / 2, y + 22, 9, '#a99f78', 'center', 400);
+  hudText(lead ? `HOLD [${ordKey}] TO GIVE ORDERS` : 'ONLY THE LEADER GIVES ORDERS', px + pw / 2, y + 8, 10, '#e8dfb8', 'center', 500);
+  hudText(`RIGHT CLICK OR [${key}] CLOSES`, px + pw / 2, y + 22, 9, '#a99f78', 'center', 400);
 }
 // one nation's ground-attack aircraft from above (command.js AIRCRAFT), nose along +x, centred on (0, 0);
 // shadow: only its outline, as a flat dark patch
@@ -5797,25 +6121,71 @@ function drawAirMark(c, kind, x, y, m) {
   c.restore();
 }
 // a flight of up to four in a finger-four: [ahead, to the side], in wingspans
-const PLANE_FORM = [[0, 0], [-0.8, -1.05], [-0.55, 1.8], [-1.35, 2.85]];
+const PLANE_MAX = () => ZCOMMAND.FORMATION.length;   // a formation's places (command.js FORMATION, formSlot)
+// One aircraft of a flight `el` seconds after the order (command.js FLIGHT_SHOW): where it is, its heading, how high it
+// flies (x PLANE_H) and how solid it's drawn. sp: its formation's gap (world units per wingspan).
+const smooth01 = v => { v = clamp(v, 0, 1); return v * v * (3 - 2 * v); };
+function planeAt(P, i, el, sp) {
+  const F = ZCOMMAND.FLIGHT_SHOW || {}, S = ZCOMMAND.STRIKES[P.k] || {};
+  const delay = S.delay != null ? S.delay : 0, over = delay + (S.length || 0) / P.v;   // reaching the area, leaving it
+  const formedAt = delay - (S.strafe ? S.strafe.time : 0) - (F.formed || 0), showAt = formedAt - (F.formUp || 0);
+  const breakAt = over + (F.breakAfter || 0);
+  const ca = Math.cos(P.a), sa = Math.sin(P.a), [fx, fy] = ZCOMMAND.formSlot(i, P.n || 1);
+  // forming up: loose and strung out at first (k 1), in formation from formedAt (k 0)
+  const k = 1 - smooth01((el - showAt) / Math.max(0.01, formedAt - showAt));
+  let along = P.v * el + fx * sp - k * (F.lag || 0) * sp * Math.hypot(fx, fy);
+  let side = fy * sp * (1 + ((F.loose || 1) - 1) * k);
+  let h = 1 + (F.high || 0) * k;
+  // breaking up: a turn of its own (rate w, outward: the side it flies on; the leader the other way from the
+  // first wingman), climbing away
+  const u = el - breakAt;
+  if (u > 0) {
+    const n = Math.max(1, (P.n || 1) - 1), T = F.turn || [0.5, 1], w = T[0] + (T[1] - T[0]) * (i / n);
+    const dir = fy ? Math.sign(fy) : i % 2 ? -1 : 1, R = P.v / w;
+    along += R * Math.sin(w * u) - P.v * u;
+    side += dir * R * (1 - Math.cos(w * u));
+    h += (F.climb || 0) * u;
+  }
+  const a = clamp((el - showAt) / Math.max(0.01, F.fadeIn || 0.01), 0, 1) * (1 - clamp(u / Math.max(0.01, F.fadeOut || 0.01), 0, 1));
+  return { x: P.x0 + ca * along - sa * side, y: P.y0 + sa * along + ca * side, h, a };
+}
+// an aircraft (or its shadow) drawn once onto its own canvas: faded as one piece, its parts don't show through
+// each other. R: pixels per unit, enough for the closest zoom.
+const planeSprites = new Map();
+function planeSprite(A, shadow) {
+  const key = A.name + (shadow ? ':shadow' : '');
+  let sp = planeSprites.get(key);
+  if (!sp) {
+    const R = 12, m = 12, w = Math.ceil((A.len + 2 * m) * R), h = Math.ceil((A.span + 2 * m) * R);
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+    const c = cv.getContext('2d'); c.translate(w / 2, h / 2); c.scale(R, R); drawAircraft(c, A, shadow);
+    sp = { cv, w: w / R, h: h / R }; planeSprites.set(key, sp);
+  }
+  return sp;
+}
 function drawPlanes() {
   for (const [id, P] of planesV) {
     const el = now - P.t0;
     if (el > P.d) { planesV.delete(id); continue; }
-    const ca = Math.cos(P.a), sa = Math.sin(P.a), d = P.v * el, cx = P.x0 + ca * d, cy = P.y0 + sa * d;
     const AC = ZCOMMAND.AIRCRAFT, A = AC[P.na] || AC[leadNation(P.t)] || Object.values(AC)[0];
-    if (!P.warned && you && P.t !== you.team && Math.hypot(cx - cam.x, cy - cam.y) < 1800) { P.warned = true; bigMessage('Enemy aircraft overhead!', 2); }
+    const lead = planeAt(P, 0, el, 0);
+    if (!P.warned && lead.a > 0.3 && you && P.t !== you.team && Math.hypot(lead.x - cam.x, lead.y - cam.y) < 1800) { P.warned = true; bigMessage('ENEMY AIRCRAFT OVERHEAD', 2.5, null, { color: '#ff4a3a' }); }
     // the warning flyby, for anyone looking at the target area (either side), once
     if (P.fb && !P.fbDone && el >= P.fb[0]) { P.fbDone = true; if (Math.hypot(P.tx - cam.x, P.ty - cam.y) < P.fb[1]) startFlyby(P, A); }
-    if (!inView(cx, cy, 1300) && !inView(cx, cy - PLANE_H, 1300)) continue;
+    if (!inView(lead.x, lead.y, 2500)) continue;
     for (const shadow of [true, false]) {
-      for (const [fx, fy] of PLANE_FORM.slice(0, P.n || 1)) {
+      for (let i = 0; i < Math.min(PLANE_MAX(), P.n || 1); i++) {
         // in the air: bigger, nearer the camera (AIR_NEAR), and so is the gap between them; shadows to scale
-        const z = ZCOMMAND.AIR_SCALE * (shadow ? 1 : ZCOMMAND.AIR_NEAR || 1), sp = A.span * z, ox = fx * sp, oy = fy * sp;
-        const x = cx + ca * ox - sa * oy, y = cy + sa * ox + ca * oy;
-        ctx.save(); ctx.translate(x, shadow ? y : y - PLANE_H); ctx.rotate(P.a);
-        ctx.scale(z, z);
-        drawAircraft(ctx, A, shadow);
+        const z = ZCOMMAND.AIR_SCALE * (shadow ? 1 : ZCOMMAND.AIR_NEAR || 1), sp = A.span * z;
+        const p = planeAt(P, i, el, sp), q = planeAt(P, i, el + 0.05, sp);   // (its heading: the way it's going)
+        if (p.a <= 0.01) continue;
+        // higher up: the aircraft further up the screen and a little smaller, its shadow fainter
+        const lift = shadow ? 0 : PLANE_H * p.h, zz = shadow ? z : z / (1 + (p.h - 1) * 0.35);
+        ctx.save(); ctx.globalAlpha = p.a * (shadow ? 1 / (1 + (p.h - 1) * 0.8) : 1);
+        ctx.translate(p.x, p.y - lift); ctx.rotate(Math.atan2(q.y - p.y, q.x - p.x));
+        ctx.scale(zz, zz);
+        if (ctx.globalAlpha >= 0.999) drawAircraft(ctx, A, shadow);
+        else { const sp = planeSprite(A, shadow); ctx.drawImage(sp.cv, -sp.w / 2, -sp.h / 2, sp.w, sp.h); }
         ctx.restore();
       }
     }
@@ -5850,7 +6220,8 @@ function drawFlybys() {
     // the lead flies from beyond one corner to far enough past the other that the whole flight has gone
     const d = lerp(-(half + span), half + 3 * span, p), lx = W / 2 + ux * d, ly = H / 2 + uy * d;
     for (const pass of ['shadow', 'ghost', 'plane']) {
-      for (const [fx, fy] of PLANE_FORM.slice(0, f.n)) {
+      for (let i = 0; i < Math.min(PLANE_MAX(), f.n); i++) {
+        const [fx, fy] = ZCOMMAND.formSlot(i, f.n);
         const ox = fx * span, oy = fy * span;
         let x = lx + ux * ox - uy * oy, y = ly + uy * ox + ux * oy;
         if (pass === 'shadow') { x += span * 0.3; y += span * 0.45; }
@@ -5875,11 +6246,22 @@ let strafesV = [];
 const strafeGuns = na => { const A = window.ZCOMMAND && ZCOMMAND.AIRCRAFT[na]; return (A && A.guns && A.guns.length) ? A.guns : [['mg', 12.7]]; };
 function strafeFx(e) {
   const guns = strafeGuns(e.na);
-  strafesV.push({ sx: e.sx, sy: e.sy - PLANE_H, p: e.p, t0: now, hit: 0, team: e.t, guns });
+  strafesV.push({ sx: e.sx, sy: e.sy - PLANE_H, p: e.p, t0: now, hit: 0, team: e.t, guns, f: e.f, i: e.i || 0, o: [] });
   for (const [kind, cal] of guns.filter((g, i) => guns.findIndex(h => h[0] === g[0] && h[1] === g[1]) === i)) {   // each gun once
     if (kind === 'cannon') { const S = clamp(Math.pow(cal / 75, 0.55), 0.45, 1.75); soundAt('cannon', e.sx, e.sy, 0.75, S, false, { mm: cal, v: 1.5 }); }
     else soundAt('mg', e.sx, e.sy, 0.9, 1, false, { cal });
   }
+}
+// where a strafing aircraft's guns are now, as drawn in the air (its nose, PLANE_H up the screen); without its
+// flight (joined after it was ordered) the spot the server fired from
+function strafeMuzzle(f) {
+  const P = planesV.get(f.f);
+  if (!P) return { x: f.sx, y: f.sy };
+  const AC = ZCOMMAND.AIRCRAFT, A = AC[P.na] || AC[leadNation(P.t)] || Object.values(AC)[0];
+  const el = now - P.t0, z = ZCOMMAND.AIR_SCALE * (ZCOMMAND.AIR_NEAR || 1), sp = A.span * z;
+  const p = planeAt(P, f.i, el, sp), q = planeAt(P, f.i, el + 0.05, sp), a = Math.atan2(q.y - p.y, q.x - p.x);
+  const nose = A.len * z / (1 + (p.h - 1) * 0.35) * 0.5;
+  return { x: p.x + Math.cos(a) * nose, y: p.y + Math.sin(a) * nose - PLANE_H * p.h };
 }
 function drawStrafes() {
   strafesV = strafesV.filter(f => now - f.t0 < STRAFE_FLY + f.p.length * STRAFE_STEP + 0.1);
@@ -5901,9 +6283,11 @@ function drawStrafes() {
         }
         return;
       }
-      // a round in flight, as drawBullet draws one: its trail grows with the way it has come (trav)
-      const dist = Math.hypot(x - f.sx, y - f.sy);
-      drawBullet({ x: lerp(f.sx, x, q), y: lerp(f.sy, y, q), a: Math.atan2(y - f.sy, x - f.sx), team: f.team,
+      // a round in flight, as drawBullet draws one (a tracer, with no shell body: air: true): from where its
+      // aircraft's guns were as it fired, down to where it lands; its trail grows with the way it has come (trav)
+      const o = f.o[j] || (f.o[j] = strafeMuzzle(f));
+      const dist = Math.hypot(x - o.x, y - o.y);
+      drawBullet({ x: lerp(o.x, x, q), y: lerp(o.y, y, q), a: Math.atan2(y - o.y, x - o.x), team: f.team, air: true,
         kind: kind === 'cannon' ? 'shell' : 'mg', r: kind === 'cannon' ? 2.5 : cal >= 12 ? 4 : 3, trav: dist * q, mine: false });
     });
   }
@@ -6370,13 +6754,14 @@ function drawHUD() {
 
   if (msg.text && now - msg.t < msg.dur) {
     const age = now - msg.t;
-    ctx.globalAlpha = clamp(msg.dur - age, 0, 1) * clamp(age * 6, 0, 1);
+    const st = msg.style || {}, col = st.color || '#f3ead0';
+    ctx.globalAlpha = clamp(msg.dur - age, 0, 1) * clamp(age * 6, 0, 1) * (st.flash && Math.floor(age * 6) % 2 ? 0.25 : 1);
     if (msg.team && TEAMS[msg.team]) {
       ctx.font = '600 22px Oswald, Impact, sans-serif';
       const tw = ctx.measureText(msg.text).width, es = 11, gap = 10, x0 = cx - (tw + es * 2 + gap) / 2;
       ctx.save(); ctx.translate(x0 + es, H * 0.24); drawFactionMark(ctx, msg.team, es); ctx.restore();
-      hudText(msg.text, x0 + es * 2 + gap, H * 0.24, 22, '#f3ead0', 'left');
-    } else hudText(msg.text, cx, H * 0.24, 22, '#f3ead0');
+      hudText(msg.text, x0 + es * 2 + gap, H * 0.24, 22, col, 'left');
+    } else hudText(msg.text, cx, H * 0.24, 22, col);
     ctx.globalAlpha = 1;
   }
   drawAwards();
@@ -6386,6 +6771,7 @@ function drawHUD() {
   drawMarkWheel();
 
   if (!(state === 'dead' && dmap.open)) drawMinimap();
+  drawOrderWheel();   // (over the minimap: it can be opened on it)
   // connection: players online and ping, top left
   if (connected) {
     const pm = Math.round(ping), pc = pm < 80 ? '#7fd46a' : pm < 150 ? '#e6c84a' : '#e0573f';
@@ -6654,10 +7040,10 @@ function sendInput(dt) {
   const k = c => (keys.has(c) ? 1 : 0);
   const th = (k(SET.keys.forward) || k('arrowup')) - (k(SET.keys.back) || k('arrowdown'));
   const rot = (k(SET.keys.right) || k('arrowright')) - (k(SET.keys.left) || k('arrowleft'));
-  // while the spotting wheel is open the gun stays laid where it was when Q went down
-  const ax = markWheel ? markWheel.wx : cam.x + (mouse.x - W / 2) / cam.scale;
-  const ay = markWheel ? markWheel.wy : cam.y + (mouse.y - H / 2) / cam.scale;
-  send({ t: 'in', th, rot, ax: Math.round(ax), ay: Math.round(ay), f: mouse.down && !showBoard && !escOpen() && !markWheel ? 1 : 0, m: mouse.rdown && !showBoard ? 1 : 0, cx: Math.round(cam.x), cy: Math.round(cam.y) });
+  // while the spotting or order wheel is open the gun stays laid where it was when the key went down
+  const ax = markWheel ? markWheel.wx : orderWheel ? orderWheel.ax : cam.x + (mouse.x - W / 2) / cam.scale;
+  const ay = markWheel ? markWheel.wy : orderWheel ? orderWheel.ay : cam.y + (mouse.y - H / 2) / cam.scale;
+  send({ t: 'in', th, rot, ax: Math.round(ax), ay: Math.round(ay), f: mouse.down && !showBoard && !escOpen() && !markWheel && !orderWheel ? 1 : 0, m: mouse.rdown && !showBoard ? 1 : 0, cx: Math.round(cam.x), cy: Math.round(cam.y) });
 }
 
 // switch sides: only allowed in the break between battles
@@ -6695,7 +7081,7 @@ function escOpen() { const el = escEl(); return !!el && !el.classList.contains('
 function openEscMenu() {
   const el = escEl();
   if (!el || state !== 'play') return;
-  keys.clear(); mouse.down = mouse.rdown = false; armorView = false; markWheel = null;
+  keys.clear(); mouse.down = mouse.rdown = false; armorView = false; markWheel = orderWheel = null;
   document.body.classList.remove('playing');   // show the cursor
   const sw = document.getElementById('escswitch');
   sw.disabled = !phase; sw.title = phase ? 'Switch sides (T)' : 'You can only switch sides between battles';
@@ -7191,6 +7577,13 @@ function drawBoard() {
       hudText(r[2], nameX, y, 13, mine ? '#fff6c8' : mate ? PLATOON_COL : '#e8e0c0', 'left', mine ? 600 : 400);
       ctx.restore();
       if (r[10]) hudText(r[10].toUpperCase() + (r[11] ? ` · ${r[11]}` : ''), cP, y, 11, r[10] === myPlat ? PLATOON_COL : '#a99f78', 'right', r[10] === myPlat ? 600 : 400);
+      if (r[12]) {   // in command of their side (Company Commander): a gold CC tag after the name (kept clear of the columns)
+        ctx.font = `${mine ? 600 : 400} 13px Oswald, Impact, sans-serif`;
+        const tw = f(22), th = f(14), tx = Math.min(nameX + ctx.measureText(r[2]).width + f(8), nameEnd - tw);
+        ctx.fillStyle = 'rgba(200,162,58,0.95)'; rrect(ctx, tx, y - th / 2, tw, th, f(3)); ctx.fill();
+        ctx.font = `600 ${Math.round(f(9))}px Oswald, Impact, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#231d0c'; ctx.fillText('CC', tx + tw / 2, y + f(0.5));   // Company Commander
+      }
       // an ally's logistics load (the server only sends your own side's)
       if (r[8] >= 0) drawLogiRing(ctx, cL, y, f(6), f(2.5), r[8] / logiLimit());
       hudText(fmt(r[3]), cS, y, 13, '#e8e0c0', 'right', 400);
@@ -7294,6 +7687,7 @@ const VEHICLE_HISTORY = {
   t3485: 'The T-34 upgunned with an 85mm gun in a larger three-man turret, introduced in early 1944 in answer to the Tiger and Panther.',
   kv1s: 'A lightened, faster version of the KV-1 heavy tank; the "S" stands for skorostnoy, "fast". Introduced in 1942 with thinner armour and a 76mm gun.',
   kv85: 'A stop-gap heavy tank of late 1943: the KV-1S hull with a new turret and 85mm gun to counter the Tiger. Only about 150 were made before the IS-2 replaced it.',
+  t80bvm: 'A developer easter egg forty years out of place: the 2017 modernisation of the gas-turbine T-80, with Relikt reactive armour and a 125mm 2A46M-4 fed by an autoloader. Only on dev servers.',
   is2: 'A heavy breakthrough tank named after Iosif Stalin, with a 122mm D-25T gun able to knock out Tigers and Panthers, in service from 1944. Slow to reload, and it carried only 28 rounds.',
   su76: 'A light self-propelled gun on a lengthened T-70 chassis, with the 76mm ZiS-3 field gun in an open-topped compartment. Over 14,000 were built, second only to the T-34 among Soviet armoured vehicles.',
   su85: 'A tank destroyer on the T-34 chassis with an 85mm gun, introduced in late 1943 after Kursk showed the need to fight Tigers and Panthers at range.',
@@ -7724,7 +8118,8 @@ function fillPicker(el, team, sp, nat) {
     const cost = logiCost(id), lf = clamp(cost / logiLimit(), 0, 1);
     b.innerHTML = `<canvas width="160" height="120"></canvas><div class="vtext"><span class="vname">${escapeHtml(CLASSES[id].name)}</span>`
       + `<em class="vlogi"><i class="lring" style="--f:${lf};--c:${logiColor(lf)}"></i>+${mmss(cost)}</em>`
-      + `<em class="vcat"></em></div>` + (tierOf(id) ? `<span class="vtier">${(window.ZTECH && window.ZTECH.RANKS[tierOf(id) - 1]) || tierOf(id)}</span>` : '');
+      + `<em class="vcat"></em></div>` + (CLASSES[id].dev ? '<span class="vtier vdev">DEV</span>'
+        : tierOf(id) ? `<span class="vtier">${(window.ZTECH && window.ZTECH.RANKS[tierOf(id) - 1]) || tierOf(id)}</span>` : '');
     b.title = CATS[CLASSES[id].cat].name;
     // a vehicle with none left can still be clicked, to look at it: it shows in the footer but isn't picked
     b.addEventListener('click', () => {

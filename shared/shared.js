@@ -364,6 +364,10 @@ def('katyusha', { name: 'Katyusha', tier: 2, style: 'truck', hull: [2.3, 1.3], t
 def('is2', { name: 'IS-2', tier: 3, hull: [2.45, 1.85], size: 1.18, turretShape: 'round', turret: 0.72, turretX: 0.1,
   guns: [G({ len: 2.1, w: 0.38, brake: true, size: 1.08 })],
   desc: '122mm heavy breakthrough tank.' });
+// a developer easter egg, decades out of its time: dev: true keeps it to dev servers (setDevTanks), never for bots
+def('t80bvm', { name: 'T-80BVM', tier: 3, dev: true, hull: [2.5, 1.75], size: 1.12, turretShape: 'round', turret: 0.66, turretX: 0.05,
+  guns: [G({ len: 2.45, w: 0.3, size: 1.06 })],
+  desc: 'Developer tank. Gas turbine, 125mm, reactive armour. Not from 1943.' });
 def('isu152', { name: 'ISU-152', tier: 3, style: 'casemate', hull: [2.5, 1.85], size: 1.2, caseX: 0.05, caseW: 1.5,
   guns: [G({ len: 1.8, w: 0.52, size: 1.2, brake: true })],
   desc: '152mm on a heavy hull. Cracks anything.' });
@@ -533,6 +537,7 @@ const MG_FIT = {
   kv85:        c => [BOW('dt', c), REARMG('dt', c)],
   is2:         c => [REARMG('dt', c), ROOF('dshk', -0.36, 0.3)],
   isu152:      c => [ROOF('dshk', -0.3, 0.4)],
+  t80bvm:      c => [ROOF('dshk', -0.2, 0.36)],
   m1340:       c => [BOW('breda38', c)],
   m3stuart:    c => [BOW('m1919', c)],
   m3lee:       c => [ROOF('m1919', -0.1, 0)],
@@ -560,7 +565,7 @@ const MG_FIT = {
 const COAX = (t, c) => ({ pos: 'coax', f: 'turret', x: c.turret * 0.85, y: 0.12, b: 0, arc: 0.05, len: 0.3, ball: true, t });
 const COAX_FIT = {
   pz2c: 'mg34', pz38t: 'mg34', luchs: 'mg34', pz3: 'mg34', pz4: 'mg34', tiger: 'mg34', panther: 'mg34', tiger2: 'mg34',
-  t26: 'dt', bt7: 'dt', t28: 'dt', t70: 'dt', t34: 'dt', kv1s: 'dt', kv85: 'dt', t3485: 'dt', is2: 'dt',
+  t26: 'dt', bt7: 'dt', t28: 'dt', t70: 'dt', t34: 'dt', kv1s: 'dt', kv85: 'dt', t3485: 'dt', is2: 'dt', t80bvm: 'dt',
   l640: 'breda38', m1340: 'breda38', m1139: 'breda38', m1441: 'breda38', m1542: 'breda38', p2640: 'breda38',
   m3stuart: 'm1919', m3lee: 'm1919', grant: 'm1919', m5stuart: 'm1919', m24: 'm1919', m4sherman: 'm1919', m4a1_76: 'm1919', m4a3e8: 'm1919', m4a3e2: 'm1919', m26: 'm1919',
   tetrarch: 'besa', crusader3: 'besa', matilda2: 'besa', cromwell: 'besa', churchill: 'besa', comet: 'besa', firefly: 'm1919',
@@ -699,7 +704,7 @@ function rankForScore(s) { let r = 2; for (let i = 3; i < RANK_SCORE.length; i++
 const ROLES = ['Light tank', 'Medium tank', 'Heavy tank', 'Tank destroyer', 'Assault gun', 'Assault mortar', 'Anti-aircraft', 'Halftrack', 'Rocket artillery', 'Support truck'];
 const ROLE = {
   pz3: 1, pz4: 1, panther: 1, t34: 1, t3485: 1, t28: 1, t70: 0, pz2c: 0, pz38t: 0, luchs: 0, t26: 0, bt7: 0,
-  tiger: 2, tiger2: 2, kv1s: 2, kv85: 2, is2: 2,
+  tiger: 2, tiger2: 2, kv1s: 2, kv85: 2, is2: 2, t80bvm: 2,
   ferdinand: 3, jagdpanther: 3, jagdtiger: 4, su85: 3, su100: 3, hetzer: 3, jgpz4: 3, su76: 3,
   stug: 4, brummbaer: 4, su122: 4, su152: 4, isu152: 4, sturmtiger: 5,
   wirbelwind: 6, ostwind: 6, kugelblitz: 6, zsu37: 6, m17: 6, sdkfz: 7,
@@ -714,7 +719,7 @@ for (const id of CLASS_IDS) { CLASSES[id].roleIdx = ROLE[id]; CLASSES[id].role =
 const CAT = {
   t70: 0, pz2c: 0, pz38t: 0, luchs: 0, t26: 0, bt7: 0,
   pz3: 1, pz4: 1, panther: 1, t34: 1, t3485: 1, t28: 1, wirbelwind: 1, ostwind: 1,
-  tiger: 2, tiger2: 2, kv1s: 2, kv85: 2, is2: 2,
+  tiger: 2, tiger2: 2, kv1s: 2, kv85: 2, is2: 2, t80bvm: 2,
   stug: 3, hetzer: 3, jgpz4: 3, su76: 3, su85: 3,
   ferdinand: 4, jagdpanther: 4, su100: 4,
   jagdtiger: 6, brummbaer: 6, su122: 6, su152: 6, isu152: 6, sturmtiger: 6,
@@ -732,10 +737,19 @@ const GUNS_ONLY = true;
 // vehicles kept out of play for now, whatever their armament (take one out of the list to bring it back; put
 // it back in the research tree, techtree.js, too)
 const SWITCHED_OFF = ['wirbelwind', 'ostwind', 'sturmtiger'];
-for (const id of CLASS_IDS) {
-  const c = CLASSES[id];
-  c.enabled = FACTIONS[c.faction].playable && (!GUNS_ONLY || c.support || c.guns.some(g => g.main)) && c.cat >= 0 && !SWITCHED_OFF.includes(id);
+// Developer vehicles (def's dev: true, the T-80BVM easter egg) are only in play on a dev server: the server
+// reads it from its environment each time it loads this (it reloads it with each map), the page switches them on
+// when the server's welcome says it's in dev mode (setDevTanks). Bots never field them.
+let DEV_TANKS = IS_NODE && typeof process !== 'undefined' && process.env.ZITADELLE_DEV === '1';
+function setEnabled() {
+  for (const id of CLASS_IDS) {
+    const c = CLASSES[id];
+    c.enabled = FACTIONS[c.faction].playable && (!GUNS_ONLY || c.support || c.guns.some(g => g.main)) && c.cat >= 0 && !SWITCHED_OFF.includes(id)
+      && (!c.dev || DEV_TANKS);
+  }
 }
+setEnabled();
+function setDevTanks(on) { DEV_TANKS = !!on; setEnabled(); }
 // may team field vehicle id when deploying at sp? And the one to fall back on there.
 const classOk = (id, team, sp) => !!CLASSES[id] && CLASSES[id].enabled && nationsAt(team, sp).includes(CLASSES[id].faction);
 function startClass(team, sp) {
@@ -769,7 +783,7 @@ const Z = {
   MAP, MAP_ID, DEFAULT_MAP, MAP_BUILT, SIDES_SWAPPED, GOALS, NPT, STREETS, PARKS, PADS, RIVER, WATER, OPEN_LINES, FORESTS, WOODS, MAP_SIG, COUNTRY, HEDGES,
   ATTACKER, DEFENDER, CAP_R, CAP_POINTS, O_IDX, LINES, CAP_TIME, ROUND_END, BATTLE_TIME, CAP_BONUS, HOLD, RANGE, TICKETS, TICKET_DRAIN, CATS, CAT_ORDER, RESERVES,
   RELOAD_MULT, DMG_MULT, TRAVERSE_MULT, HULL_TRAVERSE_MULT, SPEED_PER_KPH, SPEED_MULT, CASEMATE_ARC, STEER_INFO, mgSummary, ROLES, RANKS, RANK_SCORE, rankForScore, FACTIONS,
-  SIDES, sideOf, SIDE_NATIONS, LINE_NATIONS, LINE_GROUPS, setLineGroups, nationsAt, rearTeam, sideName, leadNation, classOk, startClass,
+  SIDES, sideOf, SIDE_NATIONS, LINE_NATIONS, LINE_GROUPS, setLineGroups, nationsAt, rearTeam, sideName, leadNation, classOk, startClass, setDevTanks,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = Z;
 else root.Z = Z;
