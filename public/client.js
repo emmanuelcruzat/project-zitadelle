@@ -178,7 +178,7 @@ const SETTINGS = [
 // rebindable keys: [action, label, default key (KeyboardEvent.key, lower-case)]. Arrow keys always drive too.
 const KEYBINDS = [
   ['forward', 'Drive forward', 'w'], ['back', 'Reverse', 's'], ['left', 'Steer left', 'a'], ['right', 'Steer right', 'd'],
-  ['xray', 'Armour x-ray', 'f'], ['mark', 'Spotting wheel', 'q'], ['board', 'Scoreboard', 'tab'],
+  ['xray', 'Armour x-ray', 'f'], ['mark', 'Spotting wheel', 'q'], ['board', 'Scoreboard', 'tab'], ['operation', 'Operation map (hold)', '`'],
   ['ap', 'Load AP', '1'], ['apcr', 'Load APCR', '2'], ['switch', 'Switch sides', 't'], ['mute', 'Sound on/off', 'm'],
   ['lights', 'Headlights', 'l'], ['build', 'Build menu (support trucks)', 'b'],
   ['command', 'Take command / command panel', 'c'],
@@ -200,7 +200,7 @@ const SET = (() => {
 })();
 function saveSettings() { try { localStorage.setItem('zitadelle.settings', JSON.stringify(SET)); } catch (e) { /* ignore */ } }
 const isKey = (k, a) => k === SET.keys[a];   // k: KeyboardEvent.key, lower-case
-const KEY_NAMES = { ' ': 'Space', arrowup: '↑', arrowdown: '↓', arrowleft: '←', arrowright: '→', tab: 'Tab', shift: 'Shift', control: 'Ctrl', alt: 'Alt', capslock: 'Caps', backspace: 'Backspace' };
+const KEY_NAMES = { ' ': 'Space', '`': '~', arrowup: '↑', arrowdown: '↓', arrowleft: '←', arrowright: '→', tab: 'Tab', shift: 'Shift', control: 'Ctrl', alt: 'Alt', capslock: 'Caps', backspace: 'Backspace' };
 const keyLabel = k => KEY_NAMES[k] || (k.length === 1 ? k.toUpperCase() : k[0].toUpperCase() + k.slice(1));
 let fpsAvg = 60;
 
@@ -305,10 +305,19 @@ addEventListener('resize', resize);
 
 const keys = new Set();
 const mouse = { x: innerWidth / 2, y: innerHeight / 2, down: false };
+let opView = false;      // ~ held in a battle: a diagram of the operation over it (drawOperationLine)
 let armorView = false;   // F held: the armour and components x-ray on your tank (drawArmorXray)
 let state = 'menu'; // menu | play | dead (on the battle map choosing where to deploy: knocked out, or just joined)
 let devMode = false;
 let rosterMismatch = false;   // server and page disagree on the vehicle list (see the welcome message)
+// The front's operation as it stood when this battle began (server/campaign.js): who holds which town, and the battle:
+// the town, who attacks, and which town each open line comes from. Null off the operation (the test range, /next).
+const OP_LIVE = window.ZOP && window.ZOPS.OPERATIONS.find(o => o.id === window.ZOP.id) || null;
+const OP_BATTLE = OP_LIVE && window.ZOP.battle;
+if (OP_LIVE) for (const id in OP_LIVE.towns) OP_LIVE.towns[id].held = window.ZOP.held[id];
+// where this battle is: the town fought over, or just the map
+const PLACE = OP_BATTLE ? OP_BATTLE.name : MAP.name;
+const listOf = a => (a.length > 1 ? a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1] : a[0] || '');
 // Map rotation: the map is fixed when the page loads, so when the server moves to another map the page reloads.
 // If you were in the battle, rejoin is set across the reload and you go straight back to the deploy map.
 let rejoin = false, reloading = false;
@@ -391,7 +400,7 @@ addEventListener('keydown', e => {
 addEventListener('blur', () => { keys.clear(); mouse.down = mouse.rdown = false; armorView = false; });
 canvas.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
 canvas.addEventListener('mousedown', e => {
-  if (showBoard) return;
+  if (showBoard || opView) return;
   if (state === 'play' && (buildMouseDown(e) || cmdMouseDown(e) || sqMouseDown(e))) { Sound.init(); return; }
   if (e.button === 0) mouse.down = true;
   if (e.button === 2) {
@@ -2471,7 +2480,11 @@ function drawEndScreen(myTeam) {
   // how it was won: under the banner's rule, at full size whatever the banner's scale
   const by = cy + sB * fs * 1.08 + 24 - 6 * k;
   ctx.globalAlpha = ease((a - 1.2) / 0.5);
-  hudText(phase[2] === 3 ? `${TEAMS[enemyOfSide(wt)].name} has run out of tickets`
+  // in an operation, what it means for the town, and for the operation if it was the key city
+  const took = wt === ATTACKER, s = TEAMS[wt].name === 'Allies' ? '' : 's';
+  const opLine = OP_BATTLE && (took && OP_LIVE.key[wt] === OP_BATTLE.town ? `${TEAMS[wt].name} take${s} ${PLACE} and win${s} the operation` : `${TEAMS[wt].name} ${took ? 'take' : 'hold'}${s} ${PLACE}`);
+  hudText(opLine ? (phase[2] === 1 ? 'Time runs out — ' : phase[2] === 2 ? 'Sudden death — ' : '') + opLine
+    : phase[2] === 3 ? `${TEAMS[enemyOfSide(wt)].name} has run out of tickets`
     : phase[2] === 4 ? `Time — ${TEAMS[wt].name} has more tickets left`
     : phase[2] === 2 ? `Sudden death — ${TEAMS[wt].name} retakes the last objective`
     : phase[2] === 1 ? `Time runs out — ${TEAMS[wt].name} holds the line`
@@ -4922,6 +4935,7 @@ function render() {
   if (view2.sight && state === 'play') drawSightOverlay();
   // choosing a side: just the battle behind the menu, and the front line on the right
   if (!ui.menu.classList.contains('hidden')) { if (connected && !Z.RANGE) drawFrontLine(); return; }
+  if (opView) { drawOperationLine(); return; }   // ~ held: in place of the HUD
   // between battles the end screen replaces the whole HUD (minimap, feed, crosshair...), like the intro does
   if (phase) drawEndScreen(you ? you.team : null);
   else { endScreen = null; drawHUD(); }
@@ -6562,7 +6576,7 @@ function drawHUD() {
   // ---- battle status: one group per goal with its attack lines converging on it, and both sides' reserves ----
   const myTeam = you ? you.team : null;
   if (Z.RANGE) {
-    hudText(MAP.name.toUpperCase(), cx, 30, 24, '#e8e0c0', 'center', 600);
+    hudText(PLACE.toUpperCase(), cx, 30, 24, '#e8e0c0', 'center', 600);
     hudText('TEST RANGE · DUMMIES RESET WHEN LEFT ALONE', cx, 52, 11, '#a99f78', 'center', 400);
   } else {
     const step = 40, rowY = [24, 62], midY = 43, gap = 26, chainStep = 56;
@@ -7083,6 +7097,7 @@ function escOpen() { const el = escEl(); return !!el && !el.classList.contains('
 function openEscMenu() {
   const el = escEl();
   if (!el || state !== 'play') return;
+  opView = false;
   keys.clear(); mouse.down = mouse.rdown = false; armorView = false; markWheel = orderWheel = null;
   document.body.classList.remove('playing');   // show the cursor
   const sw = document.getElementById('escswitch');
@@ -7390,6 +7405,59 @@ function drawFrontLine() {
     lx += 15 + ctx.measureText(label.toUpperCase()).width + 16;
   }
 }
+// the operation the same way, over a battle while ~ is held: its towns joined by their roads, coloured by who holds
+// them, the attack on this battle's town in red. As it stood when the battle began, which is how it stays until the next.
+function drawOperationLine() {
+  const op = OP_LIVE, ids = Object.keys(op.towns), at = {};
+  ctx.save();
+  ctx.fillStyle = `rgba(12,13,9,${state === 'dead' ? 0.9 : 0.62})`; ctx.fillRect(0, 0, W, H);   // (nearly hides the deploy map, a diagram itself)
+  // fitted into the middle of the screen, clear of the HUD above and below and with room for the names
+  for (const id of ids) at[id] = euProj(op.towns[id].lon, op.towns[id].lat);
+  const xs = ids.map(id => at[id][0]), ys = ids.map(id => at[id][1]);
+  const mx0 = Math.min(...xs), mx1 = Math.max(...xs), my0 = Math.min(...ys), my1 = Math.max(...ys);
+  const top = 70, bottom = H - 150, k = Math.min((W * 0.8 - 160) / (mx1 - mx0), Math.max(120, bottom - top) / (my1 - my0));
+  const P = id => [W / 2 + (at[id][0] - (mx0 + mx1) / 2) * k, (top + bottom) / 2 + (at[id][1] - (my0 + my1) / 2) * k];
+  const battle = OP_BATTLE ? OP_BATTLE.town : null;
+  const line = (a, b, col, w) => { ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke(); };
+  const attack = [];
+  for (const [a, b] of op.roads) {
+    const front = op.towns[a].held !== op.towns[b].held;
+    if (front && (a === battle || b === battle)) { attack.push(a === battle ? b : a); continue; }
+    // (dotted: where the two sides meet)
+    ctx.setLineDash(front ? [2, 6] : []);
+    line(P(a), P(b), 'rgba(0,0,0,0.45)', 4); line(P(a), P(b), `rgba(240,232,200,${front ? 0.75 : 0.45})`, 2);
+  }
+  ctx.setLineDash([]);
+  for (const from of attack) {
+    const a = P(from), b = P(battle), mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+    line(a, b, 'rgba(0,0,0,0.5)', 6); line(a, b, '#ff5a3c', 3);
+    ctx.save(); ctx.translate(mx, my); ctx.rotate(Math.atan2(b[1] - a[1], b[0] - a[0]));
+    ctx.fillStyle = '#ff5a3c'; ctx.beginPath(); ctx.moveTo(8, 0); ctx.lineTo(-6, -7); ctx.lineTo(-6, 7); ctx.closePath(); ctx.fill(); ctx.restore();
+  }
+  for (const id of ids) {
+    const t = op.towns[id], [x, y] = P(id), key = OP_SIDES.some(s => op.key[s] === id), big = key || id === battle, r = big ? 10 : 7;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fillStyle = ptColor(t.held); ctx.fill();
+    ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.stroke();
+    if (key) { ctx.strokeStyle = '#e7c65a'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, r + 3, 0, TAU); ctx.stroke(); }
+    if (id === battle) { ctx.strokeStyle = `rgba(255,90,60,${0.55 + 0.45 * Math.sin(now * 8)})`; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, r + (key ? 7 : 4), 0, TAU); ctx.stroke(); }
+    const d = r + (key ? 8 : 6);
+    hudText(t.name, t.left ? x - d : x + d, y, big ? 15 : 12, big ? '#f0e8c8' : '#b9b195', t.left ? 'right' : 'left', big ? 600 : 400);
+  }
+  // under it: each side's colour and how many towns it holds, and what the gold rings are
+  const parts = OP_SIDES.map(s => [ptColor(s), `${opSide(op, s)} ${ids.filter(id => op.towns[id].held === s).length}`.toUpperCase()]).concat([[null, 'KEY CITY']]);
+  ctx.font = '400 12px Oswald, Impact, sans-serif';
+  let x = W / 2 - parts.reduce((n, [, l]) => n + 15 + ctx.measureText(l).width + 20, -20) / 2;
+  const y = bottom + 40;
+  for (const [col, label] of parts) {
+    ctx.beginPath(); ctx.arc(x + 5, y, 5, 0, TAU);
+    if (col) { ctx.fillStyle = col; ctx.fill(); }
+    ctx.lineWidth = col ? 1.5 : 2; ctx.strokeStyle = col ? 'rgba(0,0,0,0.6)' : '#e7c65a'; ctx.stroke();
+    hudText(label, x + 15, y + 1, 12, '#e8e0c0', 'left', 400);
+    ctx.font = '400 12px Oswald, Impact, sans-serif';
+    x += 15 + ctx.measureText(label).width + 20;
+  }
+  ctx.restore();
+}
 
 // =====================================================================
 // Leaderboard (hold Tab)
@@ -7485,11 +7553,12 @@ function briefPoint(pieces, x, y, w, size, lh) {
 // above the board, no panel: the map and its front on the left; time of day, weather and visibility on the right
 function drawBriefTitle(x0, ty, w, k) {
   const f = v => v * k;
-  const front = ((window.ZFRONTS || []).find(q => q.id === MAP.front) || {}).name;
+  const front = OP_BATTLE ? `${MAP.name} map, attacked from ${listOf(Object.values(OP_BATTLE.lines).map(n => OP_LIVE.towns[n].name))}`
+    : ((window.ZFRONTS || []).find(q => q.id === MAP.front) || {}).name;
   briefIcon('map', x0 + f(10), ty, f(17), '#d9cf9f');
-  hudText(MAP.name.toUpperCase(), x0 + f(26), ty, 22, '#f0e8c8', 'left');
+  hudText(PLACE.toUpperCase(), x0 + f(26), ty, 22, '#f0e8c8', 'left');
   ctx.font = '600 22px Oswald, Impact, sans-serif';
-  const nameW = ctx.measureText(MAP.name.toUpperCase()).width;
+  const nameW = ctx.measureText(PLACE.toUpperCase()).width;
   if (front) hudText(front, x0 + f(26) + nameW + f(12), ty + 1, 14, '#a99f78', 'left', 400);
   const [T, Wt] = condParts(), sight = Math.round(CONDS.sightOf(cond) * 100);
   const chips = [{ ic: T.icon, label: T.name }, { ic: Wt.icon, label: Wt.name }, { eye: true, label: `Visibility ${sight}%` }];
@@ -8710,6 +8779,87 @@ function buildHomeMap() {
     g.addEventListener('click', () => selectFront(b.id));
     g.addEventListener('mouseenter', () => Sound.click([0], 3600, 0.12));
   });
+  OPS.forEach(buildOperation);
+}
+// ---- operations (shared/operations.js): flying in on a front swaps the fronts' markers for its towns and the roads
+// between them, and the column for the town picked. A town's holder defends it; every road to a town the enemy holds is
+// an attack line. The live front's is as the server has it (OP_LIVE, OP_BATTLE); the others as they'd start. ----
+const OPS = window.ZOPS.OPERATIONS.filter(o => FRONTS.some(f => f.id === o.front) && (!OP_LIVE || o === OP_LIVE || o.front !== OP_LIVE.front));
+const { attackLines } = window.ZOPS;
+const opOf = front => (OP_LIVE && OP_LIVE.front === front ? OP_LIVE : OPS.find(o => o.front === front));
+let townSel = null;
+const OP_SIDES = ['axis', 'allies'];
+const opBattle = op => (op === OP_LIVE && OP_BATTLE ? OP_BATTLE.town : null);   // the town being fought over, if this server runs it
+// a side by its nation if it has only one on this front (the Soviet star, not the Allied shield)
+const opNation = (op, side) => { const s = FRONTS.find(f => f.id === op.front).sides[OP_SIDES.indexOf(side)]; return s.length === 1 ? s[0] : null; };
+const opMark = (op, side) => opNation(op, side) || side;
+const opSide = (op, side) => (opNation(op, side) ? Z.FACTIONS[opNation(op, side)] : TEAMS[side]).name;
+// the side that wins the operation by taking this town, if any
+const keyFor = (op, id) => OP_SIDES.find(s => op.key[s] === id);
+const foeOf = side => (side === 'axis' ? 'allies' : 'axis');
+function buildOperation(op) {
+  const layer = svgEl('g', { class: 'op' }, euSvg), at = id => euProj(op.towns[id].lon, op.towns[id].lat), battle = opBattle(op);
+  layer.dataset.front = op.front;
+  for (const [a, b] of op.roads) {
+    const [x1, y1] = at(a), [x2, y2] = at(b), held = op.towns[a].held, front = held !== op.towns[b].held;
+    const l = svgEl('line', { class: 'road ' + (front ? 'front' : held), x1, y1, x2, y2, 'vector-effect': 'non-scaling-stroke' }, layer);
+    l.dataset.a = a; l.dataset.b = b;
+    if (!front) continue;
+    // the way the attack goes, one arrow each way: lit when that end is the town under attack
+    for (const [from, to] of [[a, b], [b, a]]) {
+      const [fx, fy] = at(from), [tx, ty] = at(to), p = svgEl('g', {}, layer);
+      pinned.push({ g: p, x: (fx + tx) / 2, y: (fy + ty) / 2 });
+      const c = svgEl('path', { class: 'atk', d: 'M-8,-8 L7,0 L-8,8 Z', transform: `rotate(${Math.atan2(ty - fy, tx - fx) * 180 / Math.PI})` }, p);
+      c.dataset.to = to;
+    }
+  }
+  const marks = Object.fromEntries(OP_SIDES.map(s => [s, markImage(opMark(op, s))]));
+  for (const id in op.towns) {
+    const t = op.towns[id], g = pin(t.lon, t.lat, layer), now = id === battle;
+    g.setAttribute('class', `bn ${t.held}${now ? ' now' : ''}${keyFor(op, id) ? ' key' : ''}`);
+    g.dataset.id = id;
+    if (now) {
+      const p = svgEl('circle', { class: 'pulse', r: 14 }, g);
+      svgEl('animate', { attributeName: 'r', values: '14;38', dur: '2.2s', repeatCount: 'indefinite' }, p);
+      svgEl('animate', { attributeName: 'opacity', values: '.9;0', dur: '2.2s', repeatCount: 'indefinite' }, p);
+    }
+    svgEl('circle', { class: 'dot', r: 14 }, g);
+    svgEl('image', { href: marks[t.held], x: -10, y: -10, width: 20, height: 20 }, g);
+    svgEl('circle', { class: 'ring', r: 18 }, g);
+    const x = t.left ? -24 : 24, anchor = t.left ? 'end' : 'start';
+    svgEl('text', { class: 'name', x, y: 5, 'text-anchor': anchor }, g).textContent = t.name;
+    const info = [now ? 'Fighting now' : '', keyFor(op, id) ? 'Key city' : ''].filter(Boolean).join(' \u00b7 ');
+    if (info) svgEl('text', { class: 'info', x, y: 22, 'text-anchor': anchor }, g).textContent = info;
+    g.addEventListener('click', () => selectTown(id));
+  }
+}
+function selectTown(id) { townSel = id; Sound.click([0], 3600, 0.12); renderBrief(); }
+function renderOperation(op) {
+  const battle = opBattle(op), t = op.towns[townSel], foe = foeOf(t.held), lines = attackLines(op, townSel), now = townSel === battle;
+  const map = (ROTATION.find(m => m.id === t.map) || {}).name, count = s => Object.values(op.towns).filter(q => q.held === s).length;
+  const layer = euSvg.querySelector(`.op[data-front="${op.front}"]`);
+  layer.querySelectorAll('.bn').forEach(g => g.classList.toggle('sel', g.dataset.id === townSel));
+  // the lines into the town being fought over in red, into the one picked in yellow
+  const into = (id, l) => id && (l.dataset.a === id || l.dataset.b === id);
+  layer.querySelectorAll('.road.front').forEach(l => { l.classList.toggle('sel', into(townSel, l) && !now); l.classList.toggle('now', into(battle, l)); });
+  layer.querySelectorAll('.atk').forEach(c => { c.classList.toggle('sel', c.dataset.to === townSel && !now); c.classList.toggle('now', c.dataset.to === battle); });
+  const mark = s => `<canvas width="64" height="64" data-t="${opMark(op, s)}"></canvas>`;
+  briefEl.innerHTML = `<button class="tohome" id="opback">&larr; All fronts</button>
+    <h2 class="opname">${escapeHtml(op.name)}</h2>
+    <div class="opsub">${escapeHtml(op.date)}</div>
+    <div class="opscore">${OP_SIDES.map(s => `<div>${mark(s)}<span>${escapeHtml(opSide(op, s))}<small>to win: ${escapeHtml(op.towns[op.key[s]].name)}</small></span><b title="Towns held">${count(s)}</b></div>`).join('')}</div>
+    <div class="town">
+      <div class="tname">${escapeHtml(t.name)}${now ? '<span class="flive">Fighting now</span>' : ''}</div>
+      ${map || keyFor(op, townSel) ? `<div class="tmap">${[keyFor(op, townSel) ? 'Key city' : '', map ? escapeHtml(map) + ' map' : ''].filter(Boolean).join(' \u00b7 ')}</div>` : ''}
+      <div class="tside">${mark(t.held)}<span>${lines.length ? 'Defending' : 'Held by'}: ${escapeHtml(opSide(op, t.held))}</span></div>
+      ${lines.length ? `<div class="tside">${mark(foe)}<span>${now ? 'Attacking' : 'Can attack'}: ${escapeHtml(opSide(op, foe))}, ${lines.length} line${lines.length > 1 ? 's' : ''}</span></div>
+      ${lines.map(n => `<button class="tline" data-id="${n}">from ${escapeHtml(op.towns[n].name)}</button>`).join('')}`
+      : '<div class="tnone">Behind the lines: no road leads here from an enemy town.</div>'}
+    </div>
+    ${battle && !now ? `<button class="tline tgo" data-id="${battle}">Go to the battle for ${escapeHtml(op.towns[battle].name)}</button>` : ''}`;
+  briefEl.querySelectorAll('canvas[data-t]').forEach(cv => { const c = cv.getContext('2d'); c.translate(32, 32); drawFactionMark(c, cv.dataset.t, 24); });
+  briefEl.querySelectorAll('.tline').forEach(el => el.addEventListener('click', () => selectTown(el.dataset.id)));
+  document.getElementById('opback').addEventListener('click', () => { Sound.click([0], 3600, 0.12); homeOverview(); });
 }
 // The view: s = screen pixels per map unit, (vx, vy) = map point at the screen's top-left corner.
 // The overview frames the core of the theatre in the part of the screen the column doesn't cover;
@@ -8729,6 +8879,13 @@ function homeTarget() {
     // in a narrow window, slide over so the easternmost labels still fit
     const mid = (x0 + x1) / 2, over = Math.max(0, ...FRONTS.filter(b => !b.left).map(b => (euProj(b.lon, b.lat)[0] - mid) * fitS + 130 - f.aw / 2));
     return { s: fitS, mx: mid + over / fitS, my: (y0 + y1) / 2 };
+  }
+  const op = opOf(hv.focus.id);
+  if (op) {   // all its towns, with room for their names
+    const P = Object.values(op.towns).map(b => euProj(b.lon, b.lat)), xs = P.map(p => p[0]), ys = P.map(p => p[1]);
+    const ax = Math.min(...xs), bx = Math.max(...xs), ay = Math.min(...ys), by = Math.max(...ys);
+    const s = Math.min(fitS * 14, Math.max(200, f.aw - 260) / (bx - ax), Math.max(160, f.ah - 200) / (by - ay));
+    return { s, mx: (ax + bx) / 2 + 45 / s, my: (ay + by) / 2 };
   }
   const [mx, my] = euProj(hv.focus.lon, hv.focus.lat);
   return { s: fitS * 3, mx, my };
@@ -8754,14 +8911,19 @@ function flyHome() {
   hv.anim = requestAnimationFrame(step);
 }
 function focusBattle(b) { hv.focus = b; flyHome(); }
-function homeOverview() { if (hv.focus) { hv.focus = null; flyHome(); } }
+function homeOverview() { if (hv.focus) { hv.focus = null; flyHome(); renderBrief(); } }
 homeEl.addEventListener('pointerdown', () => Sound.init());   // audio can only start from a click
-euSvg.addEventListener('click', e => { if (!e.target.closest('.bt')) homeOverview(); });
+euSvg.addEventListener('click', e => { if (!e.target.closest('.bt, .bn')) homeOverview(); });
 // the fronts as rows, the picked one lit, and the same on the map
 function renderBrief() {
   euSvg.querySelectorAll('.bt').forEach(g => g.classList.toggle('sel', g.dataset.id === homeSel));
+  const op = hv.focus && opOf(hv.focus.id);
+  euSvg.classList.toggle('inop', !!op);
+  euSvg.querySelectorAll('.op').forEach(g => g.classList.toggle('on', !!op && g.dataset.front === op.front));
+  document.getElementById('brieflbl').classList.toggle('hidden', !!op);
+  if (op) { renderOperation(op); renderHomeEnter(); return; }
   briefEl.innerHTML = FRONTS.map(b => `<button class="front${b.live ? ' live' : ''}${b.id === homeSel ? ' sel' : ''}" data-id="${escapeHtml(b.id)}" aria-pressed="${b.id === homeSel}">
-      <span class="ftext"><span class="fname">${escapeHtml(b.name)}</span><small class="fnat">${escapeHtml([b.date, b.live ? MAP.name : b.ready ? 'Not running' : 'Coming soon'].filter(Boolean).join(' \u00b7 '))}</small></span>
+      <span class="ftext"><span class="fname">${escapeHtml(b.name)}</span><small class="fnat">${escapeHtml([b.date, b.live ? PLACE : b.ready ? 'Not running' : 'Coming soon'].filter(Boolean).join(' \u00b7 '))}</small></span>
       ${b.live ? '<span class="flive">Live</span>' : ''}</button>`).join('');
   briefEl.querySelectorAll('.front').forEach(el => el.addEventListener('click', () => { Sound.click([0], 3600, 0.12); selectFront(el.dataset.id); }));
   renderHomeEnter();
@@ -8781,13 +8943,17 @@ function renderHomeEnter() {
 }
 function selectFront(id) {
   homeSel = id;
-  renderBrief();
+  // start on the battle; on a front that isn't running, the first town that could be attacked
+  const op = opOf(id);
+  if (op) townSel = opBattle(op) || Object.keys(op.towns).find(t => attackLines(op, t).length);
   focusBattle(FRONTS.find(q => q.id === id));
+  renderBrief();
 }
 // The theatre map of Europe (choosing a front) can be switched off: then the game opens straight on choosing a
 // side, and everything that would go back to the theatre map goes there instead. Set true to bring it back.
 const THEATRE_MAP = true;
 function showHome() {
+  opView = false;
   if (ON_RANGE_PAGE) { location.href = '/'; return; }   // the range's way back is the battle's theatre map
   state = 'menu';
   if (!THEATRE_MAP) { homeEl.classList.add('hidden'); ui.menu.classList.remove('hidden'); return; }
@@ -8795,13 +8961,23 @@ function showHome() {
   homeEl.classList.remove('hidden');
   renderBrief(); fitHomeMap();
 }
+// ---- the operation from inside a battle: hold ~ for a simple diagram of it over the field (drawOperationLine) ----
+const isOpKey = e => (SET.keys.operation === '`' ? e.code === 'Backquote' : isKey(e.key.toLowerCase(), 'operation'));   // (by its place: ~ with Shift, other layouts)
+addEventListener('keydown', e => {
+  if (!isOpKey(e) || e.target.tagName === 'INPUT' || !OP_LIVE || state === 'menu' || escOpen() || settingsOpen()) return;
+  e.preventDefault();
+  opView = true;
+  mouse.down = mouse.rdown = false;   // no crosshair under it: the gun is quiet, the tank drives on
+});
+addEventListener('keyup', e => { if (isOpKey(e)) opView = false; });
+addEventListener('blur', () => { opView = false; });
 function enterFront(id) {
   const b = FRONTS.find(q => q.id === id);
   if (!b || !b.live || lastStatus) return;
   Sound.init();
   // the map's name big, the front (the battle it belongs to) under it
-  document.getElementById('menumap').textContent = MAP.name;
-  document.getElementById('menusub').textContent = b.name === MAP.name ? '' : b.name;
+  document.getElementById('menumap').textContent = PLACE;
+  document.getElementById('menusub').textContent = b.name === PLACE ? '' : b.name;
   homeEl.classList.add('hidden');
   ui.menu.classList.remove('hidden');
   nameInput.focus();
@@ -8811,7 +8987,7 @@ renderBrief();
 fitHomeMap();
 // the test range page skips the theatre map: straight to picking a side
 if (ON_RANGE_PAGE) {
-  document.getElementById('menumap').textContent = MAP.name;
+  document.getElementById('menumap').textContent = PLACE;
   document.getElementById('menusub').textContent = 'Test range';
   document.getElementById('tohome').innerHTML = '&larr; Back to the war';
   homeEl.classList.add('hidden');
@@ -8820,8 +8996,8 @@ if (ON_RANGE_PAGE) {
 // no theatre map: straight to picking a side, with no way "back" to it
 if (!THEATRE_MAP && !ON_RANGE_PAGE) {
   const live = FRONTS.find(q => q.live);
-  document.getElementById('menumap').textContent = MAP.name;
-  document.getElementById('menusub').textContent = live && live.name !== MAP.name ? live.name : '';
+  document.getElementById('menumap').textContent = PLACE;
+  document.getElementById('menusub').textContent = live && live.name !== PLACE ? live.name : '';
   document.getElementById('tohome').style.display = 'none';
   homeEl.classList.add('hidden');
   ui.menu.classList.remove('hidden');
@@ -8888,7 +9064,7 @@ document.getElementById('tomenu').addEventListener('click', () => {
   backToMenu();
 });
 canvas.addEventListener('click', () => {
-  if (state !== 'dead' || !dmap.open || showBoard || phase) return;
+  if (state !== 'dead' || !dmap.open || showBoard || opView || phase) return;
   if (dmap.stage === 'map') { if (dmap.hover && dmap.hover.ok) chooseSpawn(dmap.hover); }
   else if (dmap.stage === 'pick' && overDeployButton(mouse.x, mouse.y)) { if (dmap.go) deploy(playerTeam); }
   else backToMap();   // zoomed in on a point: clicking anywhere else off the vehicle panel pulls back out

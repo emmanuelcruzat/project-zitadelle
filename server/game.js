@@ -129,6 +129,11 @@ function createGame(opts = {}) {
   // whose lines are all closed is out of the battle too; the attacker only has to take the open goals.
   const lineClosed = Object.fromEntries(LINES.map(L => [L, false]));
   function pickOpenLines() {
+    if (opts.lines) {   // the operation says which (server/campaign.js)
+      for (const L of LINES) lineClosed[L] = !opts.lines.includes(L);
+      dealLineGroups(opts.lines.slice().sort(() => Math.random() - 0.5));
+      return;
+    }
     const [lo, hi] = OPEN_LINES, n = clamp(lo + Math.floor(Math.random() * (hi - lo + 1)), 1, LINES.length);
     const order = LINES.slice();
     for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
@@ -884,7 +889,7 @@ function createGame(opts = {}) {
         st: { score: t.score, kills: t.kills, deaths: t.deaths, rank: t.rank, streak: st.streak || 0, heavy: st.heavy || 0, parts: st.parts || 0, multi: st.multi || 0 } });
     }
     phase = 'end'; phaseEnd = time + ROUND_END;
-    nextMap = opts.pickNext ? opts.pickNext() : null;
+    nextMap = opts.pickNext ? opts.pickNext(w) : null;
     ev({ e: 're', w: winner, why, nx: nextMap ? nextMap.name : '', ts: teamSummary() });
   }
 
