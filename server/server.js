@@ -59,6 +59,7 @@ const FILES = {
   '/mapcheck.js': ['shared/mapcheck.js', 'application/javascript; charset=utf-8'],
   '/forest.js':  ['shared/forest.js', 'application/javascript; charset=utf-8'],
   '/countryside.js': ['shared/countryside.js', 'application/javascript; charset=utf-8'],
+  '/operations.js': ['shared/operations.js', 'application/javascript; charset=utf-8'],
   '/fronts.js':  ['shared/fronts.js', 'application/javascript; charset=utf-8'],
 };
 
@@ -77,7 +78,7 @@ function pickSeasonFor(MAP) {
   const front = (require('../shared/fronts.js').FRONTS.find(f => f.id === MAP.front) || {}).conditions || {};
   return COND.pickSeason(Object.assign({}, front.season, (MAP.conditions || {}).season));
 }
-function mapScript(MAPS, MAP, MAP_ID, MAP_SIG, MAP_BUILT, rot) {
+function mapScript(MAPS, MAP, MAP_ID, MAP_SIG, MAP_BUILT, rot, op) {
   // /map.js: the map definition file as written, plus the finished layout. Coordinates are rounded to a
   // hundredth for size; the page only draws them, the server keeps full precision for collisions.
   const src = fs.readFileSync(path.join(ROOT, 'shared/maps', MAPS[MAP_ID].file), 'utf8');
@@ -88,6 +89,7 @@ self.ZSIDES = ${JSON.stringify(MAP.swapped ? 'swap' : null)};
 self.ZMAP_SIG = ${JSON.stringify(MAP_SIG)};
 self.ZMAP_BUILT = ${built};
 self.ZFRONT = ${JSON.stringify(MAP.front || null)};
+self.ZOP = ${JSON.stringify(op || null)};
 self.ZSEASON = ${JSON.stringify(pickSeasonFor(MAP))};
 self.ZROTATION = ${JSON.stringify(rot.map(id => ({ id, name: MAPS[id].name || id })))};
 self.ZFRONT_MAPS = ${JSON.stringify(Object.values(MAPS).reduce((o, m) => { if (m.front && m.enabled !== false) (o[m.front] = o[m.front] || []).push(m.name || m.id); return o; }, {}))};
@@ -117,33 +119,50 @@ function loadRange() {
 let MAPS, MAP, MAP_ID, MAP_SIG, MAP_BUILT, MAP_SCRIPT, game;
 const SHARED_DIR = path.join(ROOT, 'shared') + path.sep, GAME_FILE = path.join(__dirname, 'game.js');
 // swap: fight it the other way round (a map with swapSides: shared.js); left out, as ZITADELLE_SIDES says
-function loadMap(id, swap, cond) {
+// lines: the attack lines open in it (left out: the map's own choice)
+function loadMap(id, swap, cond, lines) {
   for (const k of Object.keys(require.cache)) if (k.startsWith(SHARED_DIR) || k === GAME_FILE) delete require.cache[k];
   if (id) process.env.ZITADELLE_MAP = id;
   if (swap != null) process.env.ZITADELLE_SIDES = swap ? 'swap' : '';
   MAPS = require('../shared/maps');                       // re-read too, so a map added since startup joins the rotation
   ({ MAP, MAP_ID, MAP_SIG, MAP_BUILT } = require('../shared/shared.js'));
-  MAP_SCRIPT = mapScript(MAPS, MAP, MAP_ID, MAP_SIG, MAP_BUILT, rotation());
-  game = require('./game.js').createGame({ dev: DEV, cond, onAward, pickNext: pickNextMap, chooseNext, onSwitch: id => { pendingMap = id; } });
+  // the operation's battle is part of the fingerprint: the next town may be on the same map, and pages have to reload then too
+  if (campaign) MAP_SIG += ':' + (++battleNo);
+  MAP_SCRIPT = mapScript(MAPS, MAP, MAP_ID, MAP_SIG, MAP_BUILT, rotation(), campaign && Object.assign(campaign.state(), onOp ? {} : { battle: null }));
+  game = require('./game.js').createGame({ dev: DEV, cond, lines, onAward, pickNext: pickNextMap, chooseNext, onSwitch: id => { pendingMap = id; } });
   // anything wrong with the map's layout (the editor at /editor shows the same checks while you design)
   for (const it of checkMap(MAP, MAP_BUILT)) console.log(`  map ${it.level}: ${it.msg}`);
 }
+// the operations' webs of towns have to fit the maps' attack lines
+for (const e of require('../shared/operations.js').checkOperations(require('../shared/maps'))) console.warn('operations.js: ' + e);
+// The front's operation, if it has one the server can run (server/campaign.js): it decides every battle's town, and so
+// its map, which side attacks and the lines open. onOp: is this battle part of it? (Not one /next or /map asked for,
+// nor a start on a map no town of the front line uses: those change nothing, and the operation goes on after them.)
+let campaign = null, onOp = false, nextOnOp = false, battleNo = Date.now() % 1e6;
 // The server runs one front (shared/fronts.js): the one the map it started on belongs to. Its rotation is every
 // map in shared/maps/ with that front. A map with no front (one still being made in the editor, say) can be
 // started with ZITADELLE_MAP and just plays again and again.
 // (a map with enabled: false is left out of every rotation; it can still be started with ZITADELLE_MAP)
 const rotation = () => (MAP.front ? Object.keys(MAPS).filter(id => MAPS[id].front === MAP.front && (MAPS[id].enabled !== false || id === MAP_ID)) : [MAP_ID]);
-// the next battle's map: another map of the front at random; with nothing else to pick, the same map again. Battle
+// the next battle's map, given who won this one (left out: /next or /map changing their mind in the break). Without an
+// operation: another map of the front at random; with nothing else to pick, the same map again. Battle
 // by battle the sides take turns attacking (on maps that can be fought either way round: swapSides): whichever way
 // round this one is, the next is the other.
 let nextSwap = false, forcedNext = null, nextCond = null;   // nextCond: the next battle's time and weather, if /map or /next set them
-function pickNextMap() {
+function pickNextMap(winner) {
+  if (campaign && winner && onOp && campaign.advance(winner)) console.log(`Operation won by ${winner}`);
+  nextOnOp = !!campaign && !forcedNext;
+  if (nextOnOp) {
+    const b = campaign.battle;
+    nextSwap = b.swap; nextCond = null;
+    return { id: b.map, name: `${b.name} (${MAPS[b.map].name})`, reload: true };
+  }
   const ids = rotation().filter(id => id !== MAP_ID);
   const id = forcedNext ? forcedNext.id : ids.length ? ids[Math.floor(Math.random() * ids.length)] : MAP_ID;
   nextSwap = !!MAPS[id].swapSides && (forcedNext && forcedNext.swap != null ? forcedNext.swap : !MAP.swapped);
   nextCond = (forcedNext && forcedNext.cond) || null;
   forcedNext = null;
-  return { id, name: MAPS[id].name || id, reload: nextSwap !== !!MAP.swapped, cond: nextCond };
+  return { id, name: MAPS[id].name || id, reload: !!campaign || nextSwap !== !!MAP.swapped, cond: nextCond };
 }
 // the test command /next (or /map): the next battle on this map (an id or a name), and which way round (swap: true /
 // false; null: as the rotation would have it), and its conditions (cond: { t: time, w: weather }, either optional;
@@ -168,12 +187,22 @@ function switchMap(id) {
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: 'map', id, name: next }));
     ws.close(4000, 'map change');
   }
-  loadMap(id, nextSwap, nextCond);
+  onOp = nextOnOp;
+  loadMap(id, nextSwap, nextCond, onOp ? Object.keys(campaign.battle.lines) : null);
 }
 loadRange();
-// a plain start (no ZITADELLE_MAP, or one that doesn't exist) opens the default map's front on one of its maps at random
+// a plain start (no ZITADELLE_MAP, or one that doesn't exist) opens the default map's front: its operation, or without
+// one, one of its maps at random. Started on a map, the operation opens at a town fought over on it, if there is one
 (() => {
-  const maps = require('../shared/maps'), { DEFAULT_MAP } = require('../shared/shared.js');
+  const maps = require('../shared/maps'), { DEFAULT_MAP, sideOf } = require('../shared/shared.js'), { OPERATIONS, playable } = require('../shared/operations.js');
+  const asked = maps[process.env.ZITADELLE_MAP] ? process.env.ZITADELLE_MAP : null, home = maps[asked || DEFAULT_MAP];
+  const ops = home && home.front ? OPERATIONS.filter(o => o.front === home.front && playable(o)) : [];
+  if (ops.length) {
+    campaign = require('./campaign.js').createCampaign(ops, maps, sideOf);
+    onOp = !asked || (!process.env.ZITADELLE_SIDES && campaign.startOn(asked));
+    const b = campaign.battle;
+    return onOp ? loadMap(b.map, b.swap, null, Object.keys(b.lines)) : loadMap();
+  }
   if (maps[process.env.ZITADELLE_MAP] || !maps[DEFAULT_MAP]) return loadMap();
   const front = maps[DEFAULT_MAP].front, ids = Object.keys(maps).filter(id => front && maps[id].front === front && maps[id].enabled !== false);
   loadMap(ids.length ? ids[Math.floor(Math.random() * ids.length)] : DEFAULT_MAP);

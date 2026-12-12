@@ -626,10 +626,57 @@ body.board-open .ammobar, body.end-open .ammobar { visibility: hidden; }
 .eumap .bt .ring { fill: none; stroke: #f0dc74; stroke-width: 2.5; opacity: 0; transition: opacity .15s; }
 .eumap .bt:hover .ring { opacity: .5; }
 .eumap .bt.sel .ring { opacity: 1; }
-.eumap .bt .info { font: 400 13px 'Oswald', sans-serif; letter-spacing: .4px; fill: #a99f78; white-space: pre;
+.eumap .bt .info, .eumap .bn .info { font: 400 13px 'Oswald', sans-serif; letter-spacing: .4px; fill: #a99f78; white-space: pre;
   paint-order: stroke; stroke: #1d1e16; stroke-width: 3px; stroke-linejoin: round; }
 .eumap .info .now { fill: #f0dc74; }
-.eumap .bt .name { font: 600 17px 'Oswald', sans-serif; letter-spacing: .5px; fill: #f4eed6;
+/* an operation's battles: shown in place of the fronts once zoomed in on one */
+.eumap .op { display: none; }
+.eumap .op.on { display: inline; animation: opIn .5s ease-out .35s backwards; }
+@keyframes opIn { from { opacity: 0; } }
+.eumap.inop .bt { display: none; }
+.eumap .road { stroke-width: 2; stroke-linecap: round; stroke: #6f6950; }
+.eumap .road.axis { stroke: #5f6d78; }
+.eumap .road.allies { stroke: #66783f; }
+.eumap .road.front { stroke: #a08a55; stroke-dasharray: 2 7; }
+.eumap .road.now { stroke: #d9573f; stroke-width: 3.5; stroke-dasharray: none; }
+.eumap .road.sel { stroke: #f0dc74; stroke-width: 3; stroke-dasharray: none; }
+.eumap .atk { display: none; pointer-events: none; stroke: #1d1e16; stroke-width: 2; }
+.eumap .atk.now { display: inline; fill: #e0654c; }
+.eumap .atk.sel { display: inline; fill: #f0dc74; }
+.eumap .bn { cursor: pointer; }
+.eumap .bn .dot { fill: #1f201c; stroke-width: 2; }
+.eumap .bn.axis .dot { stroke: #8796a2; }
+.eumap .bn.allies .dot { stroke: #8ba351; }
+.eumap .bn.key .dot { stroke: #e7c65a; stroke-width: 3; }
+.eumap .bn.now .dot { fill: #8f3325; stroke: #e0654c; }
+.eumap .bn image { pointer-events: none; }
+.eumap .bn .pulse { fill: none; stroke: #d9573f; stroke-width: 2.5; pointer-events: none; }
+.eumap .bn .ring { fill: none; stroke: #f0dc74; stroke-width: 2.5; opacity: 0; pointer-events: none; }
+.eumap .bn:hover .ring { opacity: .5; }
+.eumap .bn.sel .ring { opacity: 1; }
+/* the operation in the column */
+#home .tohome { align-self: flex-start; margin: 0 0 12px -8px; font-size: 12px; }
+.opname { font-family: 'Black Ops One', Impact, sans-serif; font-weight: normal; font-size: 30px; line-height: 1.05; letter-spacing: 1px; color: #efe5bf; }
+.opsub { font-size: 13px; color: #d9b46b; margin-bottom: 8px; }
+.opscore { display: grid; grid-template-columns: 1fr 1fr; margin-bottom: 8px; }
+.opscore div { display: flex; align-items: center; gap: 8px; padding-right: 12px; }
+.opscore div + div { padding: 0 0 0 12px; border-left: 1px solid rgba(240,232,200,.1); }
+.opscore canvas, #home .front canvas { width: 24px; height: 24px; flex: none; }
+.opscore span { flex: 1; font-size: 15px; line-height: 1.2; color: #e7dcb1; }
+.opscore small { display: block; font-size: 11px; color: #8d8668; }
+.opscore b { font-size: 24px; font-weight: 600; color: #f0e8c8; }
+/* the town picked: who defends it, who attacks, and from where */
+.town { padding: 12px 14px; border: 1px solid rgba(240,232,200,.12); background: rgba(20,21,16,.6); }
+.tname { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 20px; letter-spacing: 1.5px; text-transform: uppercase; color: #fff6d8; }
+.tname .flive { font-size: 11px; letter-spacing: 1.5px; color: #e8775f; white-space: nowrap; }
+.tmap { font-size: 13px; color: #a99f78; }
+.tside { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 15px; color: #e7dcb1; }
+.tside canvas { width: 20px; height: 20px; flex: none; }
+.tline { display: block; margin-left: 28px; padding: 3px 0; border: 0; background: none; font: inherit; font-size: 14px; color: #d9b46b; text-align: left; cursor: pointer; }
+.tline:hover { color: #fff6d8; text-decoration: underline; }
+.tgo { margin: 8px 0 0; }
+.tnone { margin-top: 8px; font-size: 13px; line-height: 1.4; color: #a99f78; }
+.eumap .bt .name, .eumap .bn .name { font: 600 17px 'Oswald', sans-serif; letter-spacing: .5px; fill: #f4eed6;
   paint-order: stroke; stroke: #1d1e16; stroke-width: 4px; stroke-linejoin: round; }
 
 /* ---- top bar: the column's flat gray ---- */

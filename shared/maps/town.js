@@ -29,7 +29,7 @@ const lines = [
 
 const MAP = {
   id: 'town', name: 'Town', front: 'east', terrain: 'town', seed: 1942, world: WORLD,
-  attacker: 'de', defender: 'su',
+  attacker: 'de', defender: 'su', swapSides: true,
   lineT: [0, 0.34, 0.63], bow: 380, goals, lines,
   openLines: [2, 4],
   defRears: [{ x: C, y: C }],
