@@ -13,12 +13,13 @@
     "loweraustria": "node -e \"process.env.ZITADELLE_MAP='loweraustria';require('./server/server.js')\"",
     "storm": "node -e \"process.env.ZITADELLE_TIME='day';process.env.ZITADELLE_WEATHER='storm';require('./server/server.js')\"",
     "bocage": "node -e \"process.env.ZITADELLE_MAP='bocage';require('./server/server.js')\"",
-    "range":"node -e \"process.env.ZITADELLE_MAP='range';require('./server/server.js')\""
+    "range": "node -e \"process.env.ZITADELLE_MAP='range';require('./server/server.js')\""
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22.13"
   },
   "dependencies": {
+    "jose": "^5.10.0",
     "ws": "^8.18.0"
   }
 }

@@ -1,4 +1,7 @@
 node_modules/
+# secrets, and the accounts database
+.env
+data/
 # songs are not redistributed; add your own files to public/music/ (see README)
 public/music/*
 !public/music/.gitkeep

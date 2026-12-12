@@ -30,7 +30,7 @@ const TREES = {
     { id: 'hetzer', rank: 2, cost: 0 },
     { id: 'stug', rank: 3, cost: 1500, from: 'hetzer' },
     { id: 'jgpz4', rank: 4, cost: 3000, from: 'stug' },
-    { id: 'nashorn', rank: 5, cost: 4500, from: 'stug' },
+    { id: 'nashorn', rank: 5, cost: 4500, from: 'jgpz4' },
     { id: 'jagdpanther', rank: 5, cost: 5000, from: 'jgpz4' },
     { id: 'brummbaer', rank: 4, cost: 3000, from: 'stug' },
     { id: 'jagdtiger', rank: 5, cost: 10000, from: 'brummbaer' },
@@ -93,5 +93,6 @@ const TREES = {
   ],
 };
 
-root.ZTECH = { RANKS, NATIONS, TREES };
+if (typeof module !== 'undefined' && module.exports) module.exports = { RANKS, NATIONS, TREES };   // server/accounts.js checks research against it
+else root.ZTECH = { RANKS, NATIONS, TREES };
 })(typeof self !== 'undefined' ? self : this);

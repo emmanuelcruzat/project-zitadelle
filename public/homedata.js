@@ -2,7 +2,7 @@
    COMMUNITY: links shown in the top bar and on the home cards. Leave a link empty ('') and its button says
               it's coming soon instead of opening anything.
    DEVLOG:    the dev log, newest first. Each post: { date: 'YYYY-MM-DD', tag, title, summary, points: [...] }.
-              tag is one of the keys of DEVLOG_TAGS (its colour on the card).
+              tag is one of the keys of DEVLOG_TAGS (its name and colour).
    SAMPLE_SOCIAL: placeholder people for the friends list until accounts and friends exist on the server.
               status: 'battle' (with where), 'range', 'menu' or 'offline' (with seen: how long ago). */
 (function (root) {

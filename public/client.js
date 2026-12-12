@@ -1475,6 +1475,7 @@ function connect() {
 function onMessage(m) {
   if (m.t === 'welcome') {
     devMode = !!m.dev;
+    showProgTools();
     if (Z.setDevTanks) Z.setDevTanks(devMode);   // developer vehicles (the T-80BVM) only on a dev server
     // vehicles are sent by index: if the server is running an older vehicle list than this page,
     // every tank would be drawn as the wrong model. Refuse to play until they match.
@@ -1496,6 +1497,7 @@ function onMessage(m) {
     return;
   }
   if (m.t === 'map') { reloadForMap(); return; }
+  if (m.t === 'xp') { prog.xp = m.xp; if (progOpen()) renderProgress(); return; }
   if (m.t === 'pong') { ping = performance.now() - m.c; return; }
   if (m.t !== 's') return;
   const s = { tm: m.tm, T: new Map(), B: new Map(), O: new Map() };
@@ -7748,14 +7750,14 @@ function placeInfoTip(x, y) {
   t.style.left = Math.max(8, Math.min(innerWidth - w - 8, x + 16)) + 'px';
   t.style.top = (y + 18 + h > innerHeight - 8 ? y - h - 12 : y + 18) + 'px';
 }
-const infoOpen = () => !ui.info.classList.contains('hidden');
 // opens on the two coalitions; clicking one shows its nations (your own side's coalition opens on your nation)
 const COALITION_ORDER = { Axis: ['de', 'it'], Allies: ['su', 'us', 'gb'] };
 const heroOpen = () => !document.getElementById('infohero').classList.contains('hidden');
 // (opened by a click, so audio can start here: browsers only allow it after a user gesture, and the coalition
 // hums play on hover)
-function openInfo() { Sound.init(); ui.info.classList.remove('hidden'); showHero(); }
-function closeInfo() { Sound.humStop(); ui.info.classList.add('hidden'); ui.infotip.classList.add('hidden'); }
+// (public/pages.js shows and hides the page itself)
+function openInfo() { showHero(); }
+function closeInfo() { Sound.humStop(); ui.infotip.classList.add('hidden'); }
 // ---- the Axis vs Allies page: slow battlefield smoke drifting across behind the two coalitions, low and heavy,
 // with a few embers rising through it. Soft puffs, each drawn once and then scaled, turned and faded; it only runs
 // while the page is open. ----
@@ -8098,15 +8100,13 @@ function fillPicker(el, team, sp, nat) {
       sec.className = 'vgroup';
       sec.innerHTML = `<div class="vgrouphead" data-cat="${cat}"><canvas class="vsym" width="36" height="36"></canvas>`
         + `<span class="vgname">${escapeHtml(CATS[cat].name)}</span>`
-        + (CATS[cat].about ? '<button class="vhelp" type="button" aria-label="About this class">?</button>' : '')
+        + classHelp(cat)
         + `<span class="vcount"></span></div><div class="vgrid"></div>`;
       groups.appendChild(sec);
       catSymbol(sec.querySelector('canvas'), cat);
       const help = sec.querySelector('.vhelp');
       if (help) {
-        help.addEventListener('mouseenter', () => showClassTip(help, cat));
-        help.addEventListener('mouseleave', hideClassTip);
-        help.addEventListener('click', e => { e.stopPropagation(); classTip.classList.contains('hidden') ? showClassTip(help, cat) : hideClassTip(); });
+        wireClassHelp(help, cat);
       }
       grids[cat] = sec.querySelector('.vgrid');
     }
@@ -8152,6 +8152,13 @@ function pickerMarks(el) {
 const classTip = document.createElement('div');
 classTip.className = 'classtip hidden';
 document.body.appendChild(classTip);
+// a class's (?) (the vehicle picker and the research tree): its card on hover, or on a click
+const classHelp = cat => (CATS[cat].about ? '<button class="vhelp" type="button" aria-label="About this class">?</button>' : '');
+function wireClassHelp(help, cat) {
+  help.addEventListener('mouseenter', () => showClassTip(help, cat));
+  help.addEventListener('mouseleave', hideClassTip);
+  help.addEventListener('click', e => { e.stopPropagation(); classTip.classList.contains('hidden') ? showClassTip(help, cat) : hideClassTip(); });
+}
 function showClassTip(btn, cat) {
   const C = CATS[cat], TR = window.ZTRAITS;
   const tags = TR && C.tags ? C.tags.map(TR.traitTag).filter(Boolean) : [];
@@ -8449,7 +8456,8 @@ function levelOf(xp) {
 }
 let prog = { xp: 0, spent: 0, owned: [] };
 try { Object.assign(prog, JSON.parse(localStorage.getItem(PROG_KEY) || '{}')); } catch (e) { /* storage unavailable */ }
-const saveProg = () => { try { localStorage.setItem(PROG_KEY, JSON.stringify({ xp: prog.xp, spent: prog.spent, owned: prog.owned })); } catch (e) { /* ignore */ } };
+let account = null;   // signed in: { research(id) -> the account after it }. The server then keeps the progress, not this browser
+const saveProg = () => { if (account) return; try { localStorage.setItem(PROG_KEY, JSON.stringify({ xp: prog.xp, spent: prog.spent, owned: prog.owned })); } catch (e) { /* ignore */ } };
 const progFree = () => prog.xp - prog.spent;
 const techOwns = n => !!n && (n.cost === 0 || prog.owned.includes(n.id));
 // 'owned' | 'next' (its parent is owned) | 'locked'; short: researchable but not enough XP
@@ -8457,7 +8465,7 @@ const techState = (L, n) => (techOwns(n) ? 'owned' : !n.from || techOwns(L.byId[
 let progNation = 'de', progSel = null, progLastScore = null, progLastTeam = null;
 // battle score -> account XP (called with each snapshot's "you"; score drops back to 0 each battle)
 function progTrackScore(y) {
-  if (!y || typeof y.score !== 'number') return;
+  if (account || !y || typeof y.score !== 'number') return;   // signed in: the server counts it ('xp' messages)
   if (progLastScore != null && y.team === progLastTeam && y.score > progLastScore) {
     prog.xp += y.score - progLastScore; saveProg();
     if (progOpen()) renderProgress();
@@ -8467,13 +8475,13 @@ function progTrackScore(y) {
 const progEl = document.getElementById('progress');
 const progOpen = () => !progEl.classList.contains('hidden');
 // the grid: card size, column and row pitch, the type labels on the left and the rank headers on top
-const RT = { cw: 164, ch: 96, col: 204, row: 120, lbl: 124, head: 44 };
+const RT = { cw: 154, ch: 84, col: 186, row: 100, lbl: 176, head: 40 };
 const ROMAN = r => TECH.RANKS[r - 1] || String(r);
 function renderProgress() {
   const L = levelOf(prog.xp);
   document.getElementById('plevel').textContent = L.level;
   document.getElementById('pbar').style.width = `${(L.into / L.need) * 100}%`;
-  document.getElementById('pxptext').textContent = `${fmt(L.into)} / ${fmt(L.need)} XP to level ${L.level + 1}`;
+  document.getElementById('pxptext').textContent = `${fmt(L.into)} / ${fmt(L.need)} XP`;
   document.getElementById('pfree').textContent = fmt(progFree());
   // nation tabs: emblem, name, vehicles owned of the tree
   const tabs = document.getElementById('rnations');
@@ -8503,31 +8511,33 @@ function renderTree() {
     if (!p) continue;
     const x1 = X(p) + RT.cw, y1 = Y(p) + RT.ch / 2, x2 = X(n), y2 = Y(n) + RT.ch / 2, xm = x2 - (RT.col - RT.cw) / 2;
     const st = techState(T, n);
-    lines += `<path class="rl ${st}" d="${y1 === y2 ? `M${x1} ${y1}H${x2 - 6}` : `M${x1} ${y1}H${xm}V${y2}H${x2 - 6}`}" marker-end="url(#rarrow-${st})"/>`;
+    lines += `<path class="rl ${st}" d="${y1 === y2 ? `M${x1} ${y1}H${x2}` : `M${x1} ${y1}H${xm}V${y2}H${x2}`}"/>`;
   }
-  const arrow = st => `<marker id="rarrow-${st}" viewBox="0 0 8 8" refX="2" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" class="ra ${st}"/></marker>`;
   box.innerHTML = `
     <div class="rcols">${Array.from({ length: ranks }, (_, i) => `<span style="left:${RT.lbl + i * RT.col}px;width:${RT.col}px">Rank ${ROMAN(i + 1)}</span>`).join('')}</div>
-    ${T.bands.map((b, i) => `<div class="rband${i % 2 ? ' alt' : ''}" style="top:${RT.head + b.r0 * RT.row}px;height:${(b.r1 - b.r0) * RT.row}px"><span class="rbandlbl"><canvas width="40" height="40" data-cat="${b.cat}"></canvas>${escapeHtml(CATS[b.cat].name)}</span></div>`).join('')}
-    <svg class="rlines" width="${W}" height="${Hh}"><defs>${['owned', 'next', 'locked'].map(arrow).join('')}</defs>${lines}</svg>
+    ${T.bands.map(b => `<div class="rband" style="top:${RT.head + b.r0 * RT.row}px;height:${(b.r1 - b.r0) * RT.row}px"><span class="rbandlbl"><canvas width="40" height="40" data-cat="${b.cat}"></canvas><span>${escapeHtml(CATS[b.cat].name)}</span>${classHelp(b.cat)}</span></div>`).join('')}
+    <svg class="rlines" width="${W}" height="${Hh}">${lines}</svg>
     ${T.nodes.map(n => {
       const st = techState(T, n), short = st === 'next' && free < n.cost;
-      const foot = st === 'owned' ? `<span class="rnok">${n.cost === 0 ? 'Starter' : 'Owned'}</span>`
-        : st === 'next' ? `<span class="rncost${short ? ' short' : ''}">${fmt(n.cost)} XP</span>`
-        : `<span class="rnlock"><svg viewBox="0 0 16 16"><path d="M4 7V5a4 4 0 0 1 8 0v2h1v8H3V7Zm2 0h4V5a2 2 0 0 0-4 0Z"/></svg>${fmt(n.cost)} XP</span>`;
+      const foot = st === 'owned' ? (n.cost === 0 ? 'Starter' : 'Owned') : `${fmt(n.cost)} XP`;
       return `<button class="rnode ${st}${short ? ' short' : ''}${n.id === progSel ? ' sel' : ''}" data-id="${n.id}" style="left:${X(n)}px;top:${Y(n)}px;width:${RT.cw}px;height:${RT.ch}px">
-        <span class="rnrank">${ROMAN(n.rank)}</span><span class="rnname">${escapeHtml(CLASSES[n.id].name)}</span>
+        <span class="rnhead"><small>${ROMAN(n.rank)}</small><canvas class="rnsym" width="36" height="36" title="${escapeHtml(CATS[n.cat].name)}"></canvas><span class="rnname">${escapeHtml(CLASSES[n.id].name)}</span></span>
         <canvas class="rnimg" width="304" height="100"></canvas>
         <span class="rnfoot">${foot}</span></button>`;
     }).join('')}`;
-  box.querySelectorAll('canvas[data-cat]').forEach(cv => drawCatIcon(cv.getContext('2d'), +cv.dataset.cat, 20, 20, 9, '#d9cf9f'));
+  box.querySelectorAll('canvas[data-cat]').forEach(cv => {
+    const cat = +cv.dataset.cat, help = cv.parentElement.querySelector('.vhelp');
+    drawCatIcon(cv.getContext('2d'), cat, 20, 20, 9, '#d9cf9f');
+    if (help) wireClassHelp(help, cat);
+  });
   box.querySelectorAll('.rnode').forEach(b => {
-    drawTechIcon(b.querySelector('canvas'), b.dataset.id, progNation);
+    drawTechIcon(b.querySelector('.rnimg'), b.dataset.id, progNation);
+    drawCatIcon(b.querySelector('.rnsym').getContext('2d'), CLASSES[b.dataset.id].cat, 18, 18, 12, '#d9cf9f');
     b.addEventListener('click', () => { progSel = b.dataset.id; Sound.click([0], 3600, 0.12); box.querySelectorAll('.rnode').forEach(x => x.classList.toggle('sel', x === b)); renderTechDetail(); });
     b.addEventListener('dblclick', () => researchTech(b.dataset.id));
   });
 }
-// the selected vehicle: picture, what it is, how it compares, and the research button
+// the selected vehicle: picture, what it is, the research button and its numbers
 function renderTechDetail() {
   const el = document.getElementById('rdetail'), T = techLayout(progNation), n = T.byId[progSel];
   if (!n) { el.innerHTML = ''; return; }
@@ -8535,11 +8545,8 @@ function renderTechDetail() {
   const arm = (A && A.armorOf(n.id)) || [0, 0, 0], pen = A ? A.penOf(n.id) : 0, apcr = A && A.apcrPenOf ? A.apcrPenOf(n.id) : 0;
   const g = c.guns[0] || { reload: 1, dmg: 0, kind: 'shell' };
   const reload = 0.5 * g.reload * Z.RELOAD_MULT[g.kind], dmg = Math.round(13 * g.dmg * Z.DMG_MULT[g.kind]);
-  // bars against the best in the whole tree, so they mean the same on every nation (armed vehicles only)
-  const all = Object.values(TECH.TREES).flat().map(q => q.id).filter(id => CLASSES[id] && CLASSES[id].guns.length);
   const SUP = window.ZSUPPORT, builds = c.support && SUP ? SUP.buildsOf(c.id) : [], built = builds.length ? builds : null;
-  const best = f => Math.max(...all.map(f));
-  const bar = (label, val, txt, max) => `<div class="rstat"><span>${label}</span><b>${txt}</b><i><u style="width:${Math.min(100, val / max * 100)}%"></u></i></div>`;
+  const row = (label, txt) => `<div class="rstat"><span>${label}</span><b>${txt}</b></div>`;
   const parent = T.byId[n.from];
   let action;
   if (st === 'owned') action = `<button class="btn rbtn owned" disabled>${n.cost === 0 ? 'Starter vehicle' : 'Researched'}</button>`;
@@ -8547,36 +8554,33 @@ function renderTechDetail() {
   else if (free < n.cost) action = `<button class="btn rbtn" disabled>Need ${fmt(n.cost - free)} more XP</button>`;
   else action = `<button class="btn rbtn go" id="rresearch">Research · ${fmt(n.cost)} XP</button>`;
   el.innerHTML = `
-    <div class="rdimg"><canvas width="560" height="300"></canvas><span class="rdrank">Rank ${ROMAN(n.rank)}</span></div>
-    <div class="rdkind"><canvas width="36" height="36" class="rdflag"></canvas>${escapeHtml(Z.FACTIONS[c.faction].name)} · ${escapeHtml(c.role || CATS[c.cat].name)}</div>
+    <div class="rdimg"><canvas width="560" height="300"></canvas></div>
     <h2>${escapeHtml(c.name)}</h2>
+    <div class="rdkind">${escapeHtml(c.role || CATS[c.cat].name)} · Rank ${ROMAN(n.rank)}</div>
+    ${action}
     ${c.desc ? `<p class="rddesc">${escapeHtml(c.desc)}</p>` : ''}
     <div class="vtraits rdtraits">${traitsHtml(n.id)}</div>
-    <div class="rdsec">Armour</div>
-    ${bar('Front', arm[0], `${arm[0]} mm`, best(id => (A ? A.armorOf(id) || [0] : [0])[0]))}
-    ${bar('Side', arm[1], `${arm[1]} mm`, best(id => (A ? A.armorOf(id) || [0, 0] : [0, 0])[1]))}
+    ${row('Front armour', `${arm[0]} mm`)}
+    ${row('Side armour', `${arm[1]} mm`)}
+    ${built ? '' : row('Penetration', `${pen} mm${apcr ? ` · ${apcr} APCR` : ''}`) + row('Gun', `${g.mm || '?'} mm`) + row('Damage', dmg) + row('Reload', `${reload.toFixed(1)} s`)}
+    ${row('Health', Math.round(c.hp * 100))}
+    ${row('Speed', `${c.kph} km/h`)}
     ${built ? `<div class="rdsec">Builds</div>
     ${built.filter(id => SUP.EMPLACEMENTS[id]).map(id => { const E = SUP.EMPLACEMENTS[id]; return `<div class="rdfrom"><b>${escapeHtml(E.name)}</b>: ${E.kind === 'mortar' ? `mortar, fires over buildings out to ${E.maxRange}` : `${E.penMm} mm penetration`}, ${E.reload} s reload${E.kind === 'mortar' ? '' : `, ${Math.round(E.arc * 360 / Math.PI)}° arc of fire`}. ${SUP.costOf(id)} supplies, ${SUP.timeOf(id)} s to emplace.</div>`; }).join('')}
-    <div class="rdfrom">${SUP.worksOn().length ? `Also ${SUP.worksOn().map(id => `<b>${escapeHtml(SUP.WORKS[id].name.toLowerCase())}</b> (${SUP.costOf(id)})`).join(', ')}. ` : ''}Carries ${SUP.carryOf(c.id)} supplies per trip.</div>` : `<div class="rdsec">Firepower</div>
-    ${bar('Penetration', pen, `${pen} mm${apcr ? ` · ${apcr} APCR` : ''}`, best(id => (A ? A.penOf(id) : 0)))}
-    ${bar('Damage', dmg, `${dmg} · ${g.mm || '?'} mm`, best(id => 13 * CLASSES[id].guns[0].dmg * Z.DMG_MULT[CLASSES[id].guns[0].kind]))}
-    ${bar('Reload', 1 / reload, `${reload.toFixed(1)} s`, best(id => 1 / (0.5 * CLASSES[id].guns[0].reload * Z.RELOAD_MULT[CLASSES[id].guns[0].kind])))}
-    ${c.grp2 >= 0 ? (g2 => `<div class="rdfrom">Second gun (fires with the main gun): <b>${g2.mm} mm</b> in the turret, ${g2.penMm} mm penetration, ${Math.round(13 * g2.dmg * Z.DMG_MULT[g2.kind])} damage, ${(0.5 * g2.reload * Z.RELOAD_MULT[g2.kind]).toFixed(1)} s reload.</div>`)(c.guns[c.grp2]) : ''}`}
-    <div class="rdsec">Mobility and survival</div>
-    ${bar('Health', c.hp, `${Math.round(c.hp * 100)}`, best(id => CLASSES[id].hp))}
-    ${bar('Speed', c.kph, `${c.kph} km/h`, best(id => CLASSES[id].kph))}
-    ${parent ? `<div class="rdfrom">Researched from <b>${escapeHtml(CLASSES[parent.id].name)}</b></div>` : ''}
-    ${action}`;
+    <div class="rdfrom">${SUP.worksOn().length ? `Also ${SUP.worksOn().map(id => `<b>${escapeHtml(SUP.WORKS[id].name.toLowerCase())}</b> (${SUP.costOf(id)})`).join(', ')}. ` : ''}Carries ${SUP.carryOf(c.id)} supplies per trip.</div>` : `
+    ${c.grp2 >= 0 ? (g2 => `<div class="rdfrom">Second gun (fires with the main gun): <b>${g2.mm} mm</b> in the turret, ${g2.penMm} mm penetration, ${Math.round(13 * g2.dmg * Z.DMG_MULT[g2.kind])} damage, ${(0.5 * g2.reload * Z.RELOAD_MULT[g2.kind]).toFixed(1)} s reload.</div>`)(c.guns[c.grp2]) : ''}`}`;
   drawPreview(el.querySelector('.rdimg canvas'), n.id, progNation, 0);
-  const f = el.querySelector('.rdflag').getContext('2d');
-  f.save(); f.translate(18, 18); drawFactionMark(f, c.faction, 11); f.restore();
   const go = document.getElementById('rresearch');
   if (go) go.addEventListener('click', () => researchTech(n.id));
 }
+const setProg = a => { prog = { xp: a.xp, spent: a.spent, owned: a.owned }; };
 function researchTech(id) {
   const T = techLayout(progNation), n = T.byId[id];
   if (!n || techState(T, n) !== 'next' || progFree() < n.cost) return;
-  prog.spent += n.cost; prog.owned.push(id); saveProg();
+  if (account) account.research(id).then(a => { setProg(a); researched(id); }, () => renderProgress());
+  else { prog.spent += n.cost; prog.owned.push(id); saveProg(); researched(id); }
+}
+function researched(id) {
   Sound.tone([523, 659, 784], 0.09, 0.06);
   const wrap = document.getElementById('rtreewrap'), sx = wrap.scrollLeft, sy = wrap.scrollTop;
   renderProgress();
@@ -8594,19 +8598,14 @@ function switchProgNation(to) {
   swapContent(wrap, dir, () => { renderProgress(); wrap.scrollLeft = 0; });
 }
 function openProgress() {
-  Sound.init();
   progNation = TECH.TREES[myNation(playerTeam)] ? myNation(playerTeam) : 'de';
   progSel = null;
-  progEl.classList.remove('hidden');
   renderProgress();
 }
-function closeProgress() { progEl.classList.add('hidden'); }
-document.getElementById('progbtn').addEventListener('click', openProgress);
-document.getElementById('pclose').addEventListener('click', closeProgress);
-// prototype tools
+// test tools: free XP and a reset, for guests on a dev server (npm run dev)
+function showProgTools() { document.getElementById('ptools').classList.toggle('hidden', !devMode || !!account); }
 document.getElementById('pgive').addEventListener('click', () => { prog.xp += 1000; saveProg(); renderProgress(); });
 document.getElementById('preset').addEventListener('click', () => { prog = { xp: 0, spent: 0, owned: [] }; saveProg(); renderProgress(); });
-addEventListener('keydown', e => { if (e.key === 'Escape' && progOpen()) { e.stopImmediatePropagation(); closeProgress(); } }, true);
 
 function selectFaction(team) {
   playerTeam = team;
@@ -8658,48 +8657,79 @@ function pin(lon, lat, parent) {
   pinned.push({ g, x, y });
   return g;
 }
+// a nation's emblem as a picture the map can hold
+function markImage(n) {
+  const cv = document.createElement('canvas'), c = cv.getContext('2d');
+  cv.width = cv.height = 80;
+  c.translate(40, 40); drawFactionMark(c, n, 30);
+  return cv.toDataURL();
+}
+// the names of countries and seas on the map (public/regions.js): switched off for now. Set true to bring them back.
+const MAP_NAMES = false;
 function buildHomeMap() {
   const ns = { 'vector-effect': 'non-scaling-stroke' };
-  svgEl('rect', { x: 0, y: 0, width: EU.w, height: EU.h, fill: '#11130d' }, euSvg);
+  svgEl('rect', { class: 'sea', x: 0, y: 0, width: EU.w, height: EU.h }, euSvg);
   svgEl('path', { class: 'land', d: EU.land, ...ns }, euSvg);
+  // countries, regions and seas: faint words, part of the map itself (they zoom with it)
+  for (const r of (MAP_NAMES && window.ZREGIONS) || []) {
+    const [x, y] = euProj(r.lon, r.lat);
+    svgEl('text', { class: 'region' + (r.sea ? ' sea' : ''), transform: `translate(${x} ${y}) rotate(${r.turn || 0})`,
+      'font-size': r.size, 'letter-spacing': r.gap, 'text-anchor': 'middle' }, euSvg).textContent = r.name;
+  }
   const over = svgEl('g', {}, euSvg);
   FRONTS.forEach(b => {
     const g = pin(b.lon, b.lat, over);
     g.setAttribute('class', 'bt ' + (b.live ? 'live' : 'planned'));
     g.dataset.id = b.id;
-    svgEl('rect', { class: 'hit', x: b.left ? -254 : -16, y: -18, width: 270, height: 40 }, g);
-    if (b.live) {
-      const p = svgEl('circle', { r: 10, fill: 'none', stroke: '#d9573f', 'stroke-width': 2 }, g);
-      svgEl('animate', { attributeName: 'r', values: '10;30', dur: '2.2s', repeatCount: 'indefinite' }, p);
-      svgEl('animate', { attributeName: 'opacity', values: '.8;0', dur: '2.2s', repeatCount: 'indefinite' }, p);
-      svgEl('circle', { r: 12, fill: 'rgba(217,87,63,.18)', stroke: '#d9573f', 'stroke-width': 1.5 }, g);
-      svgEl('circle', { r: 5, fill: '#d9573f' }, g);
-    } else {
-      svgEl('rect', { x: -5, y: -5, width: 10, height: 10, transform: 'rotate(45)', fill: '#1b1c14', stroke: '#8d8668', 'stroke-width': 1.5 }, g);
+    svgEl('rect', { class: 'hit', x: b.left ? -254 : -16, y: -18, width: 270, height: b.live ? 76 : 56 }, g);
+    // drawn like the battle map's objectives: a dot (red where the fighting is), a yellow ring on the one picked
+    const r = b.live ? 11 : 7;
+    if (b.live) {   // the fighting: rings spreading out from it
+      const p = svgEl('circle', { class: 'pulse', r }, g);
+      svgEl('animate', { attributeName: 'r', values: `${r};34`, dur: '2.2s', repeatCount: 'indefinite' }, p);
+      svgEl('animate', { attributeName: 'opacity', values: '.9;0', dur: '2.2s', repeatCount: 'indefinite' }, p);
     }
-    svgEl('circle', { class: 'ring', r: b.live ? 17 : 11 }, g);
-    const x = (b.live ? 22 : 15) * (b.left ? -1 : 1), anchor = b.left ? 'end' : 'start';   // left: label on the marker's west side
-    const nm = svgEl('text', { class: 'name', x, y: b.live ? 0 : 1, 'text-anchor': anchor }, g); nm.textContent = b.name;
-    const dt = svgEl('text', { class: 'date', x, y: 15, 'text-anchor': anchor }, g); dt.textContent = b.live ? b.date + ' · live' : b.ready ? b.date : 'Coming soon';
+    svgEl('circle', { class: 'dot', r }, g);
+    svgEl('circle', { class: 'ring', r: r + 5 }, g);
+    const nm = svgEl('text', { class: 'name', x: (r + 11) * (b.left ? -1 : 1), y: 6, 'text-anchor': b.left ? 'end' : 'start' }, g);   // left: label on the marker's west side
+    nm.textContent = b.name;
+    // under it: the emblems of who fights on which side, and on the live front the maps in its rotation (the one being
+    // fought now lit)
+    const x0 = +nm.getAttribute('x'), size = 20, step = size + 3, marks = svgEl('g', {}, g);
+    const row = [...b.sides[0], null, ...b.sides[1]];   // null: the "vs"
+    let x = b.left ? x0 - row.length * step : x0;
+    for (const n of row) {
+      if (n) svgEl('title', {}, svgEl('image', { href: markImage(n), x, y: 13, width: size, height: size }, marks)).textContent = Z.FACTIONS[n].name;
+      else svgEl('text', { class: 'info', x: x + size / 2, y: 27, 'text-anchor': 'middle' }, marks).textContent = 'vs';
+      x += step;
+    }
+    if (b.live) {
+      const t = svgEl('text', { class: 'info', x: x0, y: 49, 'text-anchor': b.left ? 'end' : 'start' }, g);
+      ROTATION.forEach((m, i) => { svgEl('tspan', { class: m.id === MAP_ID ? 'now' : '' }, t).textContent = (i ? ' \u00b7 ' : '') + m.name; });
+    }
     g.addEventListener('click', () => selectFront(b.id));
     g.addEventListener('mouseenter', () => Sound.click([0], 3600, 0.12));
   });
 }
 // The view: s = screen pixels per map unit, (vx, vy) = map point at the screen's top-left corner.
-// The overview frames the core of the theatre in the part of the screen the briefing panel doesn't cover;
+// The overview frames the core of the theatre in the part of the screen the column doesn't cover;
 // clicking a front flies in on it, and clicking the empty map (or Esc) flies back out.
 const hv = { s: 1, vx: 0, vy: 0, focus: null, anim: 0 };
 function homeFrame() {
-  const W = innerWidth, H = innerHeight, narrow = W <= 820, top = 64;
-  const left = narrow ? 0 : Math.min(620, W * 0.4), bottom = narrow ? Math.min(H * 0.52, briefEl.offsetHeight || H * 0.45) : 0;
-  const aw = W - left, ah = Math.max(160, H - top - bottom);
-  return { W, H, aw, ah, cx: left + aw / 2, cy: top + ah / 2 };
+  const W = innerWidth, H = innerHeight, dock = homeEl.querySelector('.panel').offsetWidth || 420;
+  const left = dock < W * 0.8 ? dock : 0, aw = W - left;   // on a phone the column covers the map
+  const top = document.querySelector('.topnav').offsetHeight || 56;
+  return { W, H, aw, ah: H - top, cx: left + aw / 2, cy: (H + top) / 2 };
 }
 // target view: { s, mx, my } = scale and the map point shown at the centre of the free area
 function homeTarget() {
   const f = homeFrame(), [x0, y0] = euProj(-10, 61.5), [x1, y1] = euProj(47, 36);
   const fitS = Math.min(f.aw / (x1 - x0), f.ah / (y1 - y0));
-  if (!hv.focus) return { s: fitS, mx: (x0 + x1) / 2, my: (y0 + y1) / 2 };
+  if (!hv.focus) {
+    // in a narrow window, slide over so the easternmost labels still fit
+    const mid = (x0 + x1) / 2, over = Math.max(0, ...FRONTS.filter(b => !b.left).map(b => (euProj(b.lon, b.lat)[0] - mid) * fitS + 130 - f.aw / 2));
+    return { s: fitS, mx: mid + over / fitS, my: (y0 + y1) / 2 };
+  }
   const [mx, my] = euProj(hv.focus.lon, hv.focus.lat);
   return { s: fitS * 3, mx, my };
 }
@@ -8727,39 +8757,17 @@ function focusBattle(b) { hv.focus = b; flyHome(); }
 function homeOverview() { if (hv.focus) { hv.focus = null; flyHome(); } }
 homeEl.addEventListener('pointerdown', () => Sound.init());   // audio can only start from a click
 euSvg.addEventListener('click', e => { if (!e.target.closest('.bt')) homeOverview(); });
-// a coalition's nations, short, for the matchup row
-const NATION_SHORT = { de: 'Germany', it: 'Italy', su: 'USSR', us: 'US', gb: 'UK' };
+// the fronts as rows, the picked one lit, and the same on the map
 function renderBrief() {
-  const b = FRONTS.find(q => q.id === homeSel);
-  euSvg.querySelectorAll('.bt').forEach(g => g.classList.toggle('sel', g.dataset.id === b.id));
-  const i = FRONTS.indexOf(b), pad = n => String(n).padStart(2, '0');
-  const side = (teams, label) => `<div class="bside">
-      <span class="bmarks">${teams.map(t => `<canvas width="64" height="64" data-t="${t}"></canvas>`).join('')}</span>
-      <span class="bsname">${teams.length > 1 ? label : escapeHtml(Z.FACTIONS[teams[0]].name)}<small>${teams.length > 1 ? teams.map(t => NATION_SHORT[t] || t).join(' · ') : label}</small></span></div>`;
-  // the live front lists its rotation, with the map being fought on now
-  const rot = b.live ? `<div class="brot"><div class="brothead">Battle rotation</div>${ROTATION.map(m =>
-    `<div class="${m.id === MAP_ID ? 'now' : ''}"><span>${escapeHtml(m.name)}</span>${m.id === MAP_ID ? '<small>Now</small>' : ''}</div>`).join('')}</div>` : '';
-  briefEl.innerHTML = `
-    <div class="btop">
-      <span class="bstat ${b.live ? 'live' : ''}">${b.live ? 'Live' : b.ready ? 'Not running' : 'Coming soon'}</span>
-      ${FRONTS.length > 1 ? `<span class="bnav"><button data-d="-1" aria-label="Previous front"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg></button><span>${pad(i + 1)} / ${pad(FRONTS.length)}</span><button data-d="1" aria-label="Next front"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></button></span>` : ''}
-    </div>
-    <h2>${escapeHtml(b.name)}</h2>
-    ${b.date ? `<div class="bkind">${escapeHtml(b.date)}</div>` : ''}
-    <div class="bvs">${side(b.sides[0], 'Axis')}<span class="bvsx">vs</span>${side(b.sides[1], 'Allies')}</div>
-    <p class="bdesc">${escapeHtml(b.desc)}</p>
-    ${rot}
-    <button class="btn enter" id="enterbtn">Play <span aria-hidden="true">&rsaquo;</span></button>
-    <div class="bnote" id="bnote"></div>`;
-  briefEl.querySelectorAll('canvas[data-t]').forEach(cv => {
-    const c = cv.getContext('2d');
-    c.save(); c.translate(cv.width / 2, cv.height / 2); drawFactionMark(c, cv.dataset.t, cv.width * 0.34); c.restore();
-  });
-  briefEl.querySelectorAll('.bnav button').forEach(el => el.addEventListener('click', () => stepFront(+el.dataset.d)));
-  document.getElementById('enterbtn').addEventListener('click', () => enterFront(b.id));
+  euSvg.querySelectorAll('.bt').forEach(g => g.classList.toggle('sel', g.dataset.id === homeSel));
+  briefEl.innerHTML = FRONTS.map(b => `<button class="front${b.live ? ' live' : ''}${b.id === homeSel ? ' sel' : ''}" data-id="${escapeHtml(b.id)}" aria-pressed="${b.id === homeSel}">
+      <span class="ftext"><span class="fname">${escapeHtml(b.name)}</span><small class="fnat">${escapeHtml([b.date, b.live ? MAP.name : b.ready ? 'Not running' : 'Coming soon'].filter(Boolean).join(' \u00b7 '))}</small></span>
+      ${b.live ? '<span class="flive">Live</span>' : ''}</button>`).join('');
+  briefEl.querySelectorAll('.front').forEach(el => el.addEventListener('click', () => { Sound.click([0], 3600, 0.12); selectFront(el.dataset.id); }));
   renderHomeEnter();
 }
-// cycle through the fronts (the arrows in the panel, or ← / → on the map)
+document.getElementById('enterbtn').addEventListener('click', () => enterFront(homeSel));
+// cycle through the fronts (← / →)
 function stepFront(d) {
   const i = FRONTS.findIndex(q => q.id === homeSel), n = FRONTS.length;
   Sound.click([0], 3600, 0.12);
@@ -8767,7 +8775,6 @@ function stepFront(d) {
 }
 function renderHomeEnter() {
   const btn = document.getElementById('enterbtn');
-  if (!btn) return;
   const b = FRONTS.find(q => q.id === homeSel);
   btn.disabled = !b.live || !!lastStatus;
   document.getElementById('bnote').textContent = b.live ? lastStatus : b.ready ? 'This server is running another front.' : 'This front is not yet available.';
@@ -8779,7 +8786,7 @@ function selectFront(id) {
 }
 // The theatre map of Europe (choosing a front) can be switched off: then the game opens straight on choosing a
 // side, and everything that would go back to the theatre map goes there instead. Set true to bring it back.
-const THEATRE_MAP = false;
+const THEATRE_MAP = true;
 function showHome() {
   if (ON_RANGE_PAGE) { location.href = '/'; return; }   // the range's way back is the battle's theatre map
   state = 'menu';
@@ -8822,24 +8829,28 @@ if (!THEATRE_MAP && !ON_RANGE_PAGE) {
 addEventListener('resize', () => { if (homeOpen()) fitHomeMap(); });
 document.getElementById('tohome').addEventListener('click', showHome);
 window.ZUI = {
-  Sound, escapeHtml, drawFactionMark, fmt, openProgress, openInfo, openSettings, homeOpen,
+  Sound, escapeHtml, drawFactionMark, fmt, openSettings, homeOpen, showHome, inBattle: () => state !== 'menu',
+  // the progression and nations pages, for pages.js (infoBack: from a coalition's nations back to the two coalitions)
+  openProgress, closeProgress: hideClassTip, openInfo, closeInfo, infoBack: () => !heroOpen() && (showHero(), true),
   level: () => levelOf(prog.xp), xp: () => prog.xp, owned: () => prog.owned.length,
   getName: () => nameInput.value.trim(),
   setName: n => { nameInput.value = n; try { localStorage.setItem('zitadelle.name', n); } catch (e) { /* ignore */ } },
+  // signed in (account.js): progress comes from the server, and the test tools go
+  setAccount: (a, research) => {
+    account = { research }; setProg(a);
+    showProgTools();
+    if (progOpen()) renderProgress();
+  },
   team: () => playerTeam, onRange: ON_RANGE_PAGE,
 };
-document.getElementById('homeinfo').addEventListener('click', openInfo);
-document.getElementById('homeprog').addEventListener('click', openProgress);
 addEventListener('keydown', e => {
-  if (infoOpen() || progOpen()) return;
+  if (document.body.classList.contains('onpage')) return;   // a page over the map (pages.js)
   if (homeOpen() && e.key === 'Enter') enterFront(homeSel);
   else if (homeOpen() && e.key === 'Escape') homeOverview();
   else if (homeOpen() && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) stepFront(e.key === 'ArrowLeft' ? -1 : 1);
   else if (e.key === 'Escape' && state === 'menu' && !ui.menu.classList.contains('hidden')) showHome();
 });
 document.getElementById('tohq').addEventListener('click', switchSides);
-document.getElementById('infobtn').addEventListener('click', openInfo);
-document.getElementById('mapinfo').addEventListener('click', openInfo);
 document.getElementById('infoback').addEventListener('click', showHero);
 ui.info.querySelectorAll('.herohalf').forEach(b => {
   b.addEventListener('click', () => openCoalition(b.dataset.coal));
@@ -8852,19 +8863,13 @@ ui.info.querySelectorAll('.heronations [data-n] canvas').forEach(cv => {
   const c = cv.getContext('2d'); c.save(); c.translate(cv.width / 2, cv.height / 2);
   drawFactionMark(c, cv.parentElement.dataset.n, cv.width * 0.36); c.restore();
 });
-document.getElementById('infoclose').addEventListener('click', closeInfo);
 ui.info.querySelectorAll('canvas[data-coalhead]').forEach(cv => drawCoalitionBadge(cv.getContext('2d'), cv.dataset.coalhead, cv.width, cv.height));
+// the battle menu: Esc opens and closes it
 addEventListener('keydown', e => {
-  if (e.key === 'Escape' && infoOpen()) { e.stopImmediatePropagation(); if (heroOpen()) closeInfo(); else showHero(); }
-}, true);
-// the battle menu: Esc opens and closes it (nation info and progression take Esc first while they're open)
-addEventListener('keydown', e => {
-  if (e.key !== 'Escape' || e.target.tagName === 'INPUT' || infoOpen() || progOpen()) return;
+  if (e.key !== 'Escape' || e.target.tagName === 'INPUT') return;
   if (escOpen()) closeEscMenu(); else if (state === 'play' && !showBoard) openEscMenu();
 });
 document.getElementById('escresume').addEventListener('click', closeEscMenu);
-document.getElementById('escinfo').addEventListener('click', openInfo);
-document.getElementById('escprog').addEventListener('click', openProgress);
 document.getElementById('escsettings').addEventListener('click', openSettings);
 document.getElementById('escswitch').addEventListener('click', () => { switchSides(); closeEscMenu(); });
 document.getElementById('escleave').addEventListener('click', () => {

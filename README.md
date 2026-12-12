@@ -13,6 +13,19 @@ Open http://localhost:3000. Other people on your network can join at `http://<yo
 
 - `PORT=4000 npm start` uses a different port.
 
+## Accounts
+
+Players can sign in with [Auth0](https://auth0.com) to keep their callsign, XP and researched vehicles. It's optional: without the settings below everyone plays as a guest and nothing is stored on the server.
+
+1. In the Auth0 dashboard, create an application of type **Regular Web Application**.
+2. In its settings add, for every address you use (here `http://localhost:3000`):
+   - Allowed Callback URLs: `http://localhost:3000/auth/callback`
+   - Allowed Logout URLs: `http://localhost:3000`
+3. Copy `.env.example` to `.env` and fill in the domain, client ID and client secret. `ZITADELLE_URL` is the address players open the game at (use `https://` in production).
+4. Restart the server; it says `accounts on`.
+
+Accounts live in `data/zitadelle.db` (SQLite; `ZITADELLE_DB` puts it elsewhere): back it up, and keep it on a disk that survives deploys. XP is counted by the server from battle score; the test range doesn't count.
+
 ## Gameplay
 
 Two attack lines. Germany attacks and the Soviet Union defends on an 8000×8000 map. Line **A** (A5 Bykovka → A4 → A3 → A2 → A1 Oktyabrsky) runs along the north-west, line **B** (B5 Belenikhino → … → B1 Storozhevoye) along the south-east, and both meet at **O1** (Prokhorovka). Each side has to split its forces between them.
@@ -59,6 +72,11 @@ Game-wide tuning constants (attacker/defender, objectives, reserves, capture tim
 | `shared/awards.js` | Ribbons and medals: their look, and the conditions medals are graded on. Pure data plus the grading rule. |
 | `shared/shared.js` | Constants, objectives, vehicle definitions (identity, roles, shapes; stats merged in from `armor.js`) and obstacles. Loaded by both server and browser. |
 | `server/game.js` | Authoritative simulation: movement, firing, collisions, armour, the attack chain, score, bots, per-client snapshots. |
+| `server/auth.js` | Signing in with Auth0, sessions, and the account API. |
+| `server/accounts.js` | The accounts database: profile, XP, research, sessions. |
+| `public/pages.js` | The pages under the top bar (home, `/progression`, `/nations`, `/devlog`). |
+| `public/regions.js` | The lettering on the theatre map. Pure data. |
+| `public/account.js` | The signed-in player in the page. |
 | `server/server.js` | HTTP static server and WebSocket server, 60 Hz tick loop, 30 Hz snapshots. |
 | `public/client.js` | Browser: input, snapshot interpolation, effects, rendering, HUD, menus. |
 

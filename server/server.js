@@ -8,10 +8,20 @@ const { WebSocketServer, WebSocket } = require('ws');
 const { TICK_RATE, SNAP_RATE, CLASS_IDS } = require('../shared/shared.js');
 const { checkMap } = require('../shared/mapcheck.js');
 const { COMPONENT_IDS } = require('../shared/armor.js');
+const { createAuth, authConfig } = require('./auth.js');
 
+const ROOT = path.join(__dirname, '..');
+if (fs.existsSync(path.join(ROOT, '.env'))) process.loadEnvFile(path.join(ROOT, '.env'));   // what's already set wins
 const PORT = Number(process.env.PORT) || 3000;
 const DEV = process.env.ZITADELLE_DEV === '1';
-const ROOT = path.join(__dirname, '..');
+
+// ---------- accounts ----------
+// Off (everyone's a guest, no database) unless Auth0 is set up: see server/auth.js
+const AUTH = authConfig(process.env, PORT);
+const accounts = AUTH && require('./accounts.js').openAccounts(process.env.ZITADELLE_DB || path.join(ROOT, 'data/zitadelle.db'));
+const auth = createAuth(AUTH, accounts);
+// battle score is account XP, counted here so the page can't make it up (the test range doesn't count)
+const onAward = (client, n) => { if (client.account) accounts.addXp(client.account, n); };
 
 // Only these files are served — no directory traversal possible.
 const FILES = {
@@ -19,13 +29,20 @@ const FILES = {
   '/':           ['public/index.html', 'text/html; charset=utf-8'],
   '/play':       ['public/index.html', 'text/html; charset=utf-8'],
   '/index.html': ['public/index.html', 'text/html; charset=utf-8'],
+  // the pages under the top bar (public/pages.js): the same page, opened on that one
+  '/progression': ['public/index.html', 'text/html; charset=utf-8'],
+  '/nations':    ['public/index.html', 'text/html; charset=utf-8'],
+  '/devlog':     ['public/index.html', 'text/html; charset=utf-8'],
   '/style.css':  ['public/style.css', 'text/css; charset=utf-8'],
   '/client.js':  ['public/client.js', 'application/javascript; charset=utf-8'],
   '/homedata.js': ['public/homedata.js', 'application/javascript; charset=utf-8'],
+  '/account.js': ['public/account.js', 'application/javascript; charset=utf-8'],
+  '/pages.js':  ['public/pages.js', 'application/javascript; charset=utf-8'],
   '/social.js':  ['public/social.js', 'application/javascript; charset=utf-8'],
   '/techtree.js': ['public/techtree.js', 'application/javascript; charset=utf-8'],
   '/vehicleart.js': ['public/vehicleart.js', 'application/javascript; charset=utf-8'],
   '/europe.js':  ['public/europe.js', 'application/javascript; charset=utf-8'],
+  '/regions.js': ['public/regions.js', 'application/javascript; charset=utf-8'],
   '/shared.js':  ['shared/shared.js', 'application/javascript; charset=utf-8'],
   '/armor.js':   ['shared/armor.js', 'application/javascript; charset=utf-8'],
   '/traits.js':  ['shared/traits.js', 'application/javascript; charset=utf-8'],
@@ -107,7 +124,7 @@ function loadMap(id, swap, cond) {
   MAPS = require('../shared/maps');                       // re-read too, so a map added since startup joins the rotation
   ({ MAP, MAP_ID, MAP_SIG, MAP_BUILT } = require('../shared/shared.js'));
   MAP_SCRIPT = mapScript(MAPS, MAP, MAP_ID, MAP_SIG, MAP_BUILT, rotation());
-  game = require('./game.js').createGame({ dev: DEV, cond, pickNext: pickNextMap, chooseNext, onSwitch: id => { pendingMap = id; } });
+  game = require('./game.js').createGame({ dev: DEV, cond, onAward, pickNext: pickNextMap, chooseNext, onSwitch: id => { pendingMap = id; } });
   // anything wrong with the map's layout (the editor at /editor shows the same checks while you design)
   for (const it of checkMap(MAP, MAP_BUILT)) console.log(`  map ${it.level}: ${it.msg}`);
 }
@@ -197,6 +214,7 @@ function musicList() {
 
 const server = http.createServer((req, res) => {
   let url = req.url.split('?')[0];
+  if (auth.handle(req, res, url)) return;
   // the test range: /range/... is the same site, with the range's map
   const onRange = !!RANGE && (url === RANGE_PREFIX || url.startsWith(RANGE_PREFIX + '/'));
   if (url === RANGE_PREFIX && RANGE) { res.writeHead(302, { Location: RANGE_PREFIX + '/' }); res.end(); return; }
@@ -248,7 +266,7 @@ const clientOf = new WeakMap(); // ws -> client record
 wss.on('connection', (ws, req) => {
   // the game it joined (the range, or the battle: after a map change that one is gone)
   const g = RANGE && (req.url || '').startsWith(RANGE_PREFIX) ? RANGE.game : game;
-  const client = { ws, msgs: 0, game: g };
+  const client = { ws, msgs: 0, game: g, account: auth.accountOf(req) };
   clientOf.set(ws, client);
   g.addClient(client);
   // roster: vehicles and components go over the wire by index, so the client checks it has the same lists in
@@ -301,6 +319,19 @@ function broadcast() {
 
 setInterval(() => { for (const ws of wss.clients) { const c = clientOf.get(ws); if (c) c.msgs = 0; } }, 1000);
 
+// write the XP earned this second, and tell those players their new total
+if (accounts) {
+  setInterval(() => {
+    const changed = new Set(accounts.flush());
+    if (!changed.size) return;
+    for (const ws of wss.clients) {
+      const c = clientOf.get(ws);
+      if (c && changed.has(c.account) && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: 'xp', xp: accounts.get(c.account).xp }));
+    }
+  }, 1000);
+  for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { accounts.close(); process.exit(0); });
+}
+
 server.listen(PORT, () => {
-  console.log(`Zitadelle server running — open http://localhost:${PORT}  (map: ${MAP.name}${DEV ? ', dev mode' : ''})`);
+  console.log(`Zitadelle server running — open http://localhost:${PORT}  (map: ${MAP.name}${DEV ? ', dev mode' : ''}, accounts ${AUTH ? 'on' : 'off'})`);
 });

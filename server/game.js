@@ -393,7 +393,9 @@ function createGame(opts = {}) {
     award(label, n) {
       if (n <= 0) return;
       this.score += n;
-      if (this.client) pev(this, { e: 'aw', l: label, n });
+      if (!this.client) return;
+      pev(this, { e: 'aw', l: label, n });
+      if (opts.onAward) opts.onAward(this.client, n);   // account XP
     }
     damage(amt, src, raw, quiet) {
       if (!this.alive || phase !== 'play' || (this.invuln > 0 && !raw)) return;

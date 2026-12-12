@@ -1,12 +1,11 @@
 /* ZITADELLE — the main menu's social and news screens: your profile in the top bar, the account page, the
    friends drawer, the dev log and the community link.
-   Front end only for now: there are no accounts or friends on the server yet, so the friends list shows sample
-   people (homedata.js) and anything that would need a server says it's coming soon. What you can already set
-   (callsign, avatar colour) is kept in this browser; level and XP come from the progression prototype.
+   Signing in goes through window.ZACCOUNT (account.js). There are no friends on the server yet, so the friends list
+   shows sample people (homedata.js) and anything that would need them says it's coming soon.
    Reads content from window.ZHOME (homedata.js) and talks to the game only through window.ZUI (client.js). */
 (() => {
 'use strict';
-const UI = window.ZUI, H = window.ZHOME;
+const UI = window.ZUI, H = window.ZHOME, ACC = window.ZACCOUNT;
 if (!UI || !H) return;
 const esc = UI.escapeHtml;
 const $ = id => document.getElementById(id);
@@ -53,11 +52,10 @@ function friendCode() {
 function refreshProfile() {
   const L = UI.level();
   $('navname').textContent = callsign();
-  $('navlevel').textContent = `Level ${L.level}`;
+  $('navlevel').textContent = `Level ${L.level}${ACC.signedIn ? '' : ACC.enabled ? ' \u00b7 Guest \u00b7 Sign in' : ' \u00b7 Guest'}`;
   const av = $('navavatar');
   av.textContent = initials(callsign());
   av.style.setProperty('--av', myColor());
-  av.style.setProperty('--lv', (L.into / L.need).toFixed(3));
 }
 
 // ---------- overlays: one open at a time over the home screen; Esc closes ----------
@@ -170,7 +168,7 @@ function renderAccount() {
         <div class="aswatches" role="radiogroup" aria-label="Avatar colour">${AVATAR_COLORS.map((c, i) => `<button class="sw${c === col ? ' sel' : ''}" style="--av:${c}" data-i="${i}" aria-label="Colour ${i + 1}"></button>`).join('')}</div>
         <div class="alevel"><span>Level <b>${L.level}</b></span><span>${UI.fmt(L.into)} / ${UI.fmt(L.need)} XP</span></div>
         <div class="abar"><i style="width:${(L.into / L.need) * 100}%"></i></div>
-        <div class="aguest"><i class="sdot offline"></i>Playing as a guest · saved in this browser</div>
+        <div class="aguest">${ACC.signedIn ? '<i class="sdot online"></i>Signed in · saved to your account' : '<i class="sdot offline"></i>Playing as a guest · saved in this browser'}</div>
       </section>
       <div class="acol">
         <section class="acard">
@@ -179,12 +177,14 @@ function renderAccount() {
             ${stat(L.level, 'Level')}${stat(UI.fmt(UI.xp()), 'XP earned')}${stat(UI.owned(), 'Vehicles unlocked')}
             ${stat('—', 'Battles', 1)}${stat('—', 'Vehicles destroyed', 1)}${stat('—', 'Win rate', 1)}
           </div>
-          <p class="anote">Battle statistics are recorded once accounts go live.</p>
+          <p class="anote">Battle statistics — coming soon.</p>
         </section>
         <section class="acard">
-          <h3>Sign in</h3>
-          <p class="anote">Keep your progress on every device and play with friends.</p>
-          <div class="arow"><button class="btn" data-soon="Accounts">Create account</button><button class="btn secondary" data-soon="Signing in">Sign in</button></div>
+          ${ACC.signedIn ? `<h3>Signed in</h3>
+          <p class="anote">Your callsign, XP and researched vehicles follow you to every device.</p>
+          <div class="arow"><button class="btn secondary" id="signout">Sign out</button></div>` : `<h3>Sign in</h3>
+          <p class="anote">${ACC.enabled ? 'Keep your progress on every device. An account starts at level 1; your guest progress stays in this browser.' : 'This server doesn’t have accounts turned on.'}</p>
+          ${ACC.enabled ? '<div class="arow"><button class="btn" id="signup">Create account</button><button class="btn secondary" id="signin">Sign in</button></div>' : ''}`}
         </section>
         <section class="acard">
           <h3>Linked accounts</h3>
@@ -200,6 +200,8 @@ function renderAccount() {
     </div>
   </div>`;
   const inp = $('acallin');
+  if ($('signin')) { $('signin').addEventListener('click', () => ACC.signIn()); $('signup').addEventListener('click', () => ACC.signIn(true)); }
+  if ($('signout')) $('signout').addEventListener('click', () => ACC.signOut().catch(() => toast('Couldn’t sign out — try again')));
   inp.addEventListener('input', () => { UI.setName(inp.value.trim().slice(0, 16)); refreshProfile(); });
   accountEl.querySelectorAll('.sw').forEach(b => b.addEventListener('click', () => { click(); store.set('avatar', b.dataset.i); renderAccount(); refreshProfile(); }));
   accountEl.querySelectorAll('[data-soon]').forEach(b => b.addEventListener('click', soon(b.dataset.soon)));
@@ -207,34 +209,21 @@ function renderAccount() {
   accountEl.querySelector('[data-close]').addEventListener('click', () => close(accountEl));
 }
 
-// ---------- dev log: the list on the left, the post on the right ----------
-const devlogEl = overlay('devlog', 'overlay pageoverlay');
+// ---------- dev log: one column, newest first; click a post to open it ----------
+const devlogEl = document.createElement('div');   // a page of its own (pages.js), not an overlay
+devlogEl.id = 'devlog'; devlogEl.className = 'sitepage hidden';
+document.body.appendChild(devlogEl);
 const tagOf = p => H.DEVLOG_TAGS[p.tag] || H.DEVLOG_TAGS.update;
-const fmtDate = d => new Date(d + 'T12:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
-let devlogSel = 0;
+const fmtDate = d => new Date(d + 'T12:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 function renderDevlog() {
-  const P = H.DEVLOG, p = P[devlogSel];
+  const P = H.DEVLOG;
   store.set('devlogSeen', P.length ? P[0].date : '');
   $('devlognew').classList.add('hidden');
-  devlogEl.innerHTML = `<div class="page">
-    <header class="pagehead"><span class="pagetitle">Dev log</span><span class="pagebadge">What's new</span><button class="btn secondary hsmall" data-close>Back (Esc)</button></header>
-    <div class="pagebody devlog">
-      <nav class="dllist">${P.map((q, i) => `<button class="dlitem${i === devlogSel ? ' sel' : ''}" data-i="${i}">
-        <span class="dltag" style="--tc:${tagOf(q).c}">${esc(tagOf(q).name)}</span><b>${esc(q.title)}</b><small>${esc(fmtDate(q.date))}</small></button>`).join('')}</nav>
-      <article class="dlpost">${p ? `
-        <span class="dltag" style="--tc:${tagOf(p).c}">${esc(tagOf(p).name)}</span>
-        <h2>${esc(p.title)}</h2>
-        <div class="dldate">${esc(fmtDate(p.date))}</div>
-        <p class="dlsum">${esc(p.summary)}</p>
-        ${p.points && p.points.length ? `<ul>${p.points.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
-        <div class="dlfoot"><button class="btn secondary hsmall" data-discord>Discuss on Discord</button></div>` : '<p class="dlsum">No posts yet.</p>'}
-      </article>
-    </div>
-  </div>`;
-  devlogEl.querySelectorAll('.dlitem').forEach(b => b.addEventListener('click', () => { click(); devlogSel = +b.dataset.i; renderDevlog(); }));
-  devlogEl.querySelector('[data-close]').addEventListener('click', () => close(devlogEl));
-  const d = devlogEl.querySelector('[data-discord]');
-  if (d) d.addEventListener('click', openDiscord);
+  devlogEl.innerHTML = `<div class="devlog">${P.map((p, i) => `<details${i ? '' : ' open'}>
+      <summary><b>${esc(p.title)}</b><small><i style="color:${tagOf(p).c}">${esc(tagOf(p).name)}</i>${esc(fmtDate(p.date))}</small></summary>
+      <p>${esc(p.summary)}</p>
+      ${p.points && p.points.length ? `<ul>${p.points.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+    </details>`).join('') || '<p>No posts yet.</p>'}</div>`;
 }
 
 // ---------- community ----------
@@ -249,19 +238,22 @@ function pollLive() {
   if (!UI.homeOpen()) return;
   fetch('/battles.json').then(r => r.json()).then(j => {
     const n = Object.values(j).reduce((a, b) => a + (b.humans || 0), 0), el = $('navlive');
-    el.innerHTML = `<i class="sdot battle"></i>${n} ${n === 1 ? 'player' : 'players'} in battle`;
+    el.textContent = `${n} ${n === 1 ? 'player' : 'players'} in battle`;
     el.classList.remove('hidden');
   }).catch(() => {});
 }
 
 // ---------- wire up ----------
-$('navfriends').addEventListener('click', () => { click(); isOpen(friendsEl) ? close(friendsEl) : open(friendsEl, renderFriends); });
+window.ZSOCIAL = { openDevlog: renderDevlog };
+$('navfriends').addEventListener('click', () => { click(); open(friendsEl, renderFriends); });
 $('navprofile').addEventListener('click', () => { click(); open(accountEl, renderAccount); });
-$('navdevlog').addEventListener('click', () => { click(); open(devlogEl, renderDevlog); });
 $('navdiscord').addEventListener('click', openDiscord);
-$('navplay').addEventListener('click', () => overlays.forEach(close));
 $('navfriendsn').textContent = H.SAMPLE_SOCIAL.friends.filter(f => f.status !== 'offline').length;
 if (H.DEVLOG.length && store.get('devlogSeen', '') < H.DEVLOG[0].date) $('devlognew').classList.remove('hidden');
+ACC.onChange = () => { refreshProfile(); if (isOpen(accountEl)) renderAccount(); };
+// back from a sign-in that didn't go through (server/auth.js)
+const signin = new URLSearchParams(location.search).get('signin');
+if (signin) { history.replaceState(null, '', location.pathname); toast(signin === 'cancelled' ? 'Sign-in cancelled' : 'Sign-in failed — try again'); }
 refreshProfile();
 pollLive();
 setInterval(pollLive, 15000);
